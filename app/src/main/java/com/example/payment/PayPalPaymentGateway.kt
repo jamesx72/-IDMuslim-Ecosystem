@@ -196,7 +196,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         currency: String = "USD",
         disableVenmo: Boolean = true,
         description: String = "Adhésion IDMuslim",
-        amountDisplay: Double? = null
+        amountDisplay: Double? = null,
+        compactEmbed: Boolean = false
     ): String {
         val safeClientId = clientId.replace("[^A-Za-z0-9_-]".toRegex(), "")
         val safeButtonId = hostedButtonId.replace("[^A-Za-z0-9_-]".toRegex(), "")
@@ -217,6 +218,27 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         } else {
             ""
         }
+        val bodyStyle = if (compactEmbed) {
+            "margin: 0; padding: 4px; background: #FFFFFF; color: #0F172A;"
+        } else {
+            "margin: 0; padding: 16px; background: #F8FAFC; color: #0F172A; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 92vh;"
+        }
+        val cardStyle = if (compactEmbed) {
+            "width: 100%; background: #FFFFFF; border-radius: 12px; padding: 4px;"
+        } else {
+            "width: 100%; max-width: 440px; background: #FFFFFF; border-radius: 18px; padding: 20px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); border: 1px solid #E2E8F0;"
+        }
+        val headerBlockHtml = if (compactEmbed) {
+            ""
+        } else {
+            """
+                    <div class="header">
+                        <div class="badge">PAYPAL CHECKOUT OFFICIEL • $safeCurrency</div>
+                        $amountLineHtml
+                        <div class="desc">$safeDesc</div>
+                    </div>
+            """.trimIndent()
+        }
 
         return """
             <!DOCTYPE html>
@@ -226,8 +248,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
                 <style>
                     * { box-sizing: border-box; }
-                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 16px; background: #F8FAFC; color: #0F172A; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 92vh; }
-                    .card { width: 100%; max-width: 440px; background: #FFFFFF; border-radius: 18px; padding: 20px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); border: 1px solid #E2E8F0; }
+                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; $bodyStyle }
+                    .card { $cardStyle }
                     .header { text-align: center; margin-bottom: 16px; }
                     .badge { display: inline-block; background: #EFF6FF; color: #1D4ED8; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; margin-bottom: 8px; letter-spacing: 0.4px; }
                     .amount { font-size: 26px; font-weight: 800; color: #003087; margin: 4px 0; }
@@ -240,11 +262,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             </head>
             <body>
                 <div class="card">
-                    <div class="header">
-                        <div class="badge">PAYPAL CHECKOUT OFFICIEL • $safeCurrency</div>
-                        $amountLineHtml
-                        <div class="desc">$safeDesc</div>
-                    </div>
+                    $headerBlockHtml
                     <div id="paypal-container-$safeButtonId"></div>
                     <div id="paypal-error-box"></div>
                 </div>
@@ -274,12 +292,48 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                                     if (window.PayPalAndroidBridge && window.PayPalAndroidBridge.onHostedButtonReady) {
                                         window.PayPalAndroidBridge.onHostedButtonReady();
                                     }
+                                    notifyHeight();
                                 }).catch(function(err) {
                                     var msg = (err && err.message) ? err.message : 'Erreur d’affichage du bouton PayPal.';
                                     reportError(msg);
                                 });
                             } else if (window.PayPalAndroidBridge && window.PayPalAndroidBridge.onHostedButtonReady) {
                                 window.PayPalAndroidBridge.onHostedButtonReady();
+                                notifyHeight();
+                            }
+
+                            function notifyHeight() {
+                                try {
+                                    var h = Math.max(
+                                        document.body ? document.body.scrollHeight : 0,
+                                        document.documentElement ? document.documentElement.scrollHeight : 0
+                                    );
+                                    if (h > 0 && window.PayPalAndroidBridge && window.PayPalAndroidBridge.onContentHeight) {
+                                        window.PayPalAndroidBridge.onContentHeight(h);
+                                    }
+                                } catch (_) {}
+                            }
+
+                            var containerEl = document.getElementById("paypal-container-$safeButtonId");
+                            if (containerEl && typeof ResizeObserver !== 'undefined') {
+                                new ResizeObserver(function() { notifyHeight(); }).observe(containerEl);
+                            }
+                            if (containerEl && typeof MutationObserver !== 'undefined') {
+                                var completedNotified = false;
+                                new MutationObserver(function() {
+                                    notifyHeight();
+                                    if (completedNotified) return;
+                                    var txt = (containerEl.innerText || '').toLowerCase();
+                                    if (txt.indexOf('thank you for your payment') !== -1 ||
+                                        txt.indexOf('merci pour votre paiement') !== -1 ||
+                                        txt.indexOf('payment complete') !== -1 ||
+                                        txt.indexOf('transaction id') !== -1) {
+                                        completedNotified = true;
+                                        if (window.PayPalAndroidBridge && window.PayPalAndroidBridge.onApprove) {
+                                            window.PayPalAndroidBridge.onApprove('PP-HOSTED-$safeButtonId-' + Date.now(), '');
+                                        }
+                                    }
+                                }).observe(containerEl, { childList: true, subtree: true, characterData: true });
                             }
                         } catch (e) {
                             reportError((e && e.message) ? e.message : 'Erreur PayPal HostedButtons');

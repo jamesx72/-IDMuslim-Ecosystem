@@ -4741,7 +4741,7 @@ fun PaymentDialog(
             onApproved = { approvedOrderId, payerEmail ->
                 coroutineScope.launch {
                     val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
-                    gateway.finalizeAndPersistPayPalPayment(
+                    val res = gateway.finalizeAndPersistPayPalPayment(
                         orderOrSubId = approvedOrderId,
                         payerEmail = payerEmail,
                         tier = "EMERALD",
@@ -4750,12 +4750,15 @@ fun PaymentDialog(
                         isRenewal = false,
                         installment4X = false
                     )
+                    showPayPalWebView = false
+                    if (res is com.example.payment.PayPalPaymentResult.Success) {
+                        onPaymentSuccess()
+                    } else if (res is com.example.payment.PayPalPaymentResult.Failed) {
+                        android.widget.Toast.makeText(context, res.errorMessage, android.widget.Toast.LENGTH_LONG).show()
+                    }
                 }
             },
-            onSuccess = {
-                showPayPalWebView = false
-                onPaymentSuccess()
-            }
+            onSuccess = {}
         )
     } else {
         androidx.compose.material3.AlertDialog(
@@ -4946,13 +4949,38 @@ fun PaymentDialog(
                             }
                         } else if (selectedMethod == "paypal") {
                             item {
-                                Column {
-                                    Text(
-                                        "Vous allez être redirigé vers l'interface sécurisée PayPal officielle ci-dessous.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(12.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (com.example.BuildConfig.PAYPAL_HOSTED_BUTTON_ID.isNotBlank()) {
+                                        com.example.ui.components.PayPalHostedCheckoutCard(
+                                            description = "Export PDF Certifié IDMuslim",
+                                            onApproved = { approvedOrderId, payerEmail ->
+                                                coroutineScope.launch {
+                                                    val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
+                                                    val res = gateway.finalizeAndPersistPayPalPayment(
+                                                        orderOrSubId = approvedOrderId,
+                                                        payerEmail = payerEmail,
+                                                        tier = "EMERALD",
+                                                        billingCycle = "MONTHLY",
+                                                        amountEur = 4.99,
+                                                        isRenewal = false,
+                                                        installment4X = false
+                                                    )
+                                                    if (res is com.example.payment.PayPalPaymentResult.Success) {
+                                                        onPaymentSuccess()
+                                                    } else if (res is com.example.payment.PayPalPaymentResult.Failed) {
+                                                        android.widget.Toast.makeText(context, res.errorMessage, android.widget.Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        Text(
+                                            "Vous allez être redirigé vers l'interface sécurisée PayPal officielle ci-dessous.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
                                 }
                             }
                         } else if (selectedMethod == "crypto") {
@@ -5339,7 +5367,6 @@ fun PayPalWebView(
 
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                settings.databaseEnabled = true
                                 settings.loadsImagesAutomatically = true
                                 settings.javaScriptCanOpenWindowsAutomatically = true
                                 settings.setSupportMultipleWindows(true)
@@ -5393,7 +5420,6 @@ fun PayPalWebView(
                                             cookieManager.setAcceptThirdPartyCookies(this, true)
                                             settings.javaScriptEnabled = true
                                             settings.domStorageEnabled = true
-                                            settings.databaseEnabled = true
                                             settings.javaScriptCanOpenWindowsAutomatically = true
                                             settings.setSupportMultipleWindows(true)
                                             settings.userAgentString = settings.userAgentString.replace("; wv", "")
@@ -5549,6 +5575,10 @@ fun PayPalWebView(
     }
 
     popupWebView?.let { activePopup ->
+        androidx.activity.compose.BackHandler {
+            activePopup.destroy()
+            popupWebView = null
+        }
         androidx.compose.ui.window.Dialog(
             onDismissRequest = {
                 activePopup.destroy()

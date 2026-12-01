@@ -294,7 +294,12 @@ fun MembershipSubscriptionDialog(
             }
             PaymentMethod.PAYPAL -> {
                 val emailRegex = "^[A-Za-z0-9+_.-]+@(.+)\$".toRegex()
-                if (payPalEmail.trim().isEmpty() || !payPalEmail.matches(emailRegex)) {
+                val trimmedEmail = payPalEmail.trim()
+                val hostedConfigured = com.example.BuildConfig.PAYPAL_HOSTED_BUTTON_ID.isNotBlank() ||
+                    com.example.BuildConfig.PAYPAL_CLIENT_ID.trim().startsWith("BAA")
+                if ((!hostedConfigured && trimmedEmail.isEmpty()) ||
+                    (trimmedEmail.isNotEmpty() && !trimmedEmail.matches(emailRegex))
+                ) {
                     payPalEmailError = "Veuillez saisir une adresse email PayPal valide."
                     isValid = false
                 } else {
@@ -604,7 +609,32 @@ fun MembershipSubscriptionDialog(
                                                 payPalEmailError = payPalEmailError,
                                                 payPalInstallment4X = payPalInstallment4X,
                                                 onEmailChange = { payPalEmail = it; payPalEmailError = null },
-                                                onToggleInstallment = { payPalInstallment4X = it }
+                                                onToggleInstallment = { payPalInstallment4X = it },
+                                                onDirectHostedApproved = { approvedOrderId, returnedEmail ->
+                                                    isProcessingPayment = true
+                                                    processingPhase = "Finalisation PayPal & signature ECC du reçu..."
+                                                    val cycleStr = if (isAnnualBilling) "ANNUAL" else "MONTHLY"
+                                                    val isRenewal = !currentTier.equals("STANDARD", ignoreCase = true)
+                                                    viewModel.finalizePayPalWebCheckout(
+                                                        context = context,
+                                                        orderOrSubId = approvedOrderId,
+                                                        payerEmail = returnedEmail.ifBlank { payPalEmail },
+                                                        tier = selectedPlan.id,
+                                                        billingCycle = cycleStr,
+                                                        amountEur = activePrice,
+                                                        isRenewal = isRenewal,
+                                                        installment4X = payPalInstallment4X
+                                                    ) { res ->
+                                                        isProcessingPayment = false
+                                                        when (res) {
+                                                            is com.example.payment.PayPalPaymentResult.Success -> showPaymentSuccess = true
+                                                            is com.example.payment.PayPalPaymentResult.Failed ->
+                                                                Toast.makeText(context, res.errorMessage, Toast.LENGTH_LONG).show()
+                                                            is com.example.payment.PayPalPaymentResult.Canceled ->
+                                                                Toast.makeText(context, "Paiement PayPal annulé.", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                }
                                             )
                                         }
                                         PaymentMethod.CRYPTO -> {
@@ -722,7 +752,8 @@ fun MembershipSubscriptionDialog(
                                                 }
                                             }
                                         } else if (selectedPaymentMethod == PaymentMethod.PAYPAL) {
-                                            processingPhase = "Initialisation sécurisée PayPal Checkout (EUR)..."
+                                            val ppAudit = com.example.payment.PayPalPaymentGateway.getInstance(context).auditConfiguration()
+                                            processingPhase = "Initialisation sécurisée PayPal Checkout (${ppAudit.currency})..."
                                             viewModel.preparePayPalSubscriptionRenewal(
                                                 context = context,
                                                 payerEmail = payPalEmail,
@@ -1175,7 +1206,8 @@ fun PayPalPaymentConfigForm(
     payPalEmailError: String?,
     payPalInstallment4X: Boolean,
     onEmailChange: (String) -> Unit,
-    onToggleInstallment: (Boolean) -> Unit
+    onToggleInstallment: (Boolean) -> Unit,
+    onDirectHostedApproved: ((approvedOrderId: String, payerEmail: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val audit = remember(context) { com.example.payment.PayPalPaymentGateway.getInstance(context).auditConfiguration() }
@@ -1225,10 +1257,29 @@ fun PayPalPaymentConfigForm(
             }
         }
 
+        if (audit.mode == com.example.payment.PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT &&
+            audit.hostedButtonId.isNotBlank() &&
+            onDirectHostedApproved != null
+        ) {
+            PayPalHostedCheckoutCard(
+                description = "Abonnement IDMuslim (${audit.currency})",
+                hostedButtonId = audit.hostedButtonId,
+                currency = audit.currency,
+                onApproved = onDirectHostedApproved
+            )
+        }
+
         OutlinedTextField(
             value = payPalEmail,
             onValueChange = onEmailChange,
-            label = { Text("Adresse email de votre compte PayPal") },
+            label = {
+                Text(
+                    if (audit.mode == com.example.payment.PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT)
+                        "Email de reçu PayPal (optionnel)"
+                    else
+                        "Adresse email de votre compte PayPal"
+                )
+            },
             placeholder = { Text("votre-compte@paypal.com") },
             isError = payPalEmailError != null,
             supportingText = payPalEmailError?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
@@ -1274,8 +1325,9 @@ fun PayPalPaymentConfigForm(
                             fontWeight = FontWeight.Bold
                         )
                         val monthlySplit = String.format(Locale.US, "%.2f", activePrice / 4.0)
+                        val currencySymbol = if (audit.currency == "USD") "$" else "€"
                         Text(
-                            text = "Soit 4 mensualités de $monthlySplit € sans aucun frais additionnel",
+                            text = "Soit 4 mensualités de $monthlySplit $currencySymbol sans aucun frais additionnel",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 9.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

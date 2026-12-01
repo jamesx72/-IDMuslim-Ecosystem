@@ -100,7 +100,16 @@ fun PaymentReceptionConfigDialog(
         val payload = when (collectMethod) {
             "SEPA_VIREMENT" -> "BCD\n002\n1\nSCT\n$bic\n$accountHolder\n${iban.replace(" ", "")}\nEUR$collectAmount\n\n$collectMotive"
             "STRIPE_CARD" -> if (stripeLink.isNotBlank()) "$stripeLink?amount=$collectAmount&ref=${collectMotive.replace(" ", "_")}" else "https://buy.stripe.com"
-            "PAYPAL" -> if (paypalMe.isNotBlank()) "https://paypal.me/$paypalMe/$collectAmount" else "https://paypal.com"
+            "PAYPAL" -> {
+                val hostedId = com.example.BuildConfig.PAYPAL_HOSTED_BUTTON_ID.trim()
+                if (hostedId.isNotBlank() && paypalMe == "idmuslimorg") {
+                    "https://www.paypal.com/ncp/payment/$hostedId"
+                } else if (paypalMe.isNotBlank()) {
+                    "https://paypal.me/$paypalMe/$collectAmount"
+                } else {
+                    "https://paypal.com"
+                }
+            }
             "CRYPTO_USDT" -> "tron:$cryptoUsdt?amount=$collectAmount&token=USDT"
             else -> "IDMUSLIM:PAY:$collectAmount:EUR:$collectMotive"
         }

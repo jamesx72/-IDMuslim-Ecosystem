@@ -92,6 +92,16 @@ class SecurityPayPalAndDocVaultRobolectricTest {
             gateway.buildDirectHostedPaymentUrl(BuildConfig.PAYPAL_HOSTED_BUTTON_ID)
         )
 
+        val compactHtml = gateway.buildHostedButtonsSdkHtml(
+            clientId = BuildConfig.PAYPAL_CLIENT_ID,
+            hostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID,
+            currency = BuildConfig.PAYPAL_CURRENCY,
+            disableVenmo = true,
+            compactEmbed = true
+        )
+        assertTrue(compactHtml.contains("<div id=\"paypal-container-WDB6DJYF7QW6E\"></div>"))
+        assertTrue(compactHtml.contains("onContentHeight"))
+
         // Standard SDK v5 HTML remains functional for non-hosted REST client IDs
         val safeHtml = gateway.buildSafeCheckoutSdkHtml(
             clientId = "sb-test-client-id-123456",
