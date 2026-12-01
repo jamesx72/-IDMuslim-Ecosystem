@@ -831,6 +831,8 @@ fun MembershipSubscriptionDialog(
             description = "IDMuslim ${ppCheckout.tier} (${ppCheckout.billingCycle})",
             orderId = ppCheckout.orderId,
             approvalUrl = ppCheckout.approvalUrl,
+            hostedButtonId = ppCheckout.hostedButtonId,
+            currency = ppCheckout.currency,
             installment4X = ppCheckout.installment4X,
             onDismiss = { pendingPayPalCheckout = null },
             onApproved = { approvedOrderId, returnedEmail ->

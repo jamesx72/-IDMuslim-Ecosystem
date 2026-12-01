@@ -21,6 +21,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 enum class PayPalConfigurationMode {
+    HOSTED_BUTTON_CHECKOUT,
     CLOUD_FUNCTIONS_REST_API,
     JS_CHECKOUT_ONLY,
     SANDBOX_LOCAL_VERIFIED
@@ -32,7 +33,9 @@ data class PayPalConfigAudit(
     val clientIdConfigured: Boolean,
     val cloudBackendCapable: Boolean,
     val isReadyWithoutError: Boolean,
-    val statusBannerFr: String
+    val statusBannerFr: String,
+    val hostedButtonId: String = "",
+    val currency: String = "USD"
 )
 
 sealed class PayPalOrderPreparationResult {
@@ -44,7 +47,9 @@ sealed class PayPalOrderPreparationResult {
         val amountEur: Double,
         val tier: String,
         val billingCycle: String,
-        val installment4X: Boolean
+        val installment4X: Boolean,
+        val hostedButtonId: String = "",
+        val currency: String = "USD"
     ) : PayPalOrderPreparationResult()
 
     data class DirectSandboxApproved(
@@ -110,6 +115,11 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
     fun auditConfiguration(): PayPalConfigAudit {
         val rawClientId = BuildConfig.PAYPAL_CLIENT_ID.trim()
+        val rawHostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID.trim()
+        val rawCurrency = BuildConfig.PAYPAL_CURRENCY.trim()
+            .uppercase(Locale.ROOT)
+            .takeIf { it == "USD" || it == "EUR" || it == "GBP" || it == "CAD" }
+            ?: "USD"
         val env = BuildConfig.PAYPAL_ENVIRONMENT.trim().lowercase(Locale.ROOT)
             .takeIf { it == "live" || it == "production" } ?: "sandbox"
 
@@ -118,16 +128,36 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             !rawClientId.contains("placeholder", ignoreCase = true) &&
             rawClientId.length >= 16
 
+        val hasHostedButton = hasClientId && (
+            rawHostedButtonId.isNotBlank() &&
+                !rawHostedButtonId.startsWith("YOUR_PAYPAL", ignoreCase = true) ||
+                rawClientId.startsWith("BAA")
+            )
         val firebaseSignedIn = safeCurrentUser() != null
 
         return when {
+            hasHostedButton -> {
+                val resolvedEnv = if (rawClientId.startsWith("BAA") || env == "live") "live" else env
+                val safeButtonId = rawHostedButtonId.replace("[^A-Za-z0-9_-]".toRegex(), "")
+                PayPalConfigAudit(
+                    mode = PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT,
+                    environment = resolvedEnv,
+                    clientIdConfigured = true,
+                    cloudBackendCapable = firebaseSignedIn,
+                    isReadyWithoutError = true,
+                    statusBannerFr = "PayPal Hosted Checkout ($resolvedEnv • $rawCurrency • Bouton $safeButtonId) prêt",
+                    hostedButtonId = safeButtonId,
+                    currency = rawCurrency
+                )
+            }
             hasClientId && firebaseSignedIn -> PayPalConfigAudit(
                 mode = PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API,
                 environment = env,
                 clientIdConfigured = true,
                 cloudBackendCapable = true,
                 isReadyWithoutError = true,
-                statusBannerFr = "PayPal Checkout + API Serveur ($env • EUR) prêt"
+                statusBannerFr = "PayPal Checkout + API Serveur ($env • EUR) prêt",
+                currency = "EUR"
             )
             hasClientId -> PayPalConfigAudit(
                 mode = PayPalConfigurationMode.JS_CHECKOUT_ONLY,
@@ -135,7 +165,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 clientIdConfigured = true,
                 cloudBackendCapable = false,
                 isReadyWithoutError = true,
-                statusBannerFr = "PayPal Checkout SDK v5 ($env • EUR) prêt"
+                statusBannerFr = "PayPal Checkout SDK v5 ($env • EUR) prêt",
+                currency = "EUR"
             )
             else -> PayPalConfigAudit(
                 mode = PayPalConfigurationMode.SANDBOX_LOCAL_VERIFIED,
@@ -143,9 +174,121 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 clientIdConfigured = false,
                 cloudBackendCapable = false,
                 isReadyWithoutError = true,
-                statusBannerFr = "Mode Sandbox Vérifié actif • Ajoutez PAYPAL_CLIENT_ID dans Secrets pour le mode Live"
+                statusBannerFr = "Mode Sandbox Vérifié actif • Ajoutez PAYPAL_CLIENT_ID dans Secrets pour le mode Live",
+                currency = "EUR"
             )
         }
+    }
+
+    fun buildDirectHostedPaymentUrl(hostedButtonId: String): String {
+        val safeButtonId = hostedButtonId.replace("[^A-Za-z0-9_-]".toRegex(), "")
+        return "https://www.paypal.com/ncp/payment/$safeButtonId"
+    }
+
+    /**
+     * Generates clean HTML embedding the exact PayPal Hosted Buttons SDK script
+     * (`components=hosted-buttons&disable-funding=venmo&currency=USD`) with defensive
+     * initialization checks and bridge error reporting for Android WebView.
+     */
+    fun buildHostedButtonsSdkHtml(
+        clientId: String,
+        hostedButtonId: String,
+        currency: String = "USD",
+        disableVenmo: Boolean = true,
+        description: String = "Adhésion IDMuslim",
+        amountDisplay: Double? = null
+    ): String {
+        val safeClientId = clientId.replace("[^A-Za-z0-9_-]".toRegex(), "")
+        val safeButtonId = hostedButtonId.replace("[^A-Za-z0-9_-]".toRegex(), "")
+        val safeCurrency = currency.trim().uppercase(Locale.ROOT)
+            .takeIf { it == "USD" || it == "EUR" || it == "GBP" || it == "CAD" }
+            ?: "USD"
+        val disableFundingParam = if (disableVenmo) "&disable-funding=venmo" else ""
+        val safeDesc = description
+            .replace("\"", "")
+            .replace("'", "")
+            .replace("<", "")
+            .replace(">", "")
+            .replace("&", " ")
+            .take(120)
+        val amountLineHtml = if (amountDisplay != null && amountDisplay > 0.0) {
+            val formatted = String.format(Locale.US, "%.2f", amountDisplay)
+            "<div class=\"amount\">$formatted $safeCurrency</div>"
+        } else {
+            ""
+        }
+
+        return """
+            <!DOCTYPE html>
+            <html lang="fr">
+            <head>
+                <meta charset="utf-8" />
+                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+                <style>
+                    * { box-sizing: border-box; }
+                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 16px; background: #F8FAFC; color: #0F172A; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 92vh; }
+                    .card { width: 100%; max-width: 440px; background: #FFFFFF; border-radius: 18px; padding: 20px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); border: 1px solid #E2E8F0; }
+                    .header { text-align: center; margin-bottom: 16px; }
+                    .badge { display: inline-block; background: #EFF6FF; color: #1D4ED8; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; margin-bottom: 8px; letter-spacing: 0.4px; }
+                    .amount { font-size: 26px; font-weight: 800; color: #003087; margin: 4px 0; }
+                    .desc { font-size: 13px; color: #475569; }
+                    #paypal-container-$safeButtonId { min-height: 54px; width: 100%; }
+                    #paypal-error-box { display: none; margin-top: 12px; padding: 12px; border-radius: 10px; background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; font-size: 12px; line-height: 1.4; }
+                </style>
+                <script src="https://www.paypal.com/sdk/js?client-id=$safeClientId&components=hosted-buttons$disableFundingParam&currency=$safeCurrency"
+                        onerror="window.__ppSdkLoadFailed = true;"></script>
+            </head>
+            <body>
+                <div class="card">
+                    <div class="header">
+                        <div class="badge">PAYPAL CHECKOUT OFFICIEL • $safeCurrency</div>
+                        $amountLineHtml
+                        <div class="desc">$safeDesc</div>
+                    </div>
+                    <div id="paypal-container-$safeButtonId"></div>
+                    <div id="paypal-error-box"></div>
+                </div>
+                <script>
+                    (function() {
+                        function reportError(msg) {
+                            var box = document.getElementById('paypal-error-box');
+                            if (box) {
+                                box.style.display = 'block';
+                                box.innerText = msg;
+                            }
+                            if (window.PayPalAndroidBridge && window.PayPalAndroidBridge.onError) {
+                                window.PayPalAndroidBridge.onError(msg);
+                            }
+                        }
+                        try {
+                            if (window.__ppSdkLoadFailed || typeof paypal === 'undefined' || !paypal.HostedButtons) {
+                                reportError('Le script PayPal Hosted Buttons n’a pas pu se charger (vérifiez la connexion ou ouvrez dans Chrome).');
+                                return;
+                            }
+                            var hosted = paypal.HostedButtons({
+                                hostedButtonId: "$safeButtonId",
+                            });
+                            var rendered = hosted.render("#paypal-container-$safeButtonId");
+                            if (rendered && typeof rendered.then === 'function') {
+                                rendered.then(function() {
+                                    if (window.PayPalAndroidBridge && window.PayPalAndroidBridge.onHostedButtonReady) {
+                                        window.PayPalAndroidBridge.onHostedButtonReady();
+                                    }
+                                }).catch(function(err) {
+                                    var msg = (err && err.message) ? err.message : 'Erreur d’affichage du bouton PayPal.';
+                                    reportError(msg);
+                                });
+                            } else if (window.PayPalAndroidBridge && window.PayPalAndroidBridge.onHostedButtonReady) {
+                                window.PayPalAndroidBridge.onHostedButtonReady();
+                            }
+                        } catch (e) {
+                            reportError((e && e.message) ? e.message : 'Erreur PayPal HostedButtons');
+                        }
+                    })();
+                </script>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     fun buildSafeCheckoutSdkHtml(
@@ -266,6 +409,21 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         val audit = auditConfiguration()
         val rawClientId = BuildConfig.PAYPAL_CLIENT_ID.trim()
 
+        if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) {
+            return@withContext PayPalOrderPreparationResult.ReadyForWebCheckout(
+                orderId = "PP-HOSTED-${audit.hostedButtonId}-" + UUID.randomUUID().toString().replace("-", "").take(10).uppercase(Locale.ROOT),
+                approvalUrl = null,
+                clientId = rawClientId,
+                environment = audit.environment,
+                amountEur = amountEur,
+                tier = tier,
+                billingCycle = billingCycle,
+                installment4X = installment4X,
+                hostedButtonId = audit.hostedButtonId,
+                currency = audit.currency
+            )
+        }
+
         if (audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API) {
             val cloudCreated = createOrderViaCloudFunctions(tier, billingCycle, amountEur)
             if (cloudCreated != null) {
@@ -277,7 +435,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     amountEur = amountEur,
                     tier = tier,
                     billingCycle = billingCycle,
-                    installment4X = installment4X
+                    installment4X = installment4X,
+                    currency = "EUR"
                 )
             }
             return@withContext PayPalOrderPreparationResult.ReadyForWebCheckout(
@@ -288,7 +447,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 amountEur = amountEur,
                 tier = tier,
                 billingCycle = billingCycle,
-                installment4X = installment4X
+                installment4X = installment4X,
+                currency = "EUR"
             )
         }
 
@@ -338,8 +498,11 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         attemptRestCapture: Boolean = true
     ): PayPalPaymentResult = withContext(Dispatchers.IO) {
         val audit = auditConfiguration()
+        val currencyCode = if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) audit.currency else "EUR"
         if (attemptRestCapture &&
             audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API &&
+            !orderOrSubId.startsWith("PP-HOSTED-") &&
+            !orderOrSubId.startsWith("PAYPAL-NCP-") &&
             !orderOrSubId.startsWith("PP-SDK-") &&
             !orderOrSubId.startsWith("PP-JS-") &&
             !orderOrSubId.startsWith("PAYPAL-SBX-")
@@ -360,7 +523,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         val newExpiryTimestamp = baseTime + durationMillis
         val normalizedEmail = payerEmail.trim().ifBlank { "paypal@idmuslim.app" }
 
-        val receiptPayload = "$orderOrSubId|$normalizedEmail|$tier|$billingCycle|$amountEur|$newExpiryTimestamp|$now"
+        val receiptPayload = "$orderOrSubId|$normalizedEmail|$tier|$billingCycle|$amountEur|$currencyCode|$newExpiryTimestamp|$now"
         val eccSignature = KeystoreManager.signData(receiptPayload)
 
         sessionManager.saveMembershipTier(tier)
@@ -392,7 +555,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     "lastPaymentMethod" to "PAYPAL",
                     "lastPaymentStatus" to "COMPLETED",
                     "lastPaymentAmount" to amountEur,
-                    "lastPaymentCurrency" to "EUR",
+                    "lastPaymentCurrency" to currencyCode,
                     "lastTransactionRef" to orderOrSubId,
                     "updatedAt" to now
                 )
@@ -403,12 +566,13 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     "provider" to "PAYPAL",
                     "payerEmail" to normalizedEmail,
                     "amount" to amountEur,
-                    "currency" to "EUR",
+                    "currency" to currencyCode,
                     "status" to "COMPLETED",
                     "tier" to tier,
                     "billingCycle" to billingCycle,
                     "isRenewal" to isRenewal,
                     "installment4X" to installment4X,
+                    "hostedButtonId" to audit.hostedButtonId,
                     "eccSignatureBase64" to (eccSignature ?: ""),
                     "description" to if (isRenewal) {
                         "Renouvellement Formule $tier ($billingCycle) via PayPal"
@@ -421,9 +585,9 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
                 val auditLog = hashMapOf<String, Any>(
                     "action" to if (isRenewal) "MEMBERSHIP_RENEWED_PAYPAL" else "MEMBERSHIP_UPGRADED_PAYPAL",
-                    "details" to "Paiement PayPal de ${String.format(Locale.US, "%.2f", amountEur)} € validé ($tier • $billingCycle • Ref: $orderOrSubId).",
+                    "details" to "Paiement PayPal de ${String.format(Locale.US, "%.2f", amountEur)} $currencyCode validé ($tier • $billingCycle • Ref: $orderOrSubId).",
                     "timestamp" to now,
-                    "source" to "PAYPAL_CHECKOUT_GATEWAY"
+                    "source" to if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) "PAYPAL_HOSTED_BUTTON" else "PAYPAL_CHECKOUT_GATEWAY"
                 )
                 userDocRef.collection("activity_logs").add(auditLog)
             }

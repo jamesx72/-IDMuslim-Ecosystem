@@ -10,8 +10,10 @@ import com.example.data.wallet.SecureWalletDatabase
 import com.example.data.wallet.WalletDocCategory
 import com.example.data.wallet.WalletRepository
 import com.example.network.ApiClient
+import com.example.payment.PayPalConfigurationMode
 import com.example.payment.PayPalOrderPreparationResult
 import com.example.payment.PayPalPaymentGateway
+import com.example.payment.PayPalPaymentResult
 import com.example.security.EccCryptoEngine
 import com.example.security.KeystoreManager
 import com.example.ui.components.EncryptedDocumentUploadHeaderCard
@@ -61,12 +63,36 @@ class SecurityPayPalAndDocVaultRobolectricTest {
     }
 
     @Test
-    fun `paypal gateway validates configuration and processes subscription without hosted button errors`() = runBlocking {
+    fun `paypal gateway validates hosted buttons configuration and generates error-free checkout script`() = runBlocking {
         val gateway = PayPalPaymentGateway.getInstance(context)
         val audit = gateway.auditConfiguration()
         assertTrue(audit.isReadyWithoutError)
+        assertEquals(PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT, audit.mode)
+        assertEquals("WDB6DJYF7QW6E", audit.hostedButtonId)
+        assertEquals("USD", audit.currency)
+        assertTrue(audit.clientIdConfigured)
 
-        // Generated SDK v5 HTML must use EUR and never contain legacy USD HostedButtons bug
+        // Generated Hosted Buttons HTML must preserve exact SDK parameters and button ID
+        val hostedHtml = gateway.buildHostedButtonsSdkHtml(
+            clientId = BuildConfig.PAYPAL_CLIENT_ID,
+            hostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID,
+            currency = BuildConfig.PAYPAL_CURRENCY,
+            disableVenmo = true,
+            description = "IDMuslim EMERALD ANNUAL"
+        )
+        assertTrue(hostedHtml.contains("client-id=BAAKaiX0BuX6gNTkF2kNzlIXvR4xp5y9gaP4BHNdYpd6WaX_LZoVVACXAEuYIqCil4-dzwZe6iqeipYKKI"))
+        assertTrue(hostedHtml.contains("components=hosted-buttons"))
+        assertTrue(hostedHtml.contains("disable-funding=venmo"))
+        assertTrue(hostedHtml.contains("currency=USD"))
+        assertTrue(hostedHtml.contains("paypal-container-WDB6DJYF7QW6E"))
+        assertTrue(hostedHtml.contains("paypal.HostedButtons"))
+        assertTrue(hostedHtml.contains("hostedButtonId: \"WDB6DJYF7QW6E\""))
+        assertEquals(
+            "https://www.paypal.com/ncp/payment/WDB6DJYF7QW6E",
+            gateway.buildDirectHostedPaymentUrl(BuildConfig.PAYPAL_HOSTED_BUTTON_ID)
+        )
+
+        // Standard SDK v5 HTML remains functional for non-hosted REST client IDs
         val safeHtml = gateway.buildSafeCheckoutSdkHtml(
             clientId = "sb-test-client-id-123456",
             amountEur = 29.90,
@@ -75,8 +101,6 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         )
         assertTrue(safeHtml.contains("currency=EUR"))
         assertTrue(safeHtml.contains("enable-funding=paylater"))
-        assertFalse(safeHtml.contains("HostedButtons"))
-        assertFalse(safeHtml.contains("currency=USD"))
 
         // Invalid email rejected cleanly
         val invalid = gateway.prepareSubscriptionPayment(
@@ -89,27 +113,41 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         )
         assertTrue(invalid is PayPalOrderPreparationResult.Failed)
 
-        // Valid sandbox subscription completes cleanly with ECC signature and EUR ledger state
-        val valid = gateway.prepareSubscriptionPayment(
+        // Valid Hosted Button preparation returns ReadyForWebCheckout with WDB6DJYF7QW6E and USD
+        val prepared = gateway.prepareSubscriptionPayment(
             payerEmail = "member@idmuslim.app",
             tier = "EMERALD",
             billingCycle = "ANNUAL",
             amountEur = 29.90,
             isRenewal = false,
-            installment4X = true
+            installment4X = false
         )
-        assertTrue(valid is PayPalOrderPreparationResult.DirectSandboxApproved)
-        val approved = (valid as PayPalOrderPreparationResult.DirectSandboxApproved).transactionResult
-        assertEquals("EMERALD", approved.tier)
-        assertEquals("ANNUAL", approved.billingCycle)
-        assertEquals(29.90, approved.amountEur, 0.001)
-        assertTrue(approved.installment4X)
-        assertNotNull(approved.eccReceiptSignature)
+        assertTrue(prepared is PayPalOrderPreparationResult.ReadyForWebCheckout)
+        val checkout = prepared as PayPalOrderPreparationResult.ReadyForWebCheckout
+        assertEquals("WDB6DJYF7QW6E", checkout.hostedButtonId)
+        assertEquals("USD", checkout.currency)
+        assertTrue(checkout.orderId.startsWith("PP-HOSTED-WDB6DJYF7QW6E-"))
+
+        // Finalizing Hosted Button payment saves membership state and ECC receipt signature
+        val finalized = gateway.finalizeAndPersistPayPalPayment(
+            orderOrSubId = checkout.orderId,
+            payerEmail = "member@idmuslim.app",
+            tier = "EMERALD",
+            billingCycle = "ANNUAL",
+            amountEur = 29.90,
+            isRenewal = false,
+            installment4X = false
+        )
+        assertTrue(finalized is PayPalPaymentResult.Success)
+        val success = finalized as PayPalPaymentResult.Success
+        assertEquals("EMERALD", success.tier)
+        assertEquals("ANNUAL", success.billingCycle)
+        assertNotNull(success.eccReceiptSignature)
 
         val session = ApiClient.getSessionManager()
         assertEquals("PAYPAL", session.getLastPaymentMethod())
         assertEquals("EMERALD", session.getMembershipTier())
-        assertTrue(session.getPaypalSubscriptionId().startsWith("PAYPAL-SBX-"))
+        assertTrue(session.getPaypalSubscriptionId().startsWith("PP-HOSTED-WDB6DJYF7QW6E-"))
     }
 
     @Test
@@ -220,6 +258,8 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         assertFalse(buildConfigFieldNames.contains("STRIPE_SECRET_KEY"))
         assertFalse(buildConfigFieldNames.contains("STRIPE_WEBHOOK_SECRET"))
         assertTrue(buildConfigFieldNames.contains("PAYPAL_CLIENT_ID"))
+        assertTrue(buildConfigFieldNames.contains("PAYPAL_HOSTED_BUTTON_ID"))
+        assertTrue(buildConfigFieldNames.contains("PAYPAL_CURRENCY"))
         assertTrue(buildConfigFieldNames.contains("STRIPE_PUBLISHABLE_KEY"))
 
         // Verify purgeEntireVault(context) removes DB records AND wipes local .enc blobs
