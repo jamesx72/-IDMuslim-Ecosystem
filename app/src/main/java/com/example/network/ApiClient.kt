@@ -17,7 +17,8 @@ object ApiClient {
         
         if (retrofit == null) {
             val loggingInterceptor = HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BODY
+                level = if (com.example.BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
+                redactHeader("Authorization")
             }
             
             // Registering our custom secure Authentication Middleware

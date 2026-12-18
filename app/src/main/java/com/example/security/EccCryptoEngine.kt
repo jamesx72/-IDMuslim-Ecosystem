@@ -546,8 +546,10 @@ object EccCryptoEngine {
     private fun buildEciesHkdfInfo(ephemeralSpki: ByteArray, recipientSpki: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(HKDF_CONTEXT_INFO.size + ephemeralSpki.size + recipientSpki.size + 4)
         out.write(HKDF_CONTEXT_INFO)
+        out.write((ephemeralSpki.size ushr 8) and 0xFF)
         out.write(ephemeralSpki.size and 0xFF)
         out.write(ephemeralSpki)
+        out.write((recipientSpki.size ushr 8) and 0xFF)
         out.write(recipientSpki.size and 0xFF)
         out.write(recipientSpki)
         return out.toByteArray()

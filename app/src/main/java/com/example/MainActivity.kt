@@ -2,14 +2,14 @@ package com.example
 
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.fragment.app.FragmentActivity
 import com.example.network.ApiClient
 import com.example.network.EmailService
+import com.example.nfc.ProfileApduService
+import com.example.security.BiometricHelper
 import com.example.ui.IDMuslimApp
-import com.example.ui.theme.IDMuslimTheme
-
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
 
@@ -26,7 +26,8 @@ class MainActivity : FragmentActivity() {
     com.example.utils.FirebaseHelper.initialize(this)
     ApiClient.initialize(this)
     EmailService.initialize(ApiClient.getSessionManager())
-    
+    applyScreenSecurityFlag()
+
     enableEdgeToEdge()
     setContent {
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -47,13 +48,28 @@ class MainActivity : FragmentActivity() {
   override fun onUserInteraction() {
     super.onUserInteraction()
     checkTimeoutAndAuthenticate()
-    lastInteractionTime = System.currentTimeMillis()
+    if (!isBiometricPromptShowing) {
+      lastInteractionTime = System.currentTimeMillis()
+    }
   }
 
   override fun onResume() {
     super.onResume()
+    applyScreenSecurityFlag()
     checkTimeoutAndAuthenticate()
-    lastInteractionTime = System.currentTimeMillis()
+  }
+
+  override fun onPause() {
+    super.onPause()
+    ProfileApduService.clearActivePayload()
+  }
+
+  private fun applyScreenSecurityFlag() {
+    if (ApiClient.getSessionManager().isScreenSecurityEnabled()) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
   }
 
   private fun checkTimeoutAndAuthenticate() {
@@ -67,19 +83,22 @@ class MainActivity : FragmentActivity() {
   }
 
   private fun triggerBiometricReAuth() {
-    if (com.example.security.BiometricHelper.canAuthenticate(this)) {
+    if (BiometricHelper.canAuthenticate(this)) {
       isBiometricPromptShowing = true
-      com.example.security.BiometricHelper.authenticate(
+      ProfileApduService.clearActivePayload()
+      BiometricHelper.authenticate(
         activity = this,
         title = "Session Verrouillée",
         subtitle = "Veuillez vous réauthentifier pour continuer",
         onSuccess = {
           isBiometricPromptShowing = false
           lastInteractionTime = System.currentTimeMillis()
+          ProfileApduService.markFreshAuthenticationNow()
         },
         onError = {
+          // Do NOT reset lastInteractionTime on cancel/failure — keep session locked
           isBiometricPromptShowing = false
-          lastInteractionTime = System.currentTimeMillis()
+          ProfileApduService.clearActivePayload()
         }
       )
     }

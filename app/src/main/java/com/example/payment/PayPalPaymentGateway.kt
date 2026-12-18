@@ -562,7 +562,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             !orderOrSubId.startsWith("PAYPAL-SBX-")
         ) {
             val captured = captureOrderViaCloudFunctions(orderOrSubId, tier, billingCycle, isRenewal)
-            if (captured == false) {
+            if (captured != true) {
                 return@withContext PayPalPaymentResult.Failed(
                     "La capture PayPal n'a pas été confirmée par le serveur. Veuillez réessayer."
                 )
@@ -592,54 +592,24 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             sessionManager.saveHasPaidForPdf(true)
         }
 
+        val serverCaptureConfirmed = attemptRestCapture &&
+            audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API &&
+            !orderOrSubId.startsWith("PP-HOSTED-") &&
+            !orderOrSubId.startsWith("PAYPAL-NCP-") &&
+            !orderOrSubId.startsWith("PP-SDK-") &&
+            !orderOrSubId.startsWith("PP-JS-") &&
+            !orderOrSubId.startsWith("PAYPAL-SBX-")
+
+        // Firestore billing/entitlement updates are written strictly server-side by Cloud Functions
+        // (`capturePayPalOrder` / `paypalWebhook`) to prevent client-side tampering.
         val authUser = safeCurrentUser()
         if (authUser != null) {
             safeFirestore()?.let { db ->
                 val userDocRef = db.collection("users").document(authUser.uid)
-
-                val userUpdateMap = hashMapOf<String, Any>(
-                    "membershipTier" to tier,
-                    "membershipStatus" to "ACTIVE",
-                    "membershipCycle" to billingCycle,
-                    "membershipExpiry" to newExpiryTimestamp,
-                    "membershipAutoRenew" to true,
-                    "hasPaidForPdf" to true,
-                    "paypalSubscriptionId" to orderOrSubId,
-                    "paypalPayerEmail" to normalizedEmail,
-                    "lastPaymentMethod" to "PAYPAL",
-                    "lastPaymentStatus" to "COMPLETED",
-                    "lastPaymentAmount" to amountEur,
-                    "lastPaymentCurrency" to currencyCode,
-                    "lastTransactionRef" to orderOrSubId,
-                    "updatedAt" to now
-                )
-                userDocRef.set(userUpdateMap, SetOptions.merge())
-
-                val paymentReceipt = hashMapOf<String, Any>(
-                    "paymentId" to orderOrSubId,
-                    "provider" to "PAYPAL",
-                    "payerEmail" to normalizedEmail,
-                    "amount" to amountEur,
-                    "currency" to currencyCode,
-                    "status" to "COMPLETED",
-                    "tier" to tier,
-                    "billingCycle" to billingCycle,
-                    "isRenewal" to isRenewal,
-                    "installment4X" to installment4X,
-                    "hostedButtonId" to audit.hostedButtonId,
-                    "eccSignatureBase64" to (eccSignature ?: ""),
-                    "description" to if (isRenewal) {
-                        "Renouvellement Formule $tier ($billingCycle) via PayPal"
-                    } else {
-                        "Souscription Formule $tier ($billingCycle) via PayPal"
-                    },
-                    "timestamp" to now
-                )
-                userDocRef.collection("payments").document(orderOrSubId).set(paymentReceipt, SetOptions.merge())
-
                 val auditLog = hashMapOf<String, Any>(
-                    "action" to if (isRenewal) "MEMBERSHIP_RENEWED_PAYPAL" else "MEMBERSHIP_UPGRADED_PAYPAL",
-                    "details" to "Paiement PayPal de ${String.format(Locale.US, "%.2f", amountEur)} $currencyCode validé ($tier • $billingCycle • Ref: $orderOrSubId).",
+                    "action" to if (isRenewal) "MEMBERSHIP_RENEWAL_SUBMITTED_PAYPAL" else "MEMBERSHIP_CHECKOUT_SUBMITTED_PAYPAL",
+                    "status" to if (serverCaptureConfirmed) "SERVER_CAPTURED" else "PENDING_SERVER_VERIFICATION",
+                    "details" to "Référence PayPal transmise pour vérification serveur (${String.format(Locale.US, "%.2f", amountEur)} $currencyCode • $tier • $billingCycle • Ref: $orderOrSubId).",
                     "timestamp" to now,
                     "source" to if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) "PAYPAL_HOSTED_BUTTON" else "PAYPAL_CHECKOUT_GATEWAY"
                 )

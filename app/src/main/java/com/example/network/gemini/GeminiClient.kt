@@ -1,99 +1,51 @@
 package com.example.network.gemini
 
-import com.squareup.moshi.JsonClass
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import okhttp3.OkHttpClient
-import retrofit2.Retrofit
-import retrofit2.converter.moshi.MoshiConverterFactory
-import retrofit2.http.Body
-import retrofit2.http.POST
-import retrofit2.http.Query
-import java.util.concurrent.TimeUnit
-import com.example.BuildConfig
+import android.util.Log
+import com.google.android.gms.tasks.Task
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-@JsonClass(generateAdapter = true)
-data class GenerateContentRequest(
-    val contents: List<Content>,
-    val systemInstruction: Content? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class Content(
-    val parts: List<Part>
-)
-
-@JsonClass(generateAdapter = true)
-data class Part(
-    val text: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class GenerateContentResponse(
-    val candidates: List<Candidate>? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class Candidate(
-    val content: Content? = null
-)
-
-interface GeminiApiService {
-    @POST("v1beta/models/gemini-3.5-flash:generateContent")
-    suspend fun generateContent(
-        @Query("key") apiKey: String,
-        @Body request: GenerateContentRequest
-    ): GenerateContentResponse
-}
-
+/**
+ * Gemini assistant client.
+ *
+ * Security policy:
+ * - Zero Gemini API keys are read from `BuildConfig` or passed in URL query strings on device.
+ * - Live requests are proxied strictly through the authenticated Firebase Cloud Function
+ *   `askGemini` (`functions/index.js`), which keeps `GEMINI_API_KEY` server-side.
+ * - Falls back gracefully to the built-in offline knowledge base when unauthenticated
+ *   or when the backend callable is unavailable.
+ */
 object GeminiClient {
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/"
-
-    private val moshi = Moshi.Builder()
-        .add(KotlinJsonAdapterFactory())
-        .build()
-
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
-
-    val service: GeminiApiService by lazy {
-        Retrofit.Builder()
-            .baseUrl(BASE_URL)
-            .client(okHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(GeminiApiService::class.java)
-    }
+    private const val TAG = "GeminiClient"
+    private const val CLOUD_CALL_TIMEOUT_MS = 18_000L
 
     suspend fun askQuestion(question: String): String = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isNotBlank() && apiKey != "YOUR_GEMINI_API_KEY") {
+        val cleanQuestion = question.trim()
+        if (cleanQuestion.isNotEmpty() && isFirebaseSignedIn()) {
             try {
-                val request = GenerateContentRequest(
-                    contents = listOf(Content(
-                        parts = listOf(Part(text = question))
-                    )),
-                    systemInstruction = Content(
-                        parts = listOf(Part(text = "Tu es un assistant savant et bienveillant spécialisé dans les sciences islamiques et la vie communautaire pour l'application IDMuslim. Réponds avec précision, bienveillance, clarté et courtoisie en citant les sources authentiques (Coran, Sunna) lorsque pertinent. Ne donne pas de fatwa personnalisée obligatoire et rappelle de consulter un imam local en cas de doute complexe."))
-                    )
-                )
-                val response = service.generateContent(apiKey, request)
-                val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-                if (!text.isNullOrBlank()) {
-                    return@withContext text
+                val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                    FirebaseFunctions.getInstance()
+                        .getHttpsCallable("askGemini")
+                        .call(hashMapOf("question" to cleanQuestion.take(4000)))
+                        .awaitTask()
                 }
-            } catch (e: Exception) {
-                // Fallback to offline knowledge base if API fails
+                val answer = (result?.data as? Map<*, *>)?.get("answer")?.toString()
+                if (!answer.isNullOrBlank()) {
+                    return@withContext answer
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Cloud Function askGemini unavailable (${e.javaClass.simpleName}); using offline knowledge base.")
             }
         }
 
         // Offline / Built-in Knowledge Base for standard questions
-        val lower = question.lowercase()
+        val lower = cleanQuestion.lowercase()
         return@withContext when {
             "prière" in lower || "salat" in lower || "horaire" in lower || "fajr" in lower -> {
                 "📖 **Les 5 Prières Quotidiennes (As-Salat)** :\n\n" +
@@ -137,10 +89,28 @@ object GeminiClient {
                 "• **Niveau 3 (Émeraude / Or) :** Validation biométrique (Liveness Check) + Rattachement Mosquée partenaire."
             }
             else -> {
-                "Assalamu alaykum. Merci pour votre question sur : « $question ».\n\n" +
+                "Assalamu alaykum. Merci pour votre question sur : « $cleanQuestion ».\n\n" +
                 "📚 En Islam, la recherche du savoir (*Talab al-'Ilm*) est une obligation pour chaque croyant. Les fondements reposent sur les cinq piliers de l'Islam (Attestation de foi, Prière, Zakat, Jeûne du Ramadan, Pèlerinage à La Mecque) et les six piliers de la foi (Iman).\n\n" +
                 "Pour les questions de jurisprudence (*Fiqh*) détaillées ou spécifiques à votre situation personnelle, nous vous invitons également à solliciter l'imam de votre mosquée locale partenaire répertoriée dans l'application."
             }
+        }
+    }
+
+    private fun isFirebaseSignedIn(): Boolean = try {
+        FirebaseAuth.getInstance().currentUser != null
+    } catch (_: Throwable) {
+        false
+    }
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+        addOnFailureListener { exc ->
+            if (cont.isActive) cont.resumeWithException(exc)
+        }
+        addOnCanceledListener {
+            if (cont.isActive) cont.cancel()
         }
     }
 }

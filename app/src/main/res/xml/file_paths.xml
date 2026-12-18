@@ -4,8 +4,6 @@
     <external-cache-path name="external_camera_photos" path="images/" />
     <cache-path name="backup_cache" path="backups/" />
     <files-path name="backup_files" path="backups/" />
-    <external-files-path name="ext_backups" path="backups/" />
     <cache-path name="shared_pdfs" path="pdfs/" />
     <cache-path name="shared_passes" path="passes/" />
-    <external-path name="public_downloads" path="Download/" />
 </paths>

@@ -75,7 +75,6 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                 DB_FILE_NAME
             )
                 .addMigrations(MIGRATION_1_2)
-                .fallbackToDestructiveMigration()
 
             try {
                 SQLiteDatabase.loadLibs(appContext)
@@ -93,13 +92,16 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                         }
                     }
                 }
-                val factory = SupportFactory(passphraseBytes, hook, false)
+                val factory = SupportFactory(passphraseBytes, hook, true)
                 builder.openHelperFactory(factory)
                 sqlCipherActiveOnRuntime = true
             } catch (t: Throwable) {
-                // Graceful fallback on host JVM unit tests (Robolectric) where Android JNI .so libs are absent
-                Log.w(TAG, "SQLCipher JNI unavailable in current runtime (${t.javaClass.simpleName}), using standard Room helper.")
-                sqlCipherActiveOnRuntime = false
+                if (com.example.security.CryptoManager.isHostJvmTestRuntime()) {
+                    Log.w(TAG, "SQLCipher JNI unavailable in JVM test runtime (${t.javaClass.simpleName}), using standard Room helper.")
+                    sqlCipherActiveOnRuntime = false
+                } else {
+                    throw SecurityException("Impossible d'initialiser le chiffrement SQLCipher du coffre-fort.", t)
+                }
             }
 
             return builder.build()
@@ -196,6 +198,7 @@ abstract class SecureWalletDatabase : RoomDatabase() {
             return try {
                 val db = getInstance(appContext)
                 val newHex = WalletVaultKeyManager.generateRandom256BitHex()
+                require(Regex("^[0-9a-f]{64}$").matches(newHex)) { "Invalid SQLCipher rekey material." }
                 val writableDb = db.openHelper.writableDatabase
                 if (sqlCipherActiveOnRuntime) {
                     writableDb.query("PRAGMA rekey = '$newHex';").use { cursor ->

@@ -60,7 +60,7 @@ class SessionManager(context: Context) {
         if (token.startsWith("demo_token_")) {
             return token.substringAfter("demo_token_")
         }
-        return "ouattarajamesx@gmail.com"
+        return ""
     }
 
     fun getAuthToken(): String? {
@@ -280,16 +280,48 @@ class SessionManager(context: Context) {
 
     fun saveLocalCredential(email: String, word: String, fullName: String) {
         val normalizedEmail = email.trim().lowercase()
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val saltB64 = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
+        val hashB64 = hashLocalPasswordPbkdf2(word, salt)
         prefs.edit()
-            .putString("LOCAL_PWD_$normalizedEmail", word)
+            .remove("LOCAL_PWD_$normalizedEmail")
+            .putString("LOCAL_PWD_SALT_$normalizedEmail", saltB64)
+            .putString("LOCAL_PWD_HASH_$normalizedEmail", hashB64)
             .putString("LOCAL_NAME_$normalizedEmail", fullName)
             .apply()
     }
 
     fun verifyLocalCredential(email: String, word: String): Boolean {
         val normalizedEmail = email.trim().lowercase()
-        val stored = prefs.getString("LOCAL_PWD_$normalizedEmail", null)
-        return stored != null && stored == word
+        val saltB64 = prefs.getString("LOCAL_PWD_SALT_$normalizedEmail", null) ?: return false
+        val expectedHashB64 = prefs.getString("LOCAL_PWD_HASH_$normalizedEmail", null) ?: return false
+        val salt = try {
+            android.util.Base64.decode(saltB64, android.util.Base64.NO_WRAP)
+        } catch (_: Exception) {
+            return false
+        }
+        val actualHashB64 = hashLocalPasswordPbkdf2(word, salt)
+        return java.security.MessageDigest.isEqual(
+            expectedHashB64.toByteArray(Charsets.UTF_8),
+            actualHashB64.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun hashLocalPasswordPbkdf2(password: String, salt: ByteArray): String {
+        val chars = password.toCharArray()
+        val spec = javax.crypto.spec.PBEKeySpec(chars, salt, 120_000, 256)
+        return try {
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val derived = factory.generateSecret(spec).encoded
+            try {
+                android.util.Base64.encodeToString(derived, android.util.Base64.NO_WRAP)
+            } finally {
+                java.util.Arrays.fill(derived, 0.toByte())
+            }
+        } finally {
+            spec.clearPassword()
+            java.util.Arrays.fill(chars, '\u0000')
+        }
     }
 
     fun getLocalUserFullName(email: String): String? {

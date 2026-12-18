@@ -150,6 +150,7 @@ object KeystoreManager {
             if (unwrappedPriv != null && decodedPub != null) {
                 return KeyPair(decodedPub, unwrappedPriv)
             }
+            throw SecurityException("Impossible de déverrouiller la paire de clés ECIES existante du coffre-fort.")
         }
 
         if (wrapperKey != null) {

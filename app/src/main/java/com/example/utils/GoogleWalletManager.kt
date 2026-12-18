@@ -44,7 +44,7 @@ object GoogleWalletManager {
         communityAffiliation: String = "IDMuslim Global",
         expiryDate: String = "31/12/2030"
     ): String {
-        val sanitizedMemberId = memberId.replace("-", "_").replace(" ", "_").trim()
+        val sanitizedMemberId = memberId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "member" }.take(64)
         val classId = "$issuerId.$DEFAULT_CLASS_SUFFIX"
         val objectId = "$issuerId.member_$sanitizedMemberId"
         val cleanName = if (fullName.isNotBlank()) fullName.trim() else "Membre IDMuslim"
@@ -259,7 +259,8 @@ object GoogleWalletManager {
         memberId: String
     ): File {
         val passDir = File(context.cacheDir, "passes").apply { mkdirs() }
-        val file = File(passDir, "IDMuslim_GoogleWallet_${memberId.replace("-", "_")}.json")
+        val safeMemberId = memberId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "member" }.take(64)
+        val file = File(passDir, "IDMuslim_GoogleWallet_$safeMemberId.json")
         FileOutputStream(file).use { fos ->
             fos.write(passJson.toByteArray(StandardCharsets.UTF_8))
         }

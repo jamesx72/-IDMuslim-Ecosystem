@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Arrays
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -35,6 +36,7 @@ object EncryptedDocumentVaultManager {
     private const val VAULT_SUBDIR = "encrypted_vault_docs"
     private const val MAX_FILE_SIZE_BYTES = 15L * 1024L * 1024L // 15 MB
     private const val CLOUD_TIMEOUT_MS = 20_000L
+    private val SAFE_ENC_FILENAME = Regex("^[A-Za-z0-9_-]+\\.enc$")
 
     suspend fun encryptAndStoreUri(
         context: Context,
@@ -104,7 +106,9 @@ object EncryptedDocumentVaultManager {
             val sha256CipherHex = EccCryptoEngine.sha256Hex(cipherBytes)
             val fingerprint = KeystoreManager.getVaultEciesFingerprintSha256(context)
             val manifest = "$docId|$sha256PlainHex|$uid|$now"
-            val signatureBase64 = KeystoreManager.signData(manifest) ?: ""
+            val signatureBase64 = KeystoreManager.signData(manifest)
+                ?.takeIf { it.isNotBlank() }
+                ?: return@withContext Result.failure(SecurityException("Signature ECDSA du manifeste impossible."))
 
             val dir = File(context.filesDir, VAULT_SUBDIR).apply { if (!exists()) mkdirs() }
             val encryptedFile = File(dir, "$docId.enc")
@@ -162,10 +166,13 @@ object EncryptedDocumentVaultManager {
         walletDao: WalletDao,
         cryptoManager: CryptoManager = CryptoManager.getInstance()
     ): Result<EncryptedVaultFileEntity> = withContext(Dispatchers.IO) {
-        if (safeCurrentUid() == null) {
-            return@withContext Result.failure(IllegalStateException("Connectez-vous à votre compte pour synchroniser avec Firebase Storage."))
+        val uid = safeCurrentUid()
+            ?: return@withContext Result.failure(IllegalStateException("Connectez-vous à votre compte pour synchroniser avec Firebase Storage."))
+        if (!isValidStoragePath(entity.firebaseStoragePath, uid)) {
+            return@withContext Result.failure(SecurityException("Chemin Firebase Storage invalide."))
         }
-        val localFile = File(entity.localEncryptedPath)
+        val localFile = resolveUnscopedVaultFile(entity.localEncryptedPath)
+            ?: return@withContext Result.failure(SecurityException("Chemin local du coffre-fort invalide."))
         if (!localFile.exists()) {
             return@withContext Result.failure(IllegalStateException("Fichier chiffré local introuvable."))
         }
@@ -179,20 +186,25 @@ object EncryptedDocumentVaultManager {
         entity: EncryptedVaultFileEntity
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         try {
+            val localFile = resolveConfinedVaultFile(context, entity.localEncryptedPath)
+                ?: return@withContext Result.failure(SecurityException("Chemin local du coffre-fort non autorisé."))
+
             var cipherBytes: ByteArray? = null
-            val localFile = File(entity.localEncryptedPath)
             if (localFile.exists() && localFile.length() > 0L) {
                 cipherBytes = localFile.readBytes()
-            } else if (entity.firebaseStoragePath.isNotBlank() && safeCurrentUid() != null) {
-                cipherBytes = withTimeoutOrNull(CLOUD_TIMEOUT_MS) {
-                    FirebaseStorage.getInstance().reference
-                        .child(entity.firebaseStoragePath)
-                        .getBytes(MAX_FILE_SIZE_BYTES + 4096L)
-                        .awaitTask()
-                }
-                if (cipherBytes != null) {
-                    localFile.parentFile?.mkdirs()
-                    localFile.writeBytes(cipherBytes)
+            } else {
+                val uid = safeCurrentUid()
+                if (uid != null && isValidStoragePath(entity.firebaseStoragePath, uid)) {
+                    cipherBytes = withTimeoutOrNull(CLOUD_TIMEOUT_MS) {
+                        FirebaseStorage.getInstance().reference
+                            .child(entity.firebaseStoragePath)
+                            .getBytes(MAX_FILE_SIZE_BYTES + 4096L)
+                            .awaitTask()
+                    }
+                    if (cipherBytes != null) {
+                        localFile.parentFile?.mkdirs()
+                        localFile.writeBytes(cipherBytes)
+                    }
                 }
             }
 
@@ -226,13 +238,9 @@ object EncryptedDocumentVaultManager {
         walletDao: WalletDao
     ) = withContext(Dispatchers.IO) {
         try {
-            val localFile = File(entity.localEncryptedPath)
-            if (localFile.exists()) {
-                val len = localFile.length().coerceAtMost(2L * 1024L * 1024L).toInt()
-                if (len > 0) {
-                    localFile.writeBytes(ByteArray(len))
-                }
-                localFile.delete()
+            val localFile = resolveUnscopedVaultFile(entity.localEncryptedPath)
+            if (localFile != null && localFile.exists()) {
+                secureWipeFile(localFile)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Local file secure wipe warning: ${e.javaClass.simpleName}")
@@ -243,7 +251,7 @@ object EncryptedDocumentVaultManager {
         val uid = safeCurrentUid()
         if (uid != null) {
             try {
-                if (entity.firebaseStoragePath.isNotBlank()) {
+                if (isValidStoragePath(entity.firebaseStoragePath, uid)) {
                     FirebaseStorage.getInstance().reference.child(entity.firebaseStoragePath).delete()
                 }
             } catch (_: Exception) {}
@@ -260,11 +268,7 @@ object EncryptedDocumentVaultManager {
             if (dir.exists() && dir.isDirectory) {
                 dir.listFiles()?.forEach { file ->
                     try {
-                        val len = file.length().coerceAtMost(2L * 1024L * 1024L).toInt()
-                        if (len > 0) {
-                            file.writeBytes(ByteArray(len))
-                        }
-                        file.delete()
+                        secureWipeFile(file)
                     } catch (e: Exception) {
                         Log.w(TAG, "Vault file wipe skipped (${e.javaClass.simpleName})")
                     }
@@ -275,6 +279,60 @@ object EncryptedDocumentVaultManager {
         }
     }
 
+    private fun secureWipeFile(file: File) {
+        if (!file.exists() || !file.isFile) return
+        val totalLen = file.length()
+        if (totalLen > 0L) {
+            val zeroChunk = ByteArray(64 * 1024)
+            RandomAccessFile(file, "rws").use { raf ->
+                var remaining = totalLen
+                while (remaining > 0L) {
+                    val writeLen = minOf(remaining, zeroChunk.size.toLong()).toInt()
+                    raf.write(zeroChunk, 0, writeLen)
+                    remaining -= writeLen
+                }
+            }
+        }
+        file.delete()
+    }
+
+    private fun resolveConfinedVaultFile(context: Context, rawPath: String): File? {
+        if (rawPath.isBlank()) return null
+        return try {
+            val vaultRoot = File(context.applicationContext.filesDir, VAULT_SUBDIR).canonicalFile
+            val candidate = File(rawPath).canonicalFile
+            val rootPrefix = vaultRoot.path + File.separator
+            if (candidate.path.startsWith(rootPrefix) && SAFE_ENC_FILENAME.matches(candidate.name)) {
+                candidate
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveUnscopedVaultFile(rawPath: String): File? {
+        if (rawPath.isBlank()) return null
+        return try {
+            val candidate = File(rawPath).canonicalFile
+            if (candidate.parentFile?.name == VAULT_SUBDIR && SAFE_ENC_FILENAME.matches(candidate.name)) {
+                candidate
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isValidStoragePath(storagePath: String, uid: String): Boolean {
+        val prefix = "encrypted_documents/$uid/"
+        if (!storagePath.startsWith(prefix) || storagePath.contains("..")) return false
+        val fileName = storagePath.removePrefix(prefix)
+        return SAFE_ENC_FILENAME.matches(fileName)
+    }
+
     private suspend fun uploadEncryptedBlobToFirebase(
         entity: EncryptedVaultFileEntity,
         cipherBytes: ByteArray,
@@ -282,6 +340,10 @@ object EncryptedDocumentVaultManager {
         cryptoManager: CryptoManager
     ): EncryptedVaultFileEntity {
         val uid = safeCurrentUid() ?: return entity
+        if (!isValidStoragePath(entity.firebaseStoragePath, uid)) {
+            Log.w(TAG, "Rejected invalid Firebase Storage path outside user prefix.")
+            return entity
+        }
         return try {
             val storageRef = FirebaseStorage.getInstance().reference.child(entity.firebaseStoragePath)
             val metadata = StorageMetadata.Builder()
@@ -297,7 +359,7 @@ object EncryptedDocumentVaultManager {
             } ?: return entity
 
             val now = System.currentTimeMillis()
-            val encryptedUrl = cryptoManager.encrypt(downloadUrl) ?: downloadUrl
+            val encryptedUrl = cryptoManager.encryptOrThrow(downloadUrl)
             walletDao.updateEncryptedFileSyncStatus(
                 id = entity.id,
                 status = "SYNCED_CLOUD",
@@ -306,8 +368,7 @@ object EncryptedDocumentVaultManager {
             )
 
             val docPayload = hashMapOf<String, Any>(
-                "id" to entity.id,
-                "name" to (cryptoManager.encrypt(entity.title) ?: entity.title),
+                "name" to cryptoManager.encryptOrThrow(entity.title),
                 "url" to encryptedUrl,
                 "storagePath" to entity.firebaseStoragePath,
                 "docType" to entity.docCategory,
@@ -353,7 +414,7 @@ object EncryptedDocumentVaultManager {
                     val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (idx >= 0) {
                         val name = cursor.getString(idx)
-                        if (!name.isNullOrBlank()) return name
+                        if (!name.isNullOrBlank()) return name.substringAfterLast('/').substringAfterLast('\\')
                     }
                 }
             }
@@ -380,6 +441,27 @@ object EncryptedDocumentVaultManager {
             bytes[3] == 'F'.code.toByte()
         ) {
             return "application/pdf"
+        }
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 12 &&
+            String(bytes, 0, 4, Charsets.ISO_8859_1) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.ISO_8859_1) == "WEBP"
+        ) {
+            return "image/webp"
         }
         return if (rawMime.isNotBlank() && rawMime != "application/octet-stream") {
             rawMime

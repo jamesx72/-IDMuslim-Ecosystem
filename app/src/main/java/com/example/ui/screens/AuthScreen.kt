@@ -146,41 +146,19 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                             }
                         }
                 } else {
-                    // No ID token available, fall back to offline/demo simulator mode using Google profile data
                     isLoading = false
-                    val fullName = account?.displayName ?: "Citoyen IDMuslim"
-                    val emailAddress = account?.email ?: "ouattarajamesx@gmail.com"
-                    ApiClient.getSessionManager().saveProfileFullName(fullName)
-                    ApiClient.getSessionManager().saveAuthToken("google_demo_token_$emailAddress")
-                    successMessage = "Connexion Google réussie (Mode démo simulé) !"
-                    HapticHelper.performAuthSuccess(context)
-                    onAuthSuccess()
+                    errorMessage = "Impossible d'obtenir le jeton Google Sign-In. Vérifiez votre connexion et réessayez."
+                    HapticHelper.performAuthError(context)
                 }
             } catch (e: Exception) {
                 isLoading = false
-                val localizedMsg = e.localizedMessage ?: "Erreur de connexion Google"
-                // For preview tools or play services limitations, enable flawless immediate login
-                val fallbackName = "James Ouattara"
-                val fallbackEmail = "ouattarajamesx@gmail.com"
-                ApiClient.getSessionManager().saveProfileFullName(fallbackName)
-                ApiClient.getSessionManager().saveUserEmail(fallbackEmail)
-                ApiClient.getSessionManager().saveAuthToken("google_demo_token_simulated")
-                successMessage = "Connexion Google simulée (Développement local) !"
-                HapticHelper.performAuthSuccess(context)
-                onAuthSuccess()
+                errorMessage = e.localizedMessage ?: "Échec de la connexion Google. Veuillez réessayer."
+                HapticHelper.performAuthError(context)
             }
         } else {
             isLoading = false
-            // User cancelled in emulator or standard UI prompt.
-            // Let's provide a beautiful simulation login on failure to prevent any developer blocking
-            val fallbackName = "James Ouattara"
-            val fallbackEmail = "ouattarajamesx@gmail.com"
-            ApiClient.getSessionManager().saveProfileFullName(fallbackName)
-            ApiClient.getSessionManager().saveUserEmail(fallbackEmail)
-            ApiClient.getSessionManager().saveAuthToken("google_demo_token_simulated")
-            successMessage = "Connexion Google (Simulation alternative) réussie !"
-            HapticHelper.performAuthSuccess(context)
-            onAuthSuccess()
+            errorMessage = "Connexion Google annulée."
+            HapticHelper.performAuthError(context)
         }
     }
 
@@ -677,25 +655,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Connect as Admin Test button
-                        TextButton(
-                            onClick = {
-                                ApiClient.getSessionManager().saveAuthToken("admin_test_token")
-                                successMessage = Translations.get(language, "auth_admin_test_success")
-                                onAuthSuccess()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("admin_test_button")
-                        ) {
-                            Text(
-                                text = Translations.get(language, "auth_test_admin_connection"),
-                                color = MaterialTheme.colorScheme.secondary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         // Switch signup <-> login triggers
                         TextButton(

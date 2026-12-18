@@ -4229,18 +4229,20 @@ fun CredentialsDashboardSection(
                         Text("Déverrouiller le Jeton")
                     }
                 } else {
-                    // Generating Payload conforming to secure checks
+                    // Generate ECDSA P-256 signed verification payload
                     val timestamp = remember { System.currentTimeMillis() }
-                    val currentSignature = "dynamic-shield-${memberId.take(5)}"
-                    val securePayload = """
-                        {
-                          "id": "$memberId",
-                          "status": "${verificationStatus.ifEmpty { "UNVERIFIED" }}",
-                          "issuedAt": $timestamp,
-                          "sig": "$currentSignature",
-                          "algorithm": "SHA-256"
-                        }
-                    """.trimIndent()
+                    val safeStatus = verificationStatus.ifEmpty { "UNVERIFIED" }
+                    val unsignedPayload = "$memberId|$safeStatus|$timestamp"
+                    val currentSignature = remember(unsignedPayload) {
+                        com.example.security.KeystoreManager.signData(unsignedPayload) ?: ""
+                    }
+                    val securePayload = org.json.JSONObject().apply {
+                        put("id", memberId)
+                        put("status", safeStatus)
+                        put("issuedAt", timestamp)
+                        put("sig", currentSignature)
+                        put("algorithm", "SHA256withECDSA")
+                    }.toString()
                     val qrBitmap = remember(securePayload) {
                         try {
                             QRCodeGenerator.generateQRCode(securePayload, 450)

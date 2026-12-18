@@ -1,18 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="database" path="idmuslim_database_secure" />
+        <exclude domain="database" path="idmuslim_database_secure-wal" />
+        <exclude domain="database" path="idmuslim_database_secure-shm" />
         <exclude domain="database" path="idmuslim_wallet_vault.db" />
         <exclude domain="database" path="idmuslim_wallet_vault.db-wal" />
         <exclude domain="database" path="idmuslim_wallet_vault.db-shm" />
         <exclude domain="file" path="encrypted_vault_docs" />
+        <exclude domain="file" path="backups" />
+        <exclude domain="sharedpref" path="secure_db_prefs.xml" />
+        <exclude domain="sharedpref" path="app_session.xml" />
         <exclude domain="sharedpref" path="idmuslim_sqlcipher_wallet_prefs.xml" />
         <exclude domain="sharedpref" path="idmuslim_ecc_keystore_prefs.xml" />
         <exclude domain="sharedpref" path="idmuslim_secure_prefs.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="database" path="idmuslim_database_secure" />
+        <exclude domain="database" path="idmuslim_database_secure-wal" />
+        <exclude domain="database" path="idmuslim_database_secure-shm" />
         <exclude domain="database" path="idmuslim_wallet_vault.db" />
+        <exclude domain="database" path="idmuslim_wallet_vault.db-wal" />
+        <exclude domain="database" path="idmuslim_wallet_vault.db-shm" />
         <exclude domain="file" path="encrypted_vault_docs" />
+        <exclude domain="file" path="backups" />
+        <exclude domain="sharedpref" path="secure_db_prefs.xml" />
+        <exclude domain="sharedpref" path="app_session.xml" />
         <exclude domain="sharedpref" path="idmuslim_sqlcipher_wallet_prefs.xml" />
         <exclude domain="sharedpref" path="idmuslim_ecc_keystore_prefs.xml" />
+        <exclude domain="sharedpref" path="idmuslim_secure_prefs.xml" />
     </device-transfer>
 </data-extraction-rules>

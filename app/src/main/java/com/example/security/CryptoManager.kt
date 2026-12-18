@@ -4,15 +4,15 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
-import com.example.data.PrivateIdentity
 import com.example.data.DocumentEntity
+import com.example.data.PrivateIdentity
 import com.example.data.UserProfileEntity
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 class CryptoManager {
 
@@ -23,7 +23,7 @@ class CryptoManager {
         private const val AES_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
-        private const val ENCRYPTED_PREFIX = "ENC::"
+        const val ENCRYPTED_PREFIX = "ENC::"
 
         @Volatile
         private var INSTANCE: CryptoManager? = null
@@ -35,10 +35,21 @@ class CryptoManager {
                 instance
             }
         }
+
+        internal fun isHostJvmTestRuntime(): Boolean {
+            return try {
+                val fingerprint = android.os.Build.FINGERPRINT ?: ""
+                fingerprint.equals("robolectric", ignoreCase = true) ||
+                    System.getProperty("java.runtime.name")?.contains("OpenJDK", ignoreCase = true) == true &&
+                    android.os.Build.MODEL.isNullOrBlank()
+            } catch (_: Throwable) {
+                true
+            }
+        }
     }
 
     private var keyStore: KeyStore? = null
-    private var fallbackKey: SecretKey? = null
+    private var testFallbackKey: SecretKey? = null
 
     init {
         try {
@@ -46,8 +57,13 @@ class CryptoManager {
             ks.load(null)
             keyStore = ks
         } catch (e: Throwable) {
-            Log.w(TAG, "AndroidKeyStore unavailable in runtime (${e.javaClass.simpleName}); generating ephemeral AES-256 key.")
-            fallbackKey = generateEphemeralAesKey()
+            if (isHostJvmTestRuntime()) {
+                Log.w(TAG, "AndroidKeyStore unavailable in JVM test runtime (${e.javaClass.simpleName}); using ephemeral test AES-256 key.")
+                testFallbackKey = generateEphemeralAesKey()
+            } else {
+                Log.e(TAG, "AndroidKeyStore initialization failed on device: ${e.javaClass.simpleName}")
+                keyStore = null
+            }
         }
     }
 
@@ -76,6 +92,7 @@ class CryptoManager {
                     )
                         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setRandomizedEncryptionRequired(true)
                         .setKeySize(256)
                         .build()
 
@@ -88,25 +105,35 @@ class CryptoManager {
                     return entry.secretKey
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "Failed retrieving key from AndroidKeyStore (${e.javaClass.simpleName}); using ephemeral runtime key.")
+                Log.e(TAG, "Failed retrieving key from AndroidKeyStore (${e.javaClass.simpleName}).")
+                if (!isHostJvmTestRuntime()) {
+                    return null
+                }
             }
         }
 
-        if (fallbackKey == null) {
-            fallbackKey = generateEphemeralAesKey()
+        if (isHostJvmTestRuntime()) {
+            if (testFallbackKey == null) {
+                testFallbackKey = generateEphemeralAesKey()
+            }
+            return testFallbackKey
         }
-        return fallbackKey
+        return null
     }
 
+    /**
+     * Encrypts plaintext with AES-256-GCM using a unique randomized 12-byte IV.
+     * Fails closed by returning null if encryption cannot be completed (never returns plaintext).
+     */
     fun encrypt(plainText: String?): String? {
         if (plainText.isNullOrEmpty()) return plainText
         if (plainText.startsWith(ENCRYPTED_PREFIX)) return plainText
 
         return try {
-            val key = getSecretKey() ?: return plainText
+            val key = getSecretKey() ?: return null
             val cipher = Cipher.getInstance(AES_TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, key)
-            val iv = cipher.iv ?: ByteArray(GCM_IV_LENGTH).also { java.security.SecureRandom().nextBytes(it) }
+            val iv = cipher.iv ?: ByteArray(GCM_IV_LENGTH).also { SecureRandom().nextBytes(it) }
             val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
 
             val combined = ByteArray(iv.size + cipherBytes.size)
@@ -116,21 +143,33 @@ class CryptoManager {
             val base64 = Base64.encodeToString(combined, Base64.NO_WRAP)
             "$ENCRYPTED_PREFIX$base64"
         } catch (e: Throwable) {
-            Log.e(TAG, "Encryption failed: ${e.message}")
-            plainText
+            Log.e(TAG, "Encryption failed: ${e.javaClass.simpleName}")
+            null
         }
     }
 
+    fun encryptOrThrow(plainText: String): String {
+        val result = encrypt(plainText)
+        if (result == null || !result.startsWith(ENCRYPTED_PREFIX)) {
+            throw SecurityException("AES-256-GCM encryption failed; refusing to persist plaintext data.")
+        }
+        return result
+    }
+
+    /**
+     * Decrypts AES-256-GCM ciphertext prefixed with `ENC::`.
+     * Fails closed by returning null if decryption/authentication fails (never strips prefix blindly).
+     */
     fun decrypt(cipherText: String?): String? {
         if (cipherText.isNullOrEmpty()) return cipherText
         if (!cipherText.startsWith(ENCRYPTED_PREFIX)) return cipherText
 
         return try {
-            val key = getSecretKey() ?: return cipherText.removePrefix(ENCRYPTED_PREFIX)
+            val key = getSecretKey() ?: return null
             val rawBase64 = cipherText.removePrefix(ENCRYPTED_PREFIX)
             val combined = Base64.decode(rawBase64, Base64.NO_WRAP)
 
-            if (combined.size <= GCM_IV_LENGTH) return cipherText
+            if (combined.size <= GCM_IV_LENGTH + 16) return null
 
             val iv = ByteArray(GCM_IV_LENGTH)
             val cipherBytes = ByteArray(combined.size - GCM_IV_LENGTH)
@@ -145,74 +184,86 @@ class CryptoManager {
             val decryptedBytes = cipher.doFinal(cipherBytes)
             String(decryptedBytes, Charsets.UTF_8)
         } catch (e: Throwable) {
-            Log.e(TAG, "Decryption failed: ${e.message}")
-            cipherText.removePrefix(ENCRYPTED_PREFIX)
+            Log.e(TAG, "Decryption failed: ${e.javaClass.simpleName}")
+            null
         }
     }
 }
 
+private fun encryptFieldOrThrow(value: String, cryptoManager: CryptoManager): String {
+    if (value.isEmpty()) return value
+    return cryptoManager.encrypt(value)
+        ?: throw SecurityException("Failed to encrypt sensitive identity field.")
+}
+
+private fun encryptOptionalField(value: String?, cryptoManager: CryptoManager): String? {
+    if (value.isNullOrEmpty()) return value
+    return cryptoManager.encrypt(value)
+        ?: throw SecurityException("Failed to encrypt sensitive identity field.")
+}
+
 fun UserProfileEntity.encrypted(cryptoManager: CryptoManager = CryptoManager.getInstance()): UserProfileEntity {
     return this.copy(
-        fullName = cryptoManager.encrypt(fullName) ?: fullName,
-        dob = cryptoManager.encrypt(dob) ?: dob,
-        residency = cryptoManager.encrypt(residency) ?: residency,
-        passportNumber = cryptoManager.encrypt(passportNumber) ?: passportNumber,
-        licenseNumber = cryptoManager.encrypt(licenseNumber) ?: licenseNumber,
-        docType = cryptoManager.encrypt(docType) ?: docType,
-        docNumber = cryptoManager.encrypt(docNumber) ?: docNumber,
-        issuingCountry = cryptoManager.encrypt(issuingCountry) ?: issuingCountry
+        fullName = encryptFieldOrThrow(fullName, cryptoManager),
+        dob = encryptFieldOrThrow(dob, cryptoManager),
+        residency = encryptFieldOrThrow(residency, cryptoManager),
+        passportNumber = encryptFieldOrThrow(passportNumber, cryptoManager),
+        licenseNumber = encryptFieldOrThrow(licenseNumber, cryptoManager),
+        docType = encryptFieldOrThrow(docType, cryptoManager),
+        docNumber = encryptFieldOrThrow(docNumber, cryptoManager),
+        issuingCountry = encryptFieldOrThrow(issuingCountry, cryptoManager)
     )
 }
 
 fun UserProfileEntity.decrypted(cryptoManager: CryptoManager = CryptoManager.getInstance()): UserProfileEntity {
     return this.copy(
-        fullName = cryptoManager.decrypt(fullName) ?: fullName,
-        dob = cryptoManager.decrypt(dob) ?: dob,
-        residency = cryptoManager.decrypt(residency) ?: residency,
-        passportNumber = cryptoManager.decrypt(passportNumber) ?: passportNumber,
-        licenseNumber = cryptoManager.decrypt(licenseNumber) ?: licenseNumber,
-        docType = cryptoManager.decrypt(docType) ?: docType,
-        docNumber = cryptoManager.decrypt(docNumber) ?: docNumber,
-        issuingCountry = cryptoManager.decrypt(issuingCountry) ?: issuingCountry
+        fullName = cryptoManager.decrypt(fullName) ?: "",
+        dob = cryptoManager.decrypt(dob) ?: "",
+        residency = cryptoManager.decrypt(residency) ?: "",
+        passportNumber = cryptoManager.decrypt(passportNumber) ?: "",
+        licenseNumber = cryptoManager.decrypt(licenseNumber) ?: "",
+        docType = cryptoManager.decrypt(docType) ?: "",
+        docNumber = cryptoManager.decrypt(docNumber) ?: "",
+        issuingCountry = cryptoManager.decrypt(issuingCountry) ?: ""
     )
 }
 
 fun DocumentEntity.encrypted(cryptoManager: CryptoManager = CryptoManager.getInstance()): DocumentEntity {
     return this.copy(
-        name = cryptoManager.encrypt(name) ?: name,
-        url = cryptoManager.encrypt(url) ?: url,
-        docType = cryptoManager.encrypt(docType) ?: docType
+        name = encryptFieldOrThrow(name, cryptoManager),
+        url = encryptFieldOrThrow(url, cryptoManager),
+        docType = encryptFieldOrThrow(docType, cryptoManager)
     )
 }
 
 fun DocumentEntity.decrypted(cryptoManager: CryptoManager = CryptoManager.getInstance()): DocumentEntity {
     return this.copy(
-        name = cryptoManager.decrypt(name) ?: name,
-        url = cryptoManager.decrypt(url) ?: url,
-        docType = cryptoManager.decrypt(docType) ?: docType
+        name = cryptoManager.decrypt(name) ?: "",
+        url = cryptoManager.decrypt(url) ?: "",
+        docType = cryptoManager.decrypt(docType) ?: ""
     )
 }
 
 fun PrivateIdentity.encrypted(cryptoManager: CryptoManager = CryptoManager.getInstance()): PrivateIdentity {
     return this.copy(
-        dob = cryptoManager.encrypt(dob) ?: dob,
-        residency = cryptoManager.encrypt(residency) ?: residency,
-        passportNumber = cryptoManager.encrypt(passportNumber) ?: passportNumber,
-        licenseNumber = cryptoManager.encrypt(licenseNumber) ?: licenseNumber,
-        docType = cryptoManager.encrypt(docType) ?: docType,
-        docNumber = cryptoManager.encrypt(docNumber) ?: docNumber,
-        issuingCountry = cryptoManager.encrypt(issuingCountry) ?: issuingCountry
+        dob = encryptFieldOrThrow(dob, cryptoManager),
+        residency = encryptFieldOrThrow(residency, cryptoManager),
+        passportNumber = encryptFieldOrThrow(passportNumber, cryptoManager),
+        licenseNumber = encryptFieldOrThrow(licenseNumber, cryptoManager),
+        docType = encryptFieldOrThrow(docType, cryptoManager),
+        docNumber = encryptFieldOrThrow(docNumber, cryptoManager),
+        issuingCountry = encryptFieldOrThrow(issuingCountry, cryptoManager)
     )
 }
 
 fun PrivateIdentity.decrypted(cryptoManager: CryptoManager = CryptoManager.getInstance()): PrivateIdentity {
     return this.copy(
-        dob = cryptoManager.decrypt(dob) ?: dob,
-        residency = cryptoManager.decrypt(residency) ?: residency,
-        passportNumber = cryptoManager.decrypt(passportNumber) ?: passportNumber,
-        licenseNumber = cryptoManager.decrypt(licenseNumber) ?: licenseNumber,
-        docType = cryptoManager.decrypt(docType) ?: docType,
-        docNumber = cryptoManager.decrypt(docNumber) ?: docNumber,
-        issuingCountry = cryptoManager.decrypt(issuingCountry) ?: issuingCountry
+        dob = cryptoManager.decrypt(dob) ?: "",
+        residency = cryptoManager.decrypt(residency) ?: "",
+        passportNumber = cryptoManager.decrypt(passportNumber) ?: "",
+        licenseNumber = cryptoManager.decrypt(licenseNumber) ?: "",
+        docType = cryptoManager.decrypt(docType) ?: "",
+        docNumber = cryptoManager.decrypt(docNumber) ?: "",
+        issuingCountry = cryptoManager.decrypt(issuingCountry) ?: ""
     )
 }

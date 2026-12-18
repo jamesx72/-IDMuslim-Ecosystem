@@ -1,208 +1,121 @@
 package com.example.network
 
-import com.example.BuildConfig
-import com.squareup.moshi.JsonClass
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
-import retrofit2.converter.moshi.MoshiConverterFactory
-import retrofit2.http.Body
-import retrofit2.http.Header
-import retrofit2.http.POST
+import android.util.Log
+import com.google.android.gms.tasks.Task
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.functions.FirebaseFunctions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-@JsonClass(generateAdapter = true)
-data class SendGridEmailTo(val email: String)
-
-@JsonClass(generateAdapter = true)
-data class SendGridPersonalization(val to: List<SendGridEmailTo>)
-
-@JsonClass(generateAdapter = true)
-data class SendGridFrom(val email: String, val name: String? = null)
-
-@JsonClass(generateAdapter = true)
-data class SendGridContent(val type: String, val value: String)
-
-@JsonClass(generateAdapter = true)
-data class SendGridEmailRequest(
-    val personalizations: List<SendGridPersonalization>,
-    val from: SendGridFrom,
-    val subject: String,
-    val content: List<SendGridContent>
-)
-
-interface SendGridApi {
-    @POST("v3/mail/send")
-    suspend fun sendEmail(
-        @Header("Authorization") authHeader: String,
-        @Body request: SendGridEmailRequest
-    )
-}
-
+/**
+ * Transactional email dispatcher routed strictly through Firebase Cloud Functions
+ * (`sendTransactionalEmail` in `functions/index.js`).
+ *
+ * Security policy:
+ * - Zero SendGrid API keys exist in the Android client APK or `BuildConfig`.
+ * - No recipient emails or sensitive payloads are printed to logcat.
+ */
 object EmailService {
-    private var retrofit: Retrofit? = null
-    private var api: SendGridApi? = null
+    private const val TAG = "EmailService"
+    private const val CLOUD_CALL_TIMEOUT_MS = 10_000L
 
+    @Suppress("UNUSED_PARAMETER")
     fun initialize(sessionManager: SessionManager) {
-        if (retrofit == null) {
-            val client = OkHttpClient.Builder()
-                .addInterceptor(AuthInterceptor(sessionManager))
-                .addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BODY })
-                .build()
-
-            retrofit = Retrofit.Builder()
-                .baseUrl("https://api.sendgrid.com/")
-                .addConverterFactory(MoshiConverterFactory.create(com.squareup.moshi.Moshi.Builder().add(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory()).build()))
-                .client(client)
-                .build()
-            
-            api = retrofit?.create(SendGridApi::class.java)
-        }
+        // No client-side SendGrid Retrofit client or API key is initialized on device.
     }
 
     suspend fun sendConfirmationEmail(userEmail: String, eventTitle: String) {
-        val apiKey = BuildConfig.SENDGRID_API_KEY
-        if (apiKey.isEmpty() || apiKey == "YOUR_SENDGRID_API_KEY") {
-            println("Email not sent: SendGrid API Key is missing. Please configure it in the Secrets panel.")
-            // Avoid crashing if key is missing so we can still test the UI
-            return
-        }
-
-        val request = SendGridEmailRequest(
-            personalizations = listOf(
-                SendGridPersonalization(to = listOf(SendGridEmailTo(userEmail)))
-            ),
-            from = SendGridFrom(email = "noreply@idmuslim.com", name = "IDMuslim Events"),
-            subject = "Confirmation d'inscription : $eventTitle",
-            content = listOf(
-                SendGridContent(
-                    type = "text/plain",
-                    value = "Bonjour,\n\nVous avez réussi votre inscription à l'événement : $eventTitle.\nVotre billet électronique a été généré et est disponible dans votre Espace Profil.\n\nMerci,\nL'équipe IDMuslim"
-                )
-            )
+        dispatchTemplate(
+            templateType = "EVENT_CONFIRMATION",
+            toEmail = userEmail,
+            extra = mapOf("eventTitle" to eventTitle)
         )
-
-        try {
-            api?.sendEmail("Bearer $apiKey", request)
-            println("Email successfully sent to $userEmail via SendGrid.")
-        } catch (e: Exception) {
-            println("Failed to send email: ${e.message}")
-        }
     }
 
     suspend fun sendIdentityVerifiedEmail(userEmail: String, fullName: String) {
-        val apiKey = BuildConfig.SENDGRID_API_KEY
-        if (apiKey.isEmpty() || apiKey == "YOUR_SENDGRID_API_KEY") {
-            println("Identity verified email not sent: SendGrid API Key is missing. Please configure it in the Secrets panel.")
-            return
-        }
-
-        val nameGreeting = if (fullName.isNotBlank()) " $fullName" else ""
-        val request = SendGridEmailRequest(
-            personalizations = listOf(
-                SendGridPersonalization(to = listOf(SendGridEmailTo(userEmail)))
-            ),
-            from = SendGridFrom(email = "security@idmuslim.com", name = "IDMuslim Sécurité"),
-            subject = "Votre identité IDMuslim a été validée d'un badge vérifié !",
-            content = listOf(
-                SendGridContent(
-                    type = "text/plain",
-                    value = "Bonjour$nameGreeting,\n\nFélicitations ! Votre demande de vérification d'identité a été évaluée avec succès par notre équipe d'accréditation numérique. Votre compte a désormais reçu le label de citoyen officiel et votre badge électronique 'VÉRIFIÉ' a été ajouté à votre profil.\n\nVous bénéficiez à présent d'un accès sécurisé à l'ensemble du réseau biométrique et événementiel d'IDMuslim.\n\nMerci,\nL'équipe Sécurité IDMuslim"
-                )
-            )
+        dispatchTemplate(
+            templateType = "IDENTITY_VERIFIED",
+            toEmail = userEmail,
+            extra = mapOf("fullName" to fullName)
         )
-
-        try {
-            api?.sendEmail("Bearer $apiKey", request)
-            println("Identity verification approval email successfully sent to $userEmail via SendGrid.")
-        } catch (e: Exception) {
-            println("Failed to send identity verification approval email: ${e.message}")
-        }
     }
 
     suspend fun sendVerificationEmail(userEmail: String, code: String) {
-        val apiKey = BuildConfig.SENDGRID_API_KEY
-        if (apiKey.isEmpty() || apiKey == "YOUR_SENDGRID_API_KEY") {
-            println("Verification email not sent: SendGrid API Key missing.")
-            return
-        }
-
-        val request = SendGridEmailRequest(
-            personalizations = listOf(
-                SendGridPersonalization(to = listOf(SendGridEmailTo(userEmail)))
-            ),
-            from = SendGridFrom(email = "noreply@idmuslim.com", name = "IDMuslim Security"),
-            subject = "Code de vérification IDMuslim",
-            content = listOf(
-                SendGridContent(
-                    type = "text/plain",
-                    value = "Bonjour,\n\nVotre code de vérification est : $code\n\nMerci,\nL'équipe IDMuslim"
-                )
-            )
+        dispatchTemplate(
+            templateType = "VERIFICATION_CODE",
+            toEmail = userEmail,
+            extra = mapOf("code" to code)
         )
-
-        try {
-            api?.sendEmail("Bearer $apiKey", request)
-            println("Verification email successfully sent to $userEmail via SendGrid.")
-        } catch (e: Exception) {
-            println("Failed to send verification email: ${e.message}")
-        }
     }
 
     suspend fun sendWaitlistJoinedEmail(userEmail: String, eventTitle: String) {
-        val apiKey = BuildConfig.SENDGRID_API_KEY
-        if (apiKey.isEmpty() || apiKey == "YOUR_SENDGRID_API_KEY") {
-            println("Waitlist joined email not sent: SendGrid API Key missing.")
-            return
-        }
-
-        val request = SendGridEmailRequest(
-            personalizations = listOf(
-                SendGridPersonalization(to = listOf(SendGridEmailTo(userEmail)))
-            ),
-            from = SendGridFrom(email = "noreply@idmuslim.com", name = "IDMuslim Events"),
-            subject = "Liste d'attente : $eventTitle",
-            content = listOf(
-                SendGridContent(
-                    type = "text/plain",
-                    value = "Bonjour,\n\nVous avez bien été ajouté à la liste d'attente pour l'événement : $eventTitle.\nNous vous informerons automatiquement dès qu'une place se libère.\n\nMerci,\nL'équipe IDMuslim"
-                )
-            )
+        dispatchTemplate(
+            templateType = "WAITLIST_JOINED",
+            toEmail = userEmail,
+            extra = mapOf("eventTitle" to eventTitle)
         )
-
-        try {
-            api?.sendEmail("Bearer $apiKey", request)
-            println("Waitlist joined email successfully sent to $userEmail via SendGrid.")
-        } catch (e: Exception) {
-            println("Failed to send waitlist email: ${e.message}")
-        }
     }
 
     suspend fun sendWaitlistPromotedEmail(userEmail: String, eventTitle: String) {
-        val apiKey = BuildConfig.SENDGRID_API_KEY
-        if (apiKey.isEmpty() || apiKey == "YOUR_SENDGRID_API_KEY") {
-            println("Waitlist promoted email not sent: SendGrid API Key missing.")
-            return
+        dispatchTemplate(
+            templateType = "WAITLIST_PROMOTED",
+            toEmail = userEmail,
+            extra = mapOf("eventTitle" to eventTitle)
+        )
+    }
+
+    private suspend fun dispatchTemplate(
+        templateType: String,
+        toEmail: String,
+        extra: Map<String, String>
+    ) = withContext(Dispatchers.IO) {
+        val cleanEmail = toEmail.trim()
+        if (cleanEmail.isEmpty() || !cleanEmail.contains("@")) {
+            return@withContext
+        }
+        if (!isFirebaseSignedIn()) {
+            Log.w(TAG, "Email dispatch skipped ($templateType): user not authenticated.")
+            return@withContext
         }
 
-        val request = SendGridEmailRequest(
-            personalizations = listOf(
-                SendGridPersonalization(to = listOf(SendGridEmailTo(userEmail)))
-            ),
-            from = SendGridFrom(email = "noreply@idmuslim.com", name = "IDMuslim Events"),
-            subject = "Bonne nouvelle : Une place s'est libérée pour $eventTitle !",
-            content = listOf(
-                SendGridContent(
-                    type = "text/plain",
-                    value = "Bonjour,\n\nUne place s'est libérée et vous avez été automatiquement inscrit à l'événement : $eventTitle.\nVotre billet électronique a été généré et est disponible dans votre Espace Profil.\n\nMerci,\nL'équipe IDMuslim"
-                )
-            )
-        )
+        val payload = hashMapOf<String, Any>(
+            "templateType" to templateType,
+            "toEmail" to cleanEmail
+        ).apply {
+            putAll(extra)
+        }
 
         try {
-            api?.sendEmail("Bearer $apiKey", request)
-            println("Waitlist promoted email successfully sent to $userEmail via SendGrid.")
-        } catch (e: Exception) {
-            println("Failed to send waitlist promoted email: ${e.message}")
+            withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                FirebaseFunctions.getInstance()
+                    .getHttpsCallable("sendTransactionalEmail")
+                    .call(payload)
+                    .awaitTask()
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Cloud Function sendTransactionalEmail ($templateType) skipped (${e.javaClass.simpleName}).")
+        }
+    }
+
+    private fun isFirebaseSignedIn(): Boolean = try {
+        FirebaseAuth.getInstance().currentUser != null
+    } catch (_: Throwable) {
+        false
+    }
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+        addOnFailureListener { exc ->
+            if (cont.isActive) cont.resumeWithException(exc)
+        }
+        addOnCanceledListener {
+            if (cont.isActive) cont.cancel()
         }
     }
 }

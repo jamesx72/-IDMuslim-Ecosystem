@@ -553,6 +553,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     communityMapRepository.syncPlacesWithCache(cachedPlaceDao, userLat, userLng, currentEvents)
                 }
                 _isMapPlacesCached.value = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 android.util.Log.e("EventViewModel", "Offline places initialization error: ${e.message}")
             }
@@ -568,6 +570,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     communityMapRepository.syncPlacesWithCache(cachedPlaceDao, userLat, userLng, dbEvents)
                     _isMapPlacesCached.value = true
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 android.util.Log.e("EventViewModel", "Offline events sync error: ${e.message}")
             }
@@ -2347,7 +2351,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val adapter = moshi.adapter(com.example.data.RoomDatabaseBackup::class.java)
 
                 val jsonString = adapter.toJson(backupDump)
-                val encryptedBlob = cryptoManager.encrypt(jsonString) ?: jsonString
+                val encryptedBlob = cryptoManager.encryptOrThrow(jsonString)
 
                 val backupDoc = mapOf(
                     "backupTimestamp" to System.currentTimeMillis(),
@@ -2471,7 +2475,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshLocalBackupList(context: Context? = null) {
         val ctx = context ?: getApplication<Application>()
         try {
-            val backupDir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "backups")
+            val backupDir = File(ctx.filesDir, "backups")
             if (backupDir.exists()) {
                 val files = backupDir.listFiles { file -> file.isFile && file.name.endsWith(".json") && file.name.startsWith("idmuslim_backup_") }
                     ?.sortedByDescending { it.lastModified() }
@@ -2576,8 +2580,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val hashBytes = md.digest(payloadJson.toByteArray(Charsets.UTF_8))
                 val checksumHex = hashBytes.joinToString("") { "%02x".format(it) }
 
-                // 4. Encrypt payload with AES-256-GCM via CryptoManager
-                val encryptedBlob = cryptoManager.encrypt(payloadJson) ?: payloadJson
+                // 4. Encrypt payload with AES-256-GCM via CryptoManager (fail closed)
+                val encryptedBlob = cryptoManager.encryptOrThrow(payloadJson)
 
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
                 val timestamp = System.currentTimeMillis()
@@ -2611,8 +2615,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val backupPackageAdapter = moshi.adapter(EncryptedLocalIdBackup::class.java)
                 val backupJsonString = backupPackageAdapter.indent("  ").toJson(backupPackage)
 
-                // 5. Write to local storage
-                val backupDir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "backups")
+                // 5. Write strictly to app-private internal storage (excluded from Auto Backup)
+                val backupDir = File(ctx.filesDir, "backups")
                 if (!backupDir.exists()) {
                     backupDir.mkdirs()
                 }
