@@ -220,11 +220,15 @@ fun EventDetailScreen(
                 Button(
                     onClick = {
                         val firebaseUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
-                        val memberId = firebaseUser?.uid?.let { "IDM-${it.take(8).uppercase()}" } ?: "IDM-9928-441-2024"
-                        val memberEmail = firebaseUser?.email ?: "user@example.com"
-                        
+                        if (firebaseUser == null) {
+                            showErrorDialog = true
+                            return@Button
+                        }
+                        val memberId = "IDM-${firebaseUser.uid.take(8).uppercase()}"
+                        val memberEmail = firebaseUser.email.orEmpty()
+
                         if (event.availableTickets > 0) {
-                            viewModel.registerMemberForEvent(event.id, memberId) { success ->
+                            viewModel.registerMemberForEvent(event.id, memberId, memberEmail) { success ->
                                 if (success) showSuccessDialog = true else showErrorDialog = true
                             }
                         } else {

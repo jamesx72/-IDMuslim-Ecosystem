@@ -2,7 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // --- Authentication & Role Helpers (Custom Claims ONLY — zero hardcoded emails) ---
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -11,17 +11,37 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Strict admin check: verified custom claim OR verified owner email (never sign_in_provider == 'custom')
-    function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.admin == true ||
-        (request.auth.token.email == 'ouattarajamesx@gmail.com' && request.auth.token.email_verified == true)
-      );
+    function hasRole(roles) {
+      return isAuthenticated()
+        && ('role' in request.auth.token)
+        && (request.auth.token.role in roles);
     }
 
+    function isVerifiedMember() {
+      return hasRole(['VERIFIED_MEMBER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'])
+        || (isAuthenticated() && request.auth.token.admin == true);
+    }
+
+    function isModerator() {
+      return hasRole(['MODERATOR', 'ADMIN', 'SUPER_ADMIN'])
+        || (isAuthenticated() && request.auth.token.admin == true);
+    }
+
+    function isAdmin() {
+      return hasRole(['ADMIN', 'SUPER_ADMIN'])
+        || (isAuthenticated() && request.auth.token.admin == true);
+    }
+
+    function isSuperAdmin() {
+      return hasRole(['SUPER_ADMIN']);
+    }
+
+    // Fields exclusively controlled by server-side Cloud Functions / Admin SDK
     function protectedUserFields() {
       return [
         'isRevoked',
+        'cardRevokedAt',
+        'revocationReason',
         'isSuspended',
         'suspensionReason',
         'adminAuditLog',
@@ -29,12 +49,16 @@ service cloud.firestore {
         'role',
         'isVerified',
         'verificationStatus',
+        'idmuslimVerificationState',
+        'membershipState',
         'membershipTier',
         'membershipStatus',
         'membershipCycle',
         'membershipExpiry',
         'membershipAutoRenew',
         'hasPaidForPdf',
+        'walletBalance',
+        'balance',
         'lastPaymentMethod',
         'lastPaymentStatus',
         'lastPaymentAmount',
@@ -51,49 +75,60 @@ service cloud.firestore {
     // 1. User Profiles & Digital Identity Documents
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
-      allow create: if isOwner(userId) &&
-                       !request.resource.data.keys().hasAny([
-                         'isRevoked',
-                         'isSuspended',
-                         'suspensionReason',
-                         'adminAuditLog',
-                         'isAdmin',
-                         'role',
-                         'isVerified',
-                         'verificationStatus',
-                         'hasPaidForPdf',
-                         'membershipStatus',
-                         'membershipExpiry',
-                         'lastPaymentStatus',
-                         'stripeSubscriptionId',
-                         'paypalSubscriptionId'
-                       ]) &&
-                       (!('membershipTier' in request.resource.data) ||
-                         request.resource.data.membershipTier == 'STANDARD');
+      allow create: if isOwner(userId)
+                    && !request.resource.data.keys().hasAny([
+                      'isRevoked',
+                      'cardRevokedAt',
+                      'revocationReason',
+                      'isSuspended',
+                      'suspensionReason',
+                      'adminAuditLog',
+                      'isAdmin',
+                      'role',
+                      'isVerified',
+                      'verificationStatus',
+                      'idmuslimVerificationState',
+                      'membershipState',
+                      'hasPaidForPdf',
+                      'walletBalance',
+                      'balance',
+                      'membershipStatus',
+                      'membershipExpiry',
+                      'lastPaymentStatus',
+                      'stripeSubscriptionId',
+                      'paypalSubscriptionId',
+                      'waqfContributionTotal'
+                    ])
+                    && (!('membershipTier' in request.resource.data) ||
+                        request.resource.data.membershipTier == 'STANDARD');
 
-      // Only Cloud Functions Admin SDK / admins may mutate entitlements, verification, or moderation fields
       allow update: if isAdmin() || (
-        isOwner(userId) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields())
+        isOwner(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields())
       );
 
-      allow delete: if isOwner(userId) || isAdmin();
+      allow delete: if isOwner(userId) || isSuperAdmin();
 
-      // Payments & Invoices ledger is strictly server/admin written (read-only for owner)
+      // Financial ledger: strictly server-written (read-only for owner/admin)
       match /payments/{paymentId} {
         allow read: if isOwner(userId) || isAdmin();
-        allow create, update, delete: if isAdmin();
+        allow create, update, delete: if false;
       }
 
-      // Activity & Security Audit Logs (clients cannot impersonate server webhook source)
+      // Activity & Security Audit Logs (clients cannot spoof server webhook source)
       match /activity_logs/{logId} {
         allow read: if isOwner(userId) || isAdmin();
         allow create: if isAdmin() || (
-          isOwner(userId) &&
-          (!('source' in request.resource.data) ||
-            request.resource.data.source != 'CLOUD_FUNCTION_WEBHOOK_SYNC')
+          isOwner(userId)
+          && (!('source' in request.resource.data) ||
+              request.resource.data.source != 'CLOUD_FUNCTION_WEBHOOK_SYNC')
         );
         allow update, delete: if isAdmin();
+      }
+
+      // Encrypted private identity fields (owner only)
+      match /private_profile/{docId} {
+        allow read, write: if isOwner(userId) || isAdmin();
       }
 
       // User's Family Pack Sub-identities
@@ -110,93 +145,119 @@ service cloud.firestore {
       match /documents/{docId} {
         allow read, delete: if isOwner(userId) || isAdmin();
         allow create, update: if isAdmin() || (
-          isOwner(userId) &&
-          (!('encryptedSizeBytes' in request.resource.data) ||
-            (request.resource.data.encryptedSizeBytes is number &&
-             request.resource.data.encryptedSizeBytes > 0 &&
-             request.resource.data.encryptedSizeBytes <= 16777216)) &&
-          (!('mimeType' in request.resource.data) ||
-            (request.resource.data.mimeType is string &&
-             (request.resource.data.mimeType == 'application/pdf' ||
-              request.resource.data.mimeType.matches('^image/.*'))))
+          isOwner(userId)
+          && (!('encryptedSizeBytes' in request.resource.data) ||
+              (request.resource.data.encryptedSizeBytes is number &&
+               request.resource.data.encryptedSizeBytes > 0 &&
+               request.resource.data.encryptedSizeBytes <= 16777216))
+          && (!('mimeType' in request.resource.data) ||
+              (request.resource.data.mimeType is string &&
+               (request.resource.data.mimeType == 'application/pdf' ||
+                request.resource.data.mimeType.matches('^image/.*'))))
         );
       }
 
-      // User's Waqf Solidarity Donations (server-verified updates only)
+      // User's Waqf Solidarity Donations (strictly server-written)
       match /waqf_donations/{donationId} {
         allow read: if isOwner(userId) || isAdmin();
-        allow create: if isAdmin();
-        allow update, delete: if isAdmin();
+        allow create, update, delete: if false;
       }
     }
 
     // 2. Stripe & PayPal Webhook Events (Admin SDK / Cloud Functions only)
     match /stripe_events/{eventId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /webhook_logs/{logId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
-    // 3. Payment Intents & Checkout Sessions Collection (no client-side payment status tampering)
+    // 3. Server-issued QR Verification Tokens, History & Admin Audit Logs (server-written only)
+    match /verification_tokens/{tokenId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /verification_history/{entryId} {
+      allow read: if isAdmin() || (resource != null && isOwner(resource.data.subjectUid));
+      allow write: if false;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // 4. Payment Intents & Checkout Sessions (no client-side payment status tampering)
     match /payment_intents/{intentId} {
       allow read: if isAuthenticated() && (
         (resource != null && resource.data.userId == request.auth.uid) || isAdmin()
       );
-      allow create: if isAuthenticated() &&
-                       request.resource.data.userId == request.auth.uid &&
-                       request.resource.data.amount is number &&
-                       request.resource.data.amount > 0 &&
-                       (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.amount is number
+                    && request.resource.data.amount > 0
+                    && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
       allow update: if isAdmin() || (
-        isAuthenticated() &&
-        resource.data.userId == request.auth.uid &&
-        request.resource.data.userId == resource.data.userId &&
-        request.resource.data.amount == resource.data.amount &&
-        resource.data.status == 'PENDING' &&
-        request.resource.data.status == 'CANCELED'
+        isAuthenticated()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.amount == resource.data.amount
+        && resource.data.status == 'PENDING'
+        && request.resource.data.status == 'CANCELED'
       );
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
-    // 4. Mosques & Halal Places (Public directory read, authenticated owner-bound write)
+    // 5. Mosques & Halal Places (Public directory read, authenticated owner-bound write)
     match /mosques/{mosqueId} {
       allow read: if true;
-      allow create: if isAuthenticated() &&
-                       request.resource.data.createdBy == request.auth.uid;
-      allow update: if isAdmin() || (
-        isAuthenticated() &&
-        resource.data.createdBy == request.auth.uid &&
-        request.resource.data.createdBy == resource.data.createdBy
+      allow create: if isAuthenticated()
+                    && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isModerator() || (
+        isAuthenticated()
+        && resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdBy == resource.data.createdBy
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.createdBy == request.auth.uid
       );
     }
 
-    // 5. Emergency Declarations & SOS Broadcasts (auth required to prevent anonymous PII scraping)
+    // 6. Emergency Declarations & SOS Broadcasts (auth required to prevent anonymous PII scraping)
     match /emergency_declarations/{declId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() &&
-                       request.resource.data.userId == request.auth.uid;
-      allow update: if isAdmin() || (
-        isAuthenticated() &&
-        resource.data.userId == request.auth.uid &&
-        request.resource.data.userId == resource.data.userId
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid;
+      allow update: if isModerator() || (
+        isAuthenticated()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.userId == request.auth.uid
       );
     }
 
-    // 6. Identity Verification Requests (owners submit PENDING only; admins approve/reject)
+    // 7. Identity Verification Requests (owners submit PENDING only; admins approve/reject)
     match /verification_requests/{reqId} {
       allow read: if isAdmin() || (resource != null && isOwner(resource.data.userId));
-      allow create: if isAuthenticated() &&
-                       request.resource.data.userId == request.auth.uid &&
-                       (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
       allow update, delete: if isAdmin();
+    }
+
+    // 8. Community Moderation Reports (authenticated submit, moderator/admin review)
+    match /moderation_reports/{reportId} {
+      allow read: if isModerator() || (resource != null && isOwner(resource.data.reporterUid));
+      allow create: if isAuthenticated()
+                    && request.resource.data.reporterUid == request.auth.uid
+                    && request.resource.data.status == 'OPEN';
+      allow update, delete: if isModerator();
     }
 
     // Default deny

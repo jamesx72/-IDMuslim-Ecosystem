@@ -34,15 +34,21 @@ class SessionManager(context: Context) {
         private const val KEY_AUTO_LOCK_TIMEOUT = "auto_lock_timeout"
         private const val KEY_SECURITY_AUDIT_LOGS = "security_audit_logs"
         private const val KEY_ACCOUNT_SUSPENDED = "account_suspended"
+
+        fun isRejectedSimulatedToken(token: String?): Boolean {
+            if (token.isNullOrBlank()) return false
+            return token.startsWith("demo_token_") ||
+                token.startsWith("google_demo_token_") ||
+                token == "admin_test_token"
+        }
     }
 
     fun saveAuthToken(token: String) {
-        prefs.edit().putString(KEY_AUTH_TOKEN, token).apply()
-        if (token.startsWith("demo_token_")) {
-            saveUserEmail(token.substringAfter("demo_token_"))
-        } else if (token.startsWith("google_demo_token_") && token != "google_demo_token_simulated") {
-            saveUserEmail(token.substringAfter("google_demo_token_"))
+        if (token.isBlank() || isRejectedSimulatedToken(token)) {
+            prefs.edit().remove(KEY_AUTH_TOKEN).apply()
+            return
         }
+        prefs.edit().putString(KEY_AUTH_TOKEN, token).apply()
     }
 
     fun saveUserEmail(email: String) {
@@ -50,21 +56,16 @@ class SessionManager(context: Context) {
     }
 
     fun getUserEmail(): String {
-        val email = prefs.getString(KEY_USER_EMAIL, null)
-        if (!email.isNullOrBlank()) return email
-        
-        val token = getAuthToken() ?: ""
-        if (token.startsWith("google_demo_token_") && token != "google_demo_token_simulated") {
-            return token.substringAfter("google_demo_token_")
-        }
-        if (token.startsWith("demo_token_")) {
-            return token.substringAfter("demo_token_")
-        }
-        return ""
+        return prefs.getString(KEY_USER_EMAIL, null).orEmpty()
     }
 
     fun getAuthToken(): String? {
-        return prefs.getString(KEY_AUTH_TOKEN, null)
+        val token = prefs.getString(KEY_AUTH_TOKEN, null) ?: return null
+        if (isRejectedSimulatedToken(token)) {
+            prefs.edit().remove(KEY_AUTH_TOKEN).apply()
+            return null
+        }
+        return token
     }
 
     fun setVerifiedStatus(isVerified: Boolean) {
@@ -275,58 +276,8 @@ class SessionManager(context: Context) {
     }
     
     fun logout() {
+        com.example.nfc.ProfileApduService.clearActivePayload()
         prefs.edit().clear().apply()
-    }
-
-    fun saveLocalCredential(email: String, word: String, fullName: String) {
-        val normalizedEmail = email.trim().lowercase()
-        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
-        val saltB64 = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
-        val hashB64 = hashLocalPasswordPbkdf2(word, salt)
-        prefs.edit()
-            .remove("LOCAL_PWD_$normalizedEmail")
-            .putString("LOCAL_PWD_SALT_$normalizedEmail", saltB64)
-            .putString("LOCAL_PWD_HASH_$normalizedEmail", hashB64)
-            .putString("LOCAL_NAME_$normalizedEmail", fullName)
-            .apply()
-    }
-
-    fun verifyLocalCredential(email: String, word: String): Boolean {
-        val normalizedEmail = email.trim().lowercase()
-        val saltB64 = prefs.getString("LOCAL_PWD_SALT_$normalizedEmail", null) ?: return false
-        val expectedHashB64 = prefs.getString("LOCAL_PWD_HASH_$normalizedEmail", null) ?: return false
-        val salt = try {
-            android.util.Base64.decode(saltB64, android.util.Base64.NO_WRAP)
-        } catch (_: Exception) {
-            return false
-        }
-        val actualHashB64 = hashLocalPasswordPbkdf2(word, salt)
-        return java.security.MessageDigest.isEqual(
-            expectedHashB64.toByteArray(Charsets.UTF_8),
-            actualHashB64.toByteArray(Charsets.UTF_8)
-        )
-    }
-
-    private fun hashLocalPasswordPbkdf2(password: String, salt: ByteArray): String {
-        val chars = password.toCharArray()
-        val spec = javax.crypto.spec.PBEKeySpec(chars, salt, 120_000, 256)
-        return try {
-            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            val derived = factory.generateSecret(spec).encoded
-            try {
-                android.util.Base64.encodeToString(derived, android.util.Base64.NO_WRAP)
-            } finally {
-                java.util.Arrays.fill(derived, 0.toByte())
-            }
-        } finally {
-            spec.clearPassword()
-            java.util.Arrays.fill(chars, '\u0000')
-        }
-    }
-
-    fun getLocalUserFullName(email: String): String? {
-        val normalizedEmail = email.trim().lowercase()
-        return prefs.getString("LOCAL_NAME_$normalizedEmail", null)
     }
 
     fun savePrivacyMode(enabled: Boolean) {

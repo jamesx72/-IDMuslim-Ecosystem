@@ -91,11 +91,11 @@ object GoogleWalletManager {
                 })
             })
 
-            // Standardized Barcode (QR Code)
+            // Standardized Barcode (QR Code) — opaque member reference only, no full name/PII
             put("barcode", JSONObject().apply {
                 put("type", "QR_CODE")
-                put("value", "IDMUSLIM:$memberId:$cleanStatus:$cleanName")
-                put("alternateText", "N° $memberId")
+                put("value", "IDMUSLIM:$sanitizedMemberId")
+                put("alternateText", "N° $sanitizedMemberId")
                 put("renderEncoding", "UTF_8")
             })
 
@@ -183,11 +183,11 @@ object GoogleWalletManager {
                     onResult(isAvailable)
                 }
                 .addOnFailureListener { e ->
-                    Log.w(TAG, "PayClient availability check failed: ${e.message}")
+                    Log.w(TAG, "PayClient availability check failed: ${e.javaClass.simpleName}")
                     onResult(false)
                 }
         } catch (e: Exception) {
-            Log.e(TAG, "Exception during checkGoogleWalletAvailability", e)
+            Log.e(TAG, "Exception during checkGoogleWalletAvailability: ${e.javaClass.simpleName}")
             onResult(false)
         }
     }
@@ -218,35 +218,17 @@ object GoogleWalletManager {
                 expiryDate = expiryDate
             )
 
-            val payClient = Pay.getClient(activity)
-            payClient.getPayApiAvailabilityStatus(PayClient.RequestType.SAVE_PASSES)
-                .addOnSuccessListener { status ->
-                    if (status == PayApiAvailabilityStatus.AVAILABLE) {
-                        try {
-                            payClient.savePasses(passJson, activity, SAVE_PASSES_REQUEST_CODE)
-                            onResult(GoogleWalletSaveResult.SuccessInitiated)
-                        } catch (saveEx: Exception) {
-                            Log.e(TAG, "Error invoking payClient.savePasses, falling back to file export", saveEx)
-                            val file = exportPassJsonFile(activity, passJson, memberId)
-                            sharePassFile(activity, file, fullName)
-                            onResult(GoogleWalletSaveResult.FallbackShared(file, "Passeport Google Wallet généré et partagé."))
-                        }
-                    } else {
-                        // Fallback: Export JSON & PKPass
-                        val file = exportPassJsonFile(activity, passJson, memberId)
-                        sharePassFile(activity, file, fullName)
-                        onResult(GoogleWalletSaveResult.FallbackShared(file, "Google Pay API non disponible sur cet appareil. Fichier pass exporté."))
-                    }
-                }
-                .addOnFailureListener { ex ->
-                    Log.w(TAG, "Google Pay API check failed, using fallback: ${ex.message}")
-                    val file = exportPassJsonFile(activity, passJson, memberId)
-                    sharePassFile(activity, file, fullName)
-                    onResult(GoogleWalletSaveResult.FallbackShared(file, "Passeport Google Wallet exporté avec succès."))
-                }
+            // Google Wallet Save API requires a server-signed RS256 JWT (Service Account Issuer).
+            val file = exportPassJsonFile(activity, passJson, memberId)
+            onResult(
+                GoogleWalletSaveResult.FallbackShared(
+                    file = file,
+                    message = "Signature JWT serveur Google Wallet non configurée : export JSON local préparé sans ajout direct."
+                )
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "Fatal error in saveToGoogleWallet", e)
-            onResult(GoogleWalletSaveResult.Error("Erreur: ${e.localizedMessage ?: "Impossible d'exporter le pass"}"))
+            Log.e(TAG, "Fatal error in saveToGoogleWallet: ${e.javaClass.simpleName}")
+            onResult(GoogleWalletSaveResult.Error("Impossible d'exporter le pass Google Wallet."))
         }
     }
 

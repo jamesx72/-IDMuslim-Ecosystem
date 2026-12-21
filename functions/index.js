@@ -1,6 +1,7 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const axios = require("axios");
+const crypto = require("crypto");
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -27,6 +28,11 @@ const geminiModel = (process.env.GEMINI_MODEL || "gemini-3.5-flash").replace(/[^
 const sendgridApiKey = process.env.SENDGRID_API_KEY || (functions.config().sendgrid ? functions.config().sendgrid.api_key : "");
 const sendgridFromEmail = process.env.SENDGRID_FROM_EMAIL || "noreply@idmuslim.com";
 const sendgridSecurityEmail = process.env.SENDGRID_SECURITY_EMAIL || "security@idmuslim.com";
+const qrSigningSecret = process.env.QR_SIGNING_SECRET || (functions.config().qr ? functions.config().qr.signing_secret : "");
+
+const MAX_WEBHOOK_RETRIES = 5;
+const ALLOWED_ROLES = new Set(["USER", "VERIFIED_MEMBER", "MODERATOR", "ADMIN", "SUPER_ADMIN"]);
+const QR_TOKEN_TTL_MS = 5 * 60 * 1000;
 
 const PAYPAL_SERVER_PRICING_EUR = {
   EMERALD: { MONTHLY: "2.99", ANNUAL: "29.90" },
@@ -64,27 +70,73 @@ function isValidAmountMatch(actualAmountRaw, expectedAmountRaw) {
 }
 
 /**
- * Helper: Atomically claim a webhook event ID to prevent replay / duplicate processing.
- * Returns true if claimed (first time seen), false if already processed.
+ * Helper: Atomically claim a webhook event ID with explicit lifecycle states:
+ * PROCESSING -> PROCESSED | FAILED. Allows controlled retry when FAILED and attempts < MAX_WEBHOOK_RETRIES.
+ * Returns { claimed: boolean, ref: DocumentReference|null, duplicate?: boolean, retryExhausted?: boolean }.
  */
 async function claimWebhookEvent(collectionName, eventId, metadata) {
-  if (!eventId || typeof eventId !== "string") return true;
+  if (!eventId || typeof eventId !== "string") {
+    return { claimed: true, ref: null };
+  }
   const safeId = eventId.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 128);
   const ref = db.collection(collectionName).doc(safeId);
-  try {
-    await ref.create({
-      eventId: safeId,
-      receivedAt: admin.firestore.FieldValue.serverTimestamp(),
-      ...metadata,
-    });
-    return true;
-  } catch (err) {
-    // ALREADY_EXISTS (gRPC code 6)
-    if (err && (err.code === 6 || String(err.message || "").includes("ALREADY_EXISTS"))) {
-      return false;
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      tx.set(ref, {
+        eventId: safeId,
+        status: "PROCESSING",
+        attempts: 1,
+        receivedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        ...metadata,
+      });
+      return { claimed: true, ref };
     }
-    throw err;
-  }
+
+    const data = snap.data() || {};
+    const status = String(data.status || "").toUpperCase();
+    const attempts = Number(data.attempts || 1);
+
+    if (status === "PROCESSED" || status === "PROCESSING") {
+      return { claimed: false, ref, duplicate: true };
+    }
+
+    if (status === "FAILED" && attempts < MAX_WEBHOOK_RETRIES) {
+      tx.update(ref, {
+        status: "PROCESSING",
+        attempts: attempts + 1,
+        lastRetryAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return { claimed: true, ref };
+    }
+
+    return { claimed: false, ref, retryExhausted: true };
+  });
+}
+
+async function markWebhookProcessed(ref, extra = {}) {
+  if (!ref) return;
+  await ref.set({
+    status: "PROCESSED",
+    processedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    lastError: admin.firestore.FieldValue.delete(),
+    ...extra,
+  }, { merge: true });
+}
+
+async function markWebhookFailed(ref, err) {
+  if (!ref) return;
+  const errMsg = String(err?.message || err || "Unknown error").slice(0, 500);
+  await ref.set({
+    status: "FAILED",
+    lastError: errMsg,
+    failedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
 }
 
 /**
@@ -146,10 +198,16 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
   const eventType = event.type;
   console.log(`Received verified Stripe Webhook Event: ${eventType}`);
 
+  let webhookClaimRef = null;
   try {
-    const isFresh = await claimWebhookEvent("stripe_events", event.id, { type: eventType });
-    if (!isFresh) {
-      return res.status(200).json({ received: true, duplicate: true });
+    const claim = await claimWebhookEvent("stripe_events", event.id, { type: eventType });
+    webhookClaimRef = claim.ref;
+    if (!claim.claimed) {
+      return res.status(200).json({
+        received: true,
+        duplicate: Boolean(claim.duplicate),
+        retryExhausted: Boolean(claim.retryExhausted),
+      });
     }
 
     switch (eventType) {
@@ -335,9 +393,11 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
         console.log(`Unhandled Stripe event: ${eventType}`);
     }
 
-    return res.status(200).json({ received: true });
+    await markWebhookProcessed(webhookClaimRef);
+    return res.status(200).json({ received: true, status: "PROCESSED" });
   } catch (error) {
     console.error("Error handling Stripe webhook:", error);
+    await markWebhookFailed(webhookClaimRef, error).catch(() => {});
     return res.status(500).json({ error: "Internal webhook processing error" });
   }
 });
@@ -558,6 +618,7 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
+  let webhookClaimRef = null;
   try {
     const isValidSig = await verifyPayPalWebhookSignature(req);
     if (!isValidSig) {
@@ -569,12 +630,17 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
     const eventType = event.event_type;
     console.log(`Received verified PayPal Webhook Event: ${eventType}`);
 
-    const isFresh = await claimWebhookEvent("webhook_logs", event.id, {
+    const claim = await claimWebhookEvent("webhook_logs", event.id, {
       provider: "PAYPAL",
       eventType: String(eventType || ""),
     });
-    if (!isFresh) {
-      return res.status(200).json({ received: true, duplicate: true });
+    webhookClaimRef = claim.ref;
+    if (!claim.claimed) {
+      return res.status(200).json({
+        received: true,
+        duplicate: Boolean(claim.duplicate),
+        retryExhausted: Boolean(claim.retryExhausted),
+      });
     }
 
     const resource = event.resource || {};
@@ -693,9 +759,11 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
         console.log(`Unhandled PayPal event: ${eventType}`);
     }
 
-    return res.status(200).json({ received: true });
+    await markWebhookProcessed(webhookClaimRef);
+    return res.status(200).json({ received: true, status: "PROCESSED" });
   } catch (error) {
     console.error("Error handling PayPal webhook:", error);
+    await markWebhookFailed(webhookClaimRef, error).catch(() => {});
     return res.status(500).json({ error: "Internal webhook processing error" });
   }
 });
@@ -947,4 +1015,309 @@ exports.sendTransactionalEmail = functions.https.onCall(async (data, context) =>
     console.error(`sendTransactionalEmail (${templateType}) failed:`, err.message);
     throw new functions.https.HttpsError("internal", "Unable to send email.");
   }
+});
+
+// -----------------------------------------------------------------------------
+// 7. Digital ID Opaque Signed QR Tokens, Verification & Immediate Revocation
+// -----------------------------------------------------------------------------
+
+function computeHmacSignature(payloadString) {
+  if (!qrSigningSecret || qrSigningSecret === "YOUR_QR_SIGNING_SECRET" || qrSigningSecret.length < 16) {
+    throw new functions.https.HttpsError("failed-precondition", "QR signing secret is not configured on the server.");
+  }
+  return crypto.createHmac("sha256", qrSigningSecret).update(payloadString).digest("base64url");
+}
+
+function timingSafeEquals(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function resolveRoleFromClaims(token) {
+  const claimRole = String(token?.role || "").toUpperCase();
+  if (ALLOWED_ROLES.has(claimRole)) return claimRole;
+  if (token?.admin === true) return "ADMIN";
+  return "USER";
+}
+
+function computeIndependentStates(userData) {
+  const isRevokedOrSuspended = Boolean(userData?.isRevoked) || Boolean(userData?.isSuspended);
+  const idmuslimVerificationState = (!isRevokedOrSuspended && userData?.isVerified === true)
+    ? "IDMUSLIM_VERIFIED"
+    : "NON_VERIFIED";
+  const now = Date.now();
+  const membershipActive = !isRevokedOrSuspended &&
+    String(userData?.membershipStatus || "").toUpperCase() === "ACTIVE" &&
+    (!userData?.membershipExpiry || Number(userData.membershipExpiry) > now);
+  const membershipState = membershipActive ? "MEMBERSHIP_ACTIVE" : "MEMBERSHIP_INACTIVE";
+  return { idmuslimVerificationState, membershipState, isRevokedOrSuspended };
+}
+
+exports.issueVerificationQrToken = functions.https.onCall(async (_data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+
+  const uid = context.auth.uid;
+  const userSnap = await db.collection("users").doc(uid).get();
+  const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+  const { idmuslimVerificationState, membershipState, isRevokedOrSuspended } = computeIndependentStates(userData);
+
+  if (isRevokedOrSuspended) {
+    throw new functions.https.HttpsError("permission-denied", "La carte numérique est révoquée ou suspendue.");
+  }
+
+  const tokenId = crypto.randomBytes(18).toString("base64url");
+  const issuedAtMs = Date.now();
+  const expiresAtMs = issuedAtMs + QR_TOKEN_TTL_MS;
+  const nonce = crypto.randomBytes(8).toString("hex");
+  const canonical = `${tokenId}.${issuedAtMs}.${expiresAtMs}.${nonce}`;
+  const signature = computeHmacSignature(canonical);
+
+  await db.collection("verification_tokens").doc(tokenId).set({
+    tokenId,
+    uid,
+    memberRef: `IDM-${uid.slice(0, 8).toUpperCase()}`,
+    idmuslimVerificationState,
+    membershipState,
+    nonce,
+    issuedAtMs,
+    expiresAtMs,
+    revoked: false,
+    verificationCount: 0,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  const opaqueQrToken = `IDMQ1.${tokenId}.${expiresAtMs}.${nonce}.${signature}`;
+  return {
+    token: opaqueQrToken,
+    tokenId,
+    expiresAtMs,
+    idmuslimVerificationState,
+    membershipState,
+  };
+});
+
+exports.verifyMemberQrToken = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+
+  const rawToken = String(data?.token || "").trim();
+  const parts = rawToken.split(".");
+  if (parts.length !== 5 || parts[0] !== "IDMQ1") {
+    throw new functions.https.HttpsError("invalid-argument", "Format de jeton QR invalide.");
+  }
+
+  const [, tokenId, expiresAtStr, nonce, providedSig] = parts;
+  const tokenRef = db.collection("verification_tokens").doc(tokenId);
+  const tokenSnap = await tokenRef.get();
+  if (!tokenSnap.exists) {
+    return { valid: false, reason: "TOKEN_NOT_FOUND", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+  }
+
+  const tokenData = tokenSnap.data() || {};
+  const canonical = `${tokenId}.${tokenData.issuedAtMs}.${tokenData.expiresAtMs}.${tokenData.nonce}`;
+  const expectedSig = computeHmacSignature(canonical);
+  if (!timingSafeEquals(providedSig, expectedSig) || String(tokenData.expiresAtMs) !== expiresAtStr || tokenData.nonce !== nonce) {
+    return { valid: false, reason: "SIGNATURE_MISMATCH", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+  }
+
+  const now = Date.now();
+  if (tokenData.revoked === true) {
+    return { valid: false, reason: "TOKEN_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+  }
+  if (now > Number(tokenData.expiresAtMs || 0)) {
+    return { valid: false, reason: "TOKEN_EXPIRED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+  }
+
+  const userSnap = await db.collection("users").doc(tokenData.uid).get();
+  const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+  const liveStates = computeIndependentStates(userData);
+  if (liveStates.isRevokedOrSuspended) {
+    return { valid: false, reason: "CARD_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+  }
+
+  const maxScans = 50;
+  const currentCount = Number(tokenData.verificationCount || 0);
+  if (currentCount >= maxScans) {
+    return { valid: false, reason: "REPLAY_LIMIT_REACHED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+  }
+
+  await tokenRef.update({
+    verificationCount: admin.firestore.FieldValue.increment(1),
+    lastVerifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+    lastVerifierUid: context.auth.uid,
+  });
+
+  await db.collection("verification_history").add({
+    tokenId,
+    subjectUid: tokenData.uid,
+    memberRef: tokenData.memberRef,
+    verifierUid: context.auth.uid,
+    idmuslimVerificationState: liveStates.idmuslimVerificationState,
+    membershipState: liveStates.membershipState,
+    verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  return {
+    valid: true,
+    reason: "VALID",
+    memberRef: tokenData.memberRef,
+    idmuslimVerificationState: liveStates.idmuslimVerificationState,
+    membershipState: liveStates.membershipState,
+    expiresAtMs: tokenData.expiresAtMs,
+  };
+});
+
+exports.revokeMemberCard = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+
+  const callerRole = resolveRoleFromClaims(context.auth.token);
+  const targetUid = String(data?.targetUid || context.auth.uid).trim();
+  const isOwner = targetUid === context.auth.uid;
+  const isPrivileged = callerRole === "ADMIN" || callerRole === "SUPER_ADMIN";
+
+  if (!isOwner && !isPrivileged) {
+    throw new functions.https.HttpsError("permission-denied", "Autorisation insuffisante pour révoquer cette carte.");
+  }
+
+  const reason = String(data?.reason || "USER_OR_ADMIN_REVOCATION").replace(/[\r\n]+/g, " ").slice(0, 200);
+  const now = Date.now();
+
+  await db.collection("users").doc(targetUid).set({
+    isRevoked: true,
+    cardRevokedAt: now,
+    revocationReason: reason,
+    idmuslimVerificationState: "NON_VERIFIED",
+    membershipState: "MEMBERSHIP_INACTIVE",
+    updatedAt: now,
+  }, { merge: true });
+
+  const activeTokens = await db.collection("verification_tokens")
+    .where("uid", "==", targetUid)
+    .where("revoked", "==", false)
+    .get();
+
+  const BATCH_LIMIT = 450;
+  for (let i = 0; i < activeTokens.docs.length; i += BATCH_LIMIT) {
+    const batch = db.batch();
+    activeTokens.docs.slice(i, i + BATCH_LIMIT).forEach((doc) => {
+      batch.update(doc.ref, { revoked: true, revokedAt: now, revokedBy: context.auth.uid });
+    });
+    await batch.commit();
+  }
+
+  await db.collection("admin_audit_logs").add({
+    action: "CARD_REVOKED",
+    targetUid,
+    actorUid: context.auth.uid,
+    actorRole: callerRole,
+    reason,
+    revokedTokensCount: activeTokens.size,
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  return { revoked: true, targetUid, revokedTokensCount: activeTokens.size };
+});
+
+exports.setUserRole = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const callerRole = resolveRoleFromClaims(context.auth.token);
+  if (callerRole !== "SUPER_ADMIN") {
+    throw new functions.https.HttpsError("permission-denied", "Seul un SUPER_ADMIN peut modifier les rôles.");
+  }
+
+  const targetUid = String(data?.targetUid || "").trim();
+  const newRole = String(data?.role || "").trim().toUpperCase();
+  if (!targetUid || !ALLOWED_ROLES.has(newRole)) {
+    throw new functions.https.HttpsError("invalid-argument", "targetUid ou rôle invalide.");
+  }
+
+  const targetUser = await admin.auth().getUser(targetUid);
+  const existingClaims = targetUser.customClaims || {};
+  await admin.auth().setCustomUserClaims(targetUid, {
+    ...existingClaims,
+    role: newRole,
+    admin: newRole === "ADMIN" || newRole === "SUPER_ADMIN",
+  });
+
+  await db.collection("users").doc(targetUid).set({
+    role: newRole,
+    isAdmin: newRole === "ADMIN" || newRole === "SUPER_ADMIN",
+    updatedAt: Date.now(),
+  }, { merge: true });
+
+  await db.collection("admin_audit_logs").add({
+    action: "ROLE_UPDATED",
+    targetUid,
+    newRole,
+    actorUid: context.auth.uid,
+    actorRole: callerRole,
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  return { updated: true, targetUid, role: newRole };
+});
+
+async function deleteCollectionBatch(collectionRef) {
+  const BATCH_LIMIT = 400;
+  while (true) {
+    const snap = await collectionRef.limit(BATCH_LIMIT).get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    snap.docs.forEach((doc) => batch.delete(doc.ref));
+    await batch.commit();
+    if (snap.size < BATCH_LIMIT) break;
+  }
+}
+
+exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+
+  const uid = context.auth.uid;
+  const userRef = db.collection("users").doc(uid);
+
+  // Payment ledger collections (`payments`, `waqf_donations`) are retained separately
+  // where statutory accounting retention applies.
+  const erasableSubcollections = ["documents", "family_members", "activity_logs", "room_backups", "private_profile"];
+  for (const sub of erasableSubcollections) {
+    await deleteCollectionBatch(userRef.collection(sub));
+  }
+
+  try {
+    const bucket = admin.storage().bucket();
+    const prefixes = [`encrypted_documents/${uid}/`, `user_docs/${uid}/`, `verification_docs/${uid}/`];
+    for (const prefix of prefixes) {
+      await bucket.deleteFiles({ prefix, force: true });
+    }
+  } catch (storageErr) {
+    console.warn("Storage cleanup during account deletion had warnings:", storageErr.message);
+  }
+
+  const tokensSnap = await db.collection("verification_tokens").where("uid", "==", uid).get();
+  for (let i = 0; i < tokensSnap.docs.length; i += 400) {
+    const batch = db.batch();
+    tokensSnap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+
+  await userRef.delete();
+
+  await db.collection("admin_audit_logs").add({
+    action: "ACCOUNT_DELETED_BY_USER",
+    targetUid: uid,
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  await admin.auth().deleteUser(uid);
+  return { deleted: true, uid };
 });

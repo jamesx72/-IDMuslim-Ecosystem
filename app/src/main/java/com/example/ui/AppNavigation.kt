@@ -6,7 +6,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Home
@@ -20,9 +24,12 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -79,13 +86,14 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     }
 }
 
-val bottomNavItems = listOf(
+val baseBottomNavItems = listOf(
     Screen.Profile,
     Screen.Scanner,
     Screen.Events,
-    Screen.Forum,
-    Screen.Admin
+    Screen.Forum
 )
+
+val bottomNavItems = baseBottomNavItems
 
 @Composable
 fun IDMuslimApp(startRoute: String = "auth") {
@@ -93,7 +101,37 @@ fun IDMuslimApp(startRoute: String = "auth") {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
 
-    val showBottomNav = currentDestination?.route in bottomNavItems.map { it.route }
+    var isAdminOrModerator by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
+        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val user = firebaseAuth.currentUser
+            if (user == null) {
+                isAdminOrModerator = false
+            } else {
+                user.getIdToken(false)
+                    .addOnSuccessListener { tokenResult ->
+                        val claims = tokenResult.claims
+                        val role = (claims["role"] as? String)?.uppercase().orEmpty()
+                        val isAdminClaim = claims["admin"] == true
+                        isAdminOrModerator = isAdminClaim || role in setOf("MODERATOR", "ADMIN", "SUPER_ADMIN")
+                    }
+                    .addOnFailureListener {
+                        isAdminOrModerator = false
+                    }
+            }
+        }
+        auth.addAuthStateListener(listener)
+        onDispose {
+            auth.removeAuthStateListener(listener)
+        }
+    }
+
+    val visibleBottomNavItems = remember(isAdminOrModerator) {
+        if (isAdminOrModerator) baseBottomNavItems + Screen.Admin else baseBottomNavItems
+    }
+
+    val showBottomNav = currentDestination?.route in visibleBottomNavItems.map { it.route }
     val context = LocalContext.current
     val eventViewModel: EventViewModel = viewModel(
         factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
@@ -157,7 +195,7 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
                             contentColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
                         ) {
-                            bottomNavItems.forEach { screen ->
+                            visibleBottomNavItems.forEach { screen ->
                                 NavigationBarItem(
                                     colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
                                         selectedIconColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
@@ -195,8 +233,7 @@ fun IDMuslimApp(startRoute: String = "auth") {
                 ) {
                     composable(Screen.Splash.route) {
                         SplashScreen(onSplashFinished = {
-                            val sessionManager = com.example.network.ApiClient.getSessionManager()
-                            val isUserLoggedIn = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null || sessionManager.getAuthToken() != null
+                            val isUserLoggedIn = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null
                             if (isUserLoggedIn) {
                                 navController.navigate(Screen.Profile.route) {
                                     popUpTo(Screen.Splash.route) { inclusive = true }
@@ -296,7 +333,16 @@ fun IDMuslimApp(startRoute: String = "auth") {
                         )
                     }
                     composable(Screen.Admin.route) {
-                        AdminDashboardScreen(viewModel = eventViewModel)
+                        if (isAdminOrModerator) {
+                            AdminDashboardScreen(viewModel = eventViewModel)
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize().padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Accès refusé : privilèges administrateur ou modérateur requis.")
+                            }
+                        }
                     }
                     composable(Screen.CreateEvent.route) {
                         CreateEventScreen(

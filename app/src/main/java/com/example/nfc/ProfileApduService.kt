@@ -92,9 +92,9 @@ class ProfileApduService : HostApduService() {
             isAidSelected = true
             Log.d(TAG, "Application selected via NFC")
 
-            val dao = com.example.data.AppDatabase.getDatabase(this).activityLogDao()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
+                    val dao = com.example.data.AppDatabase.getDatabase(this@ProfileApduService).activityLogDao()
                     dao.insertLog(
                         com.example.data.ActivityLogEntity(
                             timestamp = System.currentTimeMillis(),
@@ -103,7 +103,7 @@ class ProfileApduService : HostApduService() {
                             location = "Borne d'Entrée / Lecteur NFC"
                         )
                     )
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Log.w(TAG, "Failed to log NFC event: ${e.javaClass.simpleName}")
                 }
             }

@@ -157,68 +157,69 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
 
             if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
                 val json = JSONObject(trimmed)
-                val id = json.optString("id", "IDM-00000")
-                val status = json.optString("status", "Vérifié")
-                val name = json.optString("name", "Membre Communautaire")
-                val dob = json.optString("dob", "Non spécifié")
-                val residency = json.optString("residency", "France")
-                val community = json.optString("community", "Mosquée Partenaire")
-                val issuedAt = json.optLong("issuedAt", System.currentTimeMillis() / 1000)
+                val id = json.optString("id", "IDM-UNKNOWN")
+                val status = json.optString("status", json.optString("st", "NON_VERIFIED"))
+                val name = json.optString("name", json.optString("fn", "Membre IDMuslim"))
+                val dob = json.optString("dob", "Non communiqué")
+                val residency = json.optString("residency", json.optString("res", "Non communiqué"))
+                val community = json.optString("community", json.optString("cm", "Réseau IDMuslim"))
+                val issuedAt = json.optLong("issuedAt", json.optLong("iat", 0L))
+                val expiresAt = json.optLong("exp", if (issuedAt > 0L) issuedAt + 3600L else 0L)
                 val sig = json.optString("sig", "")
+                val pubKey = json.optString("pk", "")
                 val nfcUid = if (json.has("nfcUid")) json.optString("nfcUid") else null
                 val cryptoHash = if (json.has("cryptoHash")) json.optString("cryptoHash") else null
 
-                val isExpired = (System.currentTimeMillis() / 1000 - issuedAt) > (365 * 24 * 3600)
+                val nowSec = System.currentTimeMillis() / 1000
+                val isExpired = expiresAt <= 0L || nowSec > expiresAt
+                val canonical = json.optString("canonical", "")
+                val hasValidSignature = sig.isNotBlank() && pubKey.isNotBlank() && canonical.isNotBlank() &&
+                    com.example.security.KeystoreManager.verifyWithPublicKeyBase64(canonical, sig, pubKey)
+                val isValid = !isExpired && hasValidSignature
+
                 val tier = when {
+                    !isValid -> "Invalide"
                     status.contains("Émeraude", ignoreCase = true) || status.contains("Premium", ignoreCase = true) -> "Niveau 3 - Émeraude"
-                    status.contains("Vérifié", ignoreCase = true) -> "Niveau 2 - Argent"
+                    status.contains("Vérifié", ignoreCase = true) || status.contains("VERIFIED", ignoreCase = true) -> "Niveau 2 - Argent"
                     else -> "Niveau 1 - Bronze"
                 }
 
                 return VerificationResult(
-                    isValid = !isExpired && sig.isNotEmpty() && !sig.contains("fail"),
+                    isValid = isValid,
                     memberId = id,
                     fullName = name,
-                    status = if (isExpired) "Expiré" else status,
+                    status = when {
+                        isExpired -> "Expiré"
+                        !hasValidSignature -> "Signature invalide"
+                        else -> status
+                    },
                     tierLevel = tier,
                     community = community,
                     dateOfBirth = dob,
                     residency = residency,
                     issuedAt = issuedAt,
-                    signature = sig.ifEmpty { "SHA256-AUTHENTICATED" },
-                    securityRemarks = if (isExpired) "Certificat expiré. Renouvellement requis." else "Signature cryptographique SHA-256 valide et conforme au registre IDMuslim.",
+                    signature = sig.ifBlank { "MISSING" },
+                    securityRemarks = when {
+                        isExpired -> "Certificat expiré. Demandez un nouveau QR code temporaire au titulaire."
+                        !hasValidSignature -> "Signature ECDSA P-256 absente ou non conforme. Vérification serveur requise."
+                        else -> "Signature cryptographique ECDSA P-256 validée localement. Pour un contrôle officiel, utilisez verifyMemberQrToken."
+                    },
                     nfcUid = nfcUid,
                     cryptoHash = cryptoHash
-                )
-            } else if (trimmed.startsWith("IDM-") || trimmed.length in 5..30) {
-                // Short ID code lookup
-                val isMockValid = !trimmed.contains("FALSE", ignoreCase = true)
-                return VerificationResult(
-                    isValid = isMockValid,
-                    memberId = trimmed,
-                    fullName = if (isMockValid) "Membre Enregistré ($trimmed)" else "Identifiant Inconnu",
-                    status = if (isMockValid) "Vérifié Niveau 2" else "Non Répertorié",
-                    tierLevel = if (isMockValid) "Niveau 2 - Argent" else "Invalide",
-                    community = "Mosquée Partenaire Agréée",
-                    dateOfBirth = "15/05/1992",
-                    residency = "France",
-                    issuedAt = System.currentTimeMillis() / 1000,
-                    signature = "SIG-SHA256-" + trimmed.hashCode().toString(16),
-                    securityRemarks = if (isMockValid) "Identifiant reconnu dans la base sécurisée locale." else "Identifiant inexistant ou falsifié."
                 )
             } else {
                 return VerificationResult(
                     isValid = false,
-                    memberId = "ERR-FORMAT",
-                    fullName = "Format non reconnu",
-                    status = "Invalide",
+                    memberId = if (trimmed.startsWith("IDM-")) trimmed.take(32) else "ERR-FORMAT",
+                    fullName = "Vérification serveur requise",
+                    status = "Non vérifié",
                     tierLevel = "Invalide",
                     community = "Inconnu",
                     dateOfBirth = "-",
                     residency = "-",
-                    issuedAt = System.currentTimeMillis() / 1000,
+                    issuedAt = 0L,
                     signature = "N/A",
-                    securityRemarks = "La charge utile scannée ne correspond pas à une signature d'identité IDMuslim certifiée."
+                    securityRemarks = "Un identifiant seul ne suffit pas à authentifier une carte. Scannez un jeton QR signé (v3.0 ou IDMQ1)."
                 )
             }
         } catch (e: Exception) {
@@ -231,9 +232,9 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                 community = "Inconnu",
                 dateOfBirth = "-",
                 residency = "-",
-                issuedAt = System.currentTimeMillis() / 1000,
+                issuedAt = 0L,
                 signature = "N/A",
-                securityRemarks = "Erreur d'analyse cryptographique: ${e.message}"
+                securityRemarks = "Erreur d'analyse cryptographique: ${e.javaClass.simpleName}"
             )
         }
     }
@@ -285,9 +286,9 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                                 }
                             }
                         } catch (e: Exception) {
-                            e.printStackTrace()
+                            android.util.Log.w("ScannerScreen", "NFC IsoDep read error: ${e.javaClass.simpleName}")
                         } finally {
-                            try { isoDep.close() } catch (e: Exception) {}
+                            try { isoDep.close() } catch (_: Exception) {}
                         }
                     }
                 },
@@ -573,109 +574,44 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                                 }
                             }
 
-                            // Simulation & Quick Test Presets
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    if (isSuspendedOrRevoked) "Actions de scan désactivées (Compte Révoqué)" else "Simulations de Contrôle Instantané :",
-                                    color = if (isSuspendedOrRevoked) Color(0xFFEF4444) else Color.White.copy(alpha = 0.7f),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.padding(bottom = 8.dp)
-                                )
-
-                                Row(
+                            if (com.example.BuildConfig.DEBUG) {
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Button(
-                                        onClick = {
-                                            if (isSuspendedOrRevoked) {
-                                                Toast.makeText(context, "Capacité de scan désactivée pour ce compte", Toast.LENGTH_SHORT).show()
-                                                return@Button
-                                            }
-                                            val validEmerald = """
-                                                {
-                                                  "id": "IDM-98421",
-                                                  "status": "Vérifié Niveau 3 (Émeraude)",
-                                                  "name": "Ibrahim El-Mansouri",
-                                                  "dob": "14/09/1988",
-                                                  "residency": "France",
-                                                  "community": "Grande Mosquée de Paris",
-                                                  "issuedAt": ${System.currentTimeMillis() / 1000},
-                                                  "sig": "98e4f1a23bc8910d54fa"
-                                                }
-                                            """.trimIndent()
-                                            triggerVerification(validEmerald)
-                                        },
-                                        enabled = !isSuspendedOrRevoked,
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF059669),
-                                            disabledContainerColor = Color(0xFF334155).copy(alpha = 0.5f)
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text("Émeraude", fontSize = 12.sp)
-                                    }
+                                    Text(
+                                        if (isSuspendedOrRevoked) "Actions de scan désactivées (Compte Révoqué)" else "Mode Debug — Test de rejet cryptographique :",
+                                        color = if (isSuspendedOrRevoked) Color(0xFFEF4444) else Color.White.copy(alpha = 0.7f),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(bottom = 8.dp)
+                                    )
 
-                                    Button(
-                                        onClick = {
-                                            if (isSuspendedOrRevoked) {
-                                                Toast.makeText(context, "Capacité de scan désactivée pour ce compte", Toast.LENGTH_SHORT).show()
-                                                return@Button
-                                            }
-                                            val validSilver = """
-                                                {
-                                                  "id": "IDM-55319",
-                                                  "status": "Vérifié Niveau 2",
-                                                  "name": "Fatima Zahra",
-                                                  "dob": "22/03/1995",
-                                                  "residency": "France",
-                                                  "community": "Mosquée de Lyon",
-                                                  "issuedAt": ${System.currentTimeMillis() / 1000},
-                                                  "sig": "55a1e8c9710f443b"
-                                                }
-                                            """.trimIndent()
-                                            triggerVerification(validSilver)
-                                        },
-                                        enabled = !isSuspendedOrRevoked,
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF475569),
-                                            disabledContainerColor = Color(0xFF334155).copy(alpha = 0.5f)
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text("Argent", fontSize = 12.sp)
-                                    }
-
-                                    Button(
-                                        onClick = {
-                                            if (isSuspendedOrRevoked) {
-                                                Toast.makeText(context, "Capacité de scan désactivée pour ce compte", Toast.LENGTH_SHORT).show()
-                                                return@Button
-                                            }
-                                            val fakePayload = """
-                                                {
-                                                  "id": "IDM-FAKE-000",
-                                                  "status": "Non Vérifié",
-                                                  "name": "Inconnu Falsifié",
-                                                  "sig": "sig-failed-pki"
-                                                }
-                                            """.trimIndent()
-                                            triggerVerification(fakePayload)
-                                        },
-                                        enabled = !isSuspendedOrRevoked,
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.error,
-                                            disabledContainerColor = Color(0xFF334155).copy(alpha = 0.5f)
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text("Non Conforme", fontSize = 11.sp)
+                                        Button(
+                                            onClick = {
+                                                val fakePayload = """
+                                                    {
+                                                      "id": "IDM-FAKE-000",
+                                                      "status": "Non Vérifié",
+                                                      "name": "Test Signature Invalide",
+                                                      "sig": "sig-failed-pki"
+                                                    }
+                                                """.trimIndent()
+                                                triggerVerification(fakePayload)
+                                            },
+                                            enabled = !isSuspendedOrRevoked,
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                disabledContainerColor = Color(0xFF334155).copy(alpha = 0.5f)
+                                            ),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Text("Tester Rejet Signature", fontSize = 11.sp)
+                                        }
                                     }
                                 }
                             }
@@ -837,32 +773,24 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Spacer(modifier = Modifier.height(32.dp))
-
-                        Button(
-                            onClick = {
-                                val nfcPayload = com.example.nfc.ProfileApduService.activePayload.ifEmpty {
-                                    """
-                                        {
-                                          "id": "IDM-NFC-7721",
-                                          "status": "Vérifié Niveau 3 (Émeraude)",
-                                          "name": "Youssef Bennani",
-                                          "dob": "10/08/1990",
-                                          "residency": "France",
-                                          "community": "Centre Islamique Agréé",
-                                          "issuedAt": ${System.currentTimeMillis() / 1000},
-                                          "sig": "nfc-secure-sha256-verified"
-                                        }
-                                    """.trimIndent()
-                                }
-                                triggerVerification(nfcPayload)
-                            },
-                            enabled = !isSuspendedOrRevoked,
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(Icons.Default.Sensors, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Simuler une lecture NFC")
+                        if (com.example.BuildConfig.DEBUG) {
+                            Spacer(modifier = Modifier.height(32.dp))
+                            Button(
+                                onClick = {
+                                    val nfcPayload = com.example.nfc.ProfileApduService.activePayload
+                                    if (nfcPayload == "{}" || nfcPayload.isBlank()) {
+                                        Toast.makeText(context, "Aucune charge utile NFC active à tester.", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        triggerVerification(nfcPayload)
+                                    }
+                                },
+                                enabled = !isSuspendedOrRevoked,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(Icons.Default.Sensors, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Tester charge NFC active (Debug)")
+                            }
                         }
                     }
                 }

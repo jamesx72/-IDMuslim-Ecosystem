@@ -6,21 +6,25 @@ import java.io.IOException
 
 /**
  * Authentication Middleware (Interceptor)
- * Ensures that only verified members can trigger sensitive actions.
- * Appends the authorization token to the request and checks verification status.
+ * Enforces HTTPS, rejects unverified members, and never forwards simulated/demo tokens.
  */
 class AuthInterceptor(private val sessionManager: SessionManager) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
-        // Enforce secure access: block sensitive requests if the user is not verified
+        val originalRequest = chain.request()
+        if (!originalRequest.url.isHttps) {
+            throw IOException("Insecure cleartext HTTP blocked by AuthInterceptor.")
+        }
+
         if (!sessionManager.isUserVerified()) {
             throw IOException("Access Denied: User is not verified. Cannot perform sensitive actions.")
         }
 
-        val originalRequest = chain.request()
-        
-        // Append secure authentication headers (only for our own backend endpoints, skip for SendGrid)
         val token = sessionManager.getAuthToken()
-        val securedRequest = if (token != null && !originalRequest.url.host.contains("sendgrid.com")) {
+        val securedRequest = if (
+            !token.isNullOrBlank() &&
+            !SessionManager.isRejectedSimulatedToken(token) &&
+            !originalRequest.url.host.contains("sendgrid.com")
+        ) {
             originalRequest.newBuilder()
                 .header("Authorization", "Bearer $token")
                 .build()

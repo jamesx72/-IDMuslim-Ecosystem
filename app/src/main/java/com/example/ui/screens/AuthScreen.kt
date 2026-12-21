@@ -73,16 +73,19 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Configure Google Sign-In Options (GSO) and Client
-    val gso = remember {
-        GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+    // Resolve Google OAuth Web Client ID from Android string resources (default_web_client_id)
+    val webClientId = remember(context) {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId != 0) context.getString(resId).trim().takeIf { it.isNotBlank() } else null
+    }
+    val googleSignInClient = remember(context, webClientId) {
+        val builder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
             .requestProfile()
-            .requestIdToken("38779165608-m83n07fbecc864ghndr23ndm040cbgp0.apps.googleusercontent.com")
-            .build()
-    }
-    val googleSignInClient = remember(context) {
-        GoogleSignIn.getClient(context, gso)
+        if (!webClientId.isNullOrBlank()) {
+            builder.requestIdToken(webClientId)
+        }
+        GoogleSignIn.getClient(context, builder.build())
     }
 
     val googleSignInLauncher = rememberLauncherForActivityResult(
@@ -129,20 +132,8 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                 HapticHelper.performAuthSuccess(context)
                                 onAuthSuccess()
                             } else {
-                                val exMsg = authTask.exception?.localizedMessage ?: "Authentification avec Firebase échouée."
-                                if (exMsg.contains("api key", ignoreCase = true) || exMsg.contains("clé api", ignoreCase = true) || exMsg.contains("not valid", ignoreCase = true)) {
-                                    // Fallback to offline/demo simulation if API Key is not valid
-                                    val fullName = account.displayName ?: "Citoyen IDMuslim"
-                                    val emailAddress = account.email ?: "ouattarajamesx@gmail.com"
-                                    ApiClient.getSessionManager().saveProfileFullName(fullName)
-                                    ApiClient.getSessionManager().saveAuthToken("google_demo_token_$emailAddress")
-                                    successMessage = "Connexion Google réussie (Mode démo simulé) !"
-                                    HapticHelper.performAuthSuccess(context)
-                                    onAuthSuccess()
-                                } else {
-                                    errorMessage = exMsg
-                                    HapticHelper.performAuthError(context)
-                                }
+                                errorMessage = authTask.exception?.localizedMessage ?: "Authentification avec Firebase échouée."
+                                HapticHelper.performAuthError(context)
                             }
                         }
                 } else {
@@ -517,17 +508,8 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                                     isSignUp = false
                                                     auth.signOut() 
                                                 } else {
-                                                    val exceptionMessage = task.exception?.localizedMessage ?: "L'inscription a échoué."
-                                                    if (exceptionMessage.contains("api key", ignoreCase = true) || exceptionMessage.contains("clé api", ignoreCase = true) || exceptionMessage.contains("not valid", ignoreCase = true)) {
-                                                        // Fallback to offline/demo simulation mode
-                                                        val session = ApiClient.getSessionManager()
-                                                        session.saveLocalCredential(email, password, name)
-                                                        session.saveProfileFullName(name)
-                                                        successMessage = "Inscription réussie (Mode démo hors-ligne). Vous pouvez maintenant vous connecter."
-                                                        isSignUp = false
-                                                    } else {
-                                                        errorMessage = exceptionMessage
-                                                    }
+                                                    errorMessage = task.exception?.localizedMessage ?: "L'inscription a échoué. Vérifiez la configuration Firebase."
+                                                    HapticHelper.performAuthError(context)
                                                 }
                                             }
                                     } else {
@@ -553,27 +535,12 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                                         auth.signOut()
                                                     }
                                                 } else {
-                                                    val exceptionMessage = task.exception?.localizedMessage ?: "Connexion échouée."
                                                     val exception = task.exception
                                                     if (exception is com.google.firebase.auth.FirebaseAuthMultiFactorException) {
                                                         mfaResolver = exception.resolver
                                                         showMfaDialog = true
-                                                    } else if (exceptionMessage.contains("api key", ignoreCase = true) || exceptionMessage.contains("clé api", ignoreCase = true) || exceptionMessage.contains("not valid", ignoreCase = true)) {
-                                                        // Try logging in with local storage
-                                                        val session = ApiClient.getSessionManager()
-                                                        if (session.verifyLocalCredential(email, password)) {
-                                                            val savedName = session.getLocalUserFullName(email) ?: ""
-                                                            session.saveProfileFullName(savedName)
-                                                            session.saveAuthToken("demo_token_$email")
-                                                            successMessage = "Connexion réussie (Mode démo hors-ligne)!"
-                                                            HapticHelper.performAuthSuccess(context)
-                                                            onAuthSuccess()
-                                                        } else {
-                                                            errorMessage = "Identifiants incorrects ou non enregistrés localement."
-                                                            HapticHelper.performAuthError(context)
-                                                        }
                                                     } else {
-                                                        errorMessage = exceptionMessage
+                                                        errorMessage = exception?.localizedMessage ?: "Connexion échouée. Vérifiez vos identifiants et la configuration Firebase."
                                                         HapticHelper.performAuthError(context)
                                                     }
                                                 }
@@ -609,8 +576,13 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                         // Google Sign-In Action Button
                         OutlinedButton(
                             onClick = {
-                                val signInIntent = googleSignInClient.signInIntent
-                                googleSignInLauncher.launch(signInIntent)
+                                if (webClientId.isNullOrBlank()) {
+                                    errorMessage = "Connexion Google non configurée (default_web_client_id manquant)."
+                                    HapticHelper.performAuthError(context)
+                                } else {
+                                    val signInIntent = googleSignInClient.signInIntent
+                                    googleSignInLauncher.launch(signInIntent)
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -699,7 +671,10 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                     TextButton(
                         onClick = {
                             val hint = mfaResolver!!.hints.firstOrNull() as? com.google.firebase.auth.PhoneMultiFactorInfo
-                            if (hint != null) {
+                            val hostActivity = generateSequence(context) { ctx ->
+                                (ctx as? android.content.ContextWrapper)?.baseContext
+                            }.filterIsInstance<android.app.Activity>().firstOrNull()
+                            if (hint != null && hostActivity != null) {
                                 val options = com.google.firebase.auth.PhoneAuthOptions.newBuilder(auth)
                                     .setMultiFactorHint(hint)
                                     .setMultiFactorSession(mfaResolver!!.session)
@@ -712,11 +687,11 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                             mfaVerificationId = verificationId
                                         }
                                     })
-                                    .setActivity(context as android.app.Activity)
+                                    .setActivity(hostActivity)
                                     .build()
                                 com.google.firebase.auth.PhoneAuthProvider.verifyPhoneNumber(options)
                             } else {
-                                errorMessage = "Aucun numéro de téléphone disponible."
+                                errorMessage = if (hostActivity == null) "Activité introuvable pour la vérification MFA." else "Aucun numéro de téléphone disponible."
                             }
                         },
                         modifier = Modifier.align(Alignment.End)

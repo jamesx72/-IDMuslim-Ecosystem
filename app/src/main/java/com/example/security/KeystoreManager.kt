@@ -66,7 +66,11 @@ object KeystoreManager {
                 keyPairGenerator.generateKeyPair()
             }
         } catch (e: Throwable) {
-            Log.w(TAG, "AndroidKeyStore ECDSA unavailable in runtime (${e.javaClass.simpleName}); using ephemeral process P-256 keypair.")
+            if (!CryptoManager.isHostJvmTestRuntime()) {
+                Log.e(TAG, "AndroidKeyStore ECDSA unavailable on device (${e.javaClass.simpleName}).")
+                throw SecurityException("AndroidKeyStore est indisponible pour la signature ECDSA P-256.", e)
+            }
+            Log.w(TAG, "AndroidKeyStore ECDSA unavailable in JVM test runtime (${e.javaClass.simpleName}); using ephemeral test P-256 keypair.")
             if (inMemoryProcessSigningKeyPair == null) {
                 synchronized(this) {
                     if (inMemoryProcessSigningKeyPair == null) {
@@ -169,7 +173,10 @@ object KeystoreManager {
             }
         }
 
-        // Ephemeral process-scoped P-256 keypair when AndroidKeyStore is unavailable (e.g., JVM Robolectric).
+        if (!CryptoManager.isHostJvmTestRuntime()) {
+            throw SecurityException("AndroidKeyStore est indisponible pour protéger la clé ECIES du coffre-fort.")
+        }
+        // Ephemeral process-scoped P-256 keypair strictly for JVM unit/Robolectric tests.
         return inMemoryProcessEciesKeyPair ?: EccCryptoEngine.generateP256KeyPair().also {
             inMemoryProcessEciesKeyPair = it
         }

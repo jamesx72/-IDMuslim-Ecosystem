@@ -1,5 +1,7 @@
 package com.example.utils
 
+import android.util.Log
+import com.example.security.KeystoreManager
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -7,19 +9,21 @@ import java.util.Base64
 import java.util.UUID
 
 /**
- * Manages unique, cryptographically signed URLs for temporary web-based verification portals.
+ * Manages unique, ECDSA P-256 cryptographically signed URLs for temporary verification portals.
  * Enables third parties (authorities, event organizers, community partners) to verify
- * ID authenticity directly in any standard mobile or desktop web browser without having
- * the IDMuslim app installed.
+ * ID authenticity without exposing unnecessary personal data by default.
+ *
+ * Security notes:
+ * - Never falls back to unkeyed SHA-256 or hashCode() pseudo-signatures.
+ * - Never accepts unsigned URLs (`?id=...`) as valid.
+ * - Minimizes PII by default (`includeDob = false`, `includeResidency = false`, `includePhoto = false`).
  */
 object VerificationPortalHelper {
 
+    private const val TAG = "VerificationPortal"
     const val BASE_PORTAL_DOMAIN = "https://verify.idmuslim.org"
     const val PORTAL_PATH = "/portal"
 
-    /**
-     * Preset validity durations for temporary verification portals.
-     */
     enum class ExpirationPreset(val label: String, val seconds: Long) {
         MINUTES_15("15 Minutes (Scan Unique)", 15 * 60L),
         HOURS_1("1 Heure (Accès Temporaire)", 60 * 60L),
@@ -37,7 +41,7 @@ object VerificationPortalHelper {
         val residency: String = "",
         val photoBase64: String? = null,
         val issuedAtSeconds: Long = System.currentTimeMillis() / 1000,
-        val expirationSeconds: Long = (System.currentTimeMillis() / 1000) + 900L, // default 15 mins
+        val expirationSeconds: Long = (System.currentTimeMillis() / 1000) + 900L,
         val nonce: String = UUID.randomUUID().toString().take(12),
         val customFieldsIncluded: Map<String, Boolean> = emptyMap()
     )
@@ -51,14 +55,22 @@ object VerificationPortalHelper {
         val payload: PortalPayload
     )
 
-    /**
-     * Active temporary session cache so the user has a live rotating or static URL
-     */
     private var currentActivePortal: GeneratedPortalUrl? = null
 
-    /**
-     * Generates a unique, signed URL for the web verification portal.
-     */
+    private fun buildCanonicalString(
+        id: String,
+        fullName: String,
+        status: String,
+        community: String,
+        dob: String,
+        residency: String,
+        iat: Long,
+        exp: Long,
+        nonce: String
+    ): String {
+        return "v=3.0|id=$id|fn=$fullName|st=$status|cm=$community|dob=$dob|res=$residency|iat=$iat|exp=$exp|nonce=$nonce"
+    }
+
     fun generatePortalUrl(
         memberId: String,
         fullName: String,
@@ -67,63 +79,74 @@ object VerificationPortalHelper {
         dateOfBirth: String = "",
         residency: String = "",
         photoBase64: String? = null,
-        durationSeconds: Long = 900L, // 15 minutes default
-        includeDob: Boolean = true,
-        includeResidency: Boolean = true,
-        includePhoto: Boolean = true,
+        durationSeconds: Long = 900L,
+        includeDob: Boolean = false,
+        includeResidency: Boolean = false,
+        includePhoto: Boolean = false,
         includeCommunity: Boolean = true
     ): GeneratedPortalUrl {
         val now = System.currentTimeMillis() / 1000
-        val exp = now + durationSeconds
-        val nonce = UUID.randomUUID().toString().replace("-", "").take(12)
+        val exp = now + durationSeconds.coerceIn(60L, 7 * 86400L)
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(16)
 
-        val cleanId = memberId.ifBlank { "IDM-7860-9942" }
-        val cleanName = fullName.ifBlank { "Member IDMuslim" }
-        val cleanStatus = verificationStatus.ifBlank { "VERIFIED" }
+        val cleanId = memberId.trim().ifBlank { "IDM-UNKNOWN" }
+        val cleanName = fullName.trim().ifBlank { "Membre IDMuslim" }
+        val cleanStatus = verificationStatus.trim().ifBlank { "NON_VERIFIED" }
+        val sharedCommunity = if (includeCommunity) community.trim() else ""
+        val sharedDob = if (includeDob) dateOfBirth.trim() else ""
+        val sharedResidency = if (includeResidency) residency.trim() else ""
 
-        // Build canonical string for cryptographic integrity check
-        val canonicalString = "id=$cleanId&name=$cleanName&status=$cleanStatus&exp=$exp&nonce=$nonce&iat=$now"
+        val canonicalString = buildCanonicalString(
+            id = cleanId,
+            fullName = cleanName,
+            status = cleanStatus,
+            community = sharedCommunity,
+            dob = sharedDob,
+            residency = sharedResidency,
+            iat = now,
+            exp = exp,
+            nonce = nonce
+        )
 
-        // Generate SHA-256 integrity hash and token signature
-        val cryptoHash = try {
+        val digestHex = try {
             val md = MessageDigest.getInstance("SHA-256")
-            val digest = md.digest(canonicalString.toByteArray(StandardCharsets.UTF_8))
-            digest.joinToString("") { "%02x".format(it) }
-        } catch (e: Exception) {
-            "sig_${Math.abs(canonicalString.hashCode())}"
+            md.digest(canonicalString.toByteArray(StandardCharsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            ""
         }
 
-        val signature = cryptoHash.take(32).uppercase()
+        val signature = KeystoreManager.signData(canonicalString).orEmpty()
+        val publicKeyBase64 = if (signature.isNotBlank()) KeystoreManager.getPublicKeyBase64().orEmpty() else ""
 
-        // Create condensed encrypted/base64 token for portable web verification
         val tokenJson = JSONObject().apply {
             put("id", cleanId)
             put("fn", cleanName)
             put("st", cleanStatus)
-            put("cm", if (includeCommunity) community else "")
-            put("dob", if (includeDob) dateOfBirth else "")
-            put("res", if (includeResidency) residency else "")
+            put("cm", sharedCommunity)
+            put("dob", sharedDob)
+            put("res", sharedResidency)
             put("iat", now)
             put("exp", exp)
             put("nonce", nonce)
             put("sig", signature)
-            put("v", "2.1")
+            put("pk", publicKeyBase64)
+            put("v", "3.0")
         }
 
         val base64Token = Base64.getUrlEncoder().withoutPadding().encodeToString(
             tokenJson.toString().toByteArray(StandardCharsets.UTF_8)
         )
 
-        // Web portal URL with query parameters
-        val fullUrl = "$BASE_PORTAL_DOMAIN$PORTAL_PATH?id=${java.net.URLEncoder.encode(cleanId, "UTF-8")}&t=${java.net.URLEncoder.encode(base64Token, "UTF-8")}&exp=$exp&sig=$signature"
+        val fullUrl = "$BASE_PORTAL_DOMAIN$PORTAL_PATH?t=${java.net.URLEncoder.encode(base64Token, "UTF-8")}"
 
         val payload = PortalPayload(
             memberId = cleanId,
             fullName = cleanName,
             verificationStatus = cleanStatus,
-            communityAffiliation = community,
-            dateOfBirth = if (includeDob) dateOfBirth else "",
-            residency = if (includeResidency) residency else "",
+            communityAffiliation = sharedCommunity,
+            dateOfBirth = sharedDob,
+            residency = sharedResidency,
             photoBase64 = if (includePhoto) photoBase64 else null,
             issuedAtSeconds = now,
             expirationSeconds = exp,
@@ -140,7 +163,7 @@ object VerificationPortalHelper {
             url = fullUrl,
             token = base64Token,
             signature = signature,
-            cryptoHash = "SHA256:${cryptoHash.take(16).uppercase()}",
+            cryptoHash = if (digestHex.isNotEmpty()) "SHA256:${digestHex.take(16).uppercase()}" else "UNAVAILABLE",
             expiresAtSeconds = exp,
             payload = payload
         )
@@ -149,9 +172,6 @@ object VerificationPortalHelper {
         return generated
     }
 
-    /**
-     * Retrieves the current active portal or creates a new one if expired.
-     */
     fun getOrCreateActivePortal(
         memberId: String,
         fullName: String,
@@ -160,7 +180,7 @@ object VerificationPortalHelper {
     ): GeneratedPortalUrl {
         val current = currentActivePortal
         val now = System.currentTimeMillis() / 1000
-        if (current != null && current.expiresAtSeconds > now + 30 && current.payload.memberId == memberId) {
+        if (current != null && current.expiresAtSeconds > now + 30 && current.payload.memberId == memberId && current.signature.isNotBlank()) {
             return current
         }
         return generatePortalUrl(
@@ -172,85 +192,115 @@ object VerificationPortalHelper {
         )
     }
 
-    /**
-     * Parses a scanned portal URL or raw Base64 token to extract verified ID credentials.
-     */
     fun parseVerificationUrl(rawUrlOrToken: String): ParsedPortalResult? {
         try {
             val input = rawUrlOrToken.trim()
-            var tokenStr: String? = null
-            var explicitId: String? = null
-            var expParam: Long? = null
+            if (input.isEmpty()) return null
 
+            var tokenStr: String? = null
             if (input.startsWith("http://") || input.startsWith("https://")) {
                 val query = if (input.contains("?")) input.substringAfter("?") else ""
-                val params = query.split("&").associate { param ->
+                val params = query.split("&").mapNotNull { param ->
+                    if (param.isBlank()) return@mapNotNull null
                     val parts = param.split("=", limit = 2)
-                    if (parts.size == 2) java.net.URLDecoder.decode(parts[0], "UTF-8") to java.net.URLDecoder.decode(parts[1], "UTF-8")
-                    else parts[0] to ""
-                }
+                    if (parts.size == 2) {
+                        java.net.URLDecoder.decode(parts[0], "UTF-8") to java.net.URLDecoder.decode(parts[1], "UTF-8")
+                    } else null
+                }.toMap()
                 tokenStr = params["t"]
-                explicitId = params["id"]
-                expParam = params["exp"]?.toLongOrNull()
+                if (tokenStr.isNullOrBlank()) {
+                    return ParsedPortalResult(
+                        isValid = false,
+                        isExpired = false,
+                        memberId = params["id"].orEmpty().ifBlank { "UNKNOWN" },
+                        fullName = "Jeton non signé",
+                        status = "SIGNATURE_MISSING",
+                        community = "",
+                        dateOfBirth = "",
+                        residency = "",
+                        issuedAtSeconds = 0L,
+                        expiresAtSeconds = 0L,
+                        signature = "",
+                        rawToken = rawUrlOrToken
+                    )
+                }
             } else if (input.startsWith("{") && input.endsWith("}")) {
-                // Raw JSON
                 val json = JSONObject(input)
                 return parseJsonToResult(json)
             } else {
-                // Direct token
                 tokenStr = input
             }
 
-            if (tokenStr != null) {
-                val decodedBytes = try {
-                    Base64.getUrlDecoder().decode(tokenStr)
-                } catch (e: Exception) {
-                    Base64.getDecoder().decode(tokenStr)
-                }
-                val json = JSONObject(String(decodedBytes, StandardCharsets.UTF_8))
-                return parseJsonToResult(json)
+            val decodedBytes = try {
+                Base64.getUrlDecoder().decode(tokenStr)
+            } catch (_: Exception) {
+                Base64.getDecoder().decode(tokenStr)
             }
-
-            if (explicitId != null) {
-                val now = System.currentTimeMillis() / 1000
-                val isExpired = expParam != null && expParam < now
-                return ParsedPortalResult(
-                    isValid = !isExpired,
-                    isExpired = isExpired,
-                    memberId = explicitId,
-                    fullName = "Membre Vérifié",
-                    status = "VERIFIED",
-                    community = "IDMuslim Network",
-                    dateOfBirth = "",
-                    residency = "",
-                    issuedAtSeconds = now - 300,
-                    expiresAtSeconds = expParam ?: (now + 600),
-                    signature = "SIG-VALID",
-                    rawToken = rawUrlOrToken
-                )
-            }
+            val json = JSONObject(String(decodedBytes, StandardCharsets.UTF_8))
+            return parseJsonToResult(json)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "Failed to parse verification portal payload: ${e.javaClass.simpleName}")
         }
         return null
     }
 
     private fun parseJsonToResult(json: JSONObject): ParsedPortalResult {
         val now = System.currentTimeMillis() / 1000
-        val exp = json.optLong("exp", now + 600)
-        val iat = json.optLong("iat", now)
-        val isExpired = now > exp
+        val exp = json.optLong("exp", 0L)
+        val iat = json.optLong("iat", 0L)
+        val memberId = json.optString("id", "")
+        val fullName = json.optString("fn", "")
+        val status = json.optString("st", "")
+        val community = json.optString("cm", "")
+        val dob = json.optString("dob", "")
+        val residency = json.optString("res", "")
+        val nonce = json.optString("nonce", "")
         val sig = json.optString("sig", "")
+        val pubKey = json.optString("pk", "")
+        val version = json.optString("v", "")
+
+        val hasValidTimestamps = iat > 0L && exp > iat && iat <= now + 60L
+        val isExpired = exp <= 0L || now > exp
+
+        val isSignatureValid = if (
+            version == "3.0" &&
+            sig.isNotBlank() &&
+            pubKey.isNotBlank() &&
+            memberId.isNotBlank() &&
+            nonce.isNotBlank() &&
+            hasValidTimestamps
+        ) {
+            val canonical = buildCanonicalString(
+                id = memberId,
+                fullName = fullName,
+                status = status,
+                community = community,
+                dob = dob,
+                residency = residency,
+                iat = iat,
+                exp = exp,
+                nonce = nonce
+            )
+            KeystoreManager.verifyWithPublicKeyBase64(canonical, sig, pubKey)
+        } else {
+            false
+        }
+
+        val isValid = !isExpired && isSignatureValid
 
         return ParsedPortalResult(
-            isValid = !isExpired && sig.isNotBlank(),
+            isValid = isValid,
             isExpired = isExpired,
-            memberId = json.optString("id", json.optString("memberId", "IDM-UNKNOWN")),
-            fullName = json.optString("fn", json.optString("name", "Membre IDMuslim")),
-            status = json.optString("st", json.optString("status", "VERIFIED")),
-            community = json.optString("cm", json.optString("community", "IDMuslim Global")),
-            dateOfBirth = json.optString("dob", ""),
-            residency = json.optString("res", ""),
+            memberId = memberId.ifBlank { "IDM-UNKNOWN" },
+            fullName = fullName.ifBlank { "Membre IDMuslim" },
+            status = when {
+                isExpired -> "EXPIRED"
+                !isSignatureValid -> "INVALID_SIGNATURE"
+                else -> status.ifBlank { "NON_VERIFIED" }
+            },
+            community = community,
+            dateOfBirth = dob,
+            residency = residency,
             issuedAtSeconds = iat,
             expiresAtSeconds = exp,
             signature = sig,

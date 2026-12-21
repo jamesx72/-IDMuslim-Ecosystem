@@ -25,7 +25,7 @@ class ExampleUnitTest {
 
     assertTrue("URL should start with verification portal endpoint", portal.url.startsWith("https://verify.idmuslim.org/portal"))
     assertNotNull("Token must not be null", portal.token)
-    assertTrue("Signature should be 32 hex characters", portal.signature.length == 32)
+    assertTrue("ECDSA P-256 signature must be non-empty", portal.signature.isNotBlank() && portal.signature.length >= 64)
     assertEquals("IDM-99881", portal.payload.memberId)
     assertEquals("Tariq Ramadan", portal.payload.fullName)
 

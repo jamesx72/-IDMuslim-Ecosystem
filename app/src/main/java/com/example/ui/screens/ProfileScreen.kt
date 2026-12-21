@@ -93,11 +93,14 @@ fun ProfileScreen(
     val firebaseUser = remember { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }
     val cachedUserProfile by viewModel.cachedUserProfile.collectAsStateWithLifecycle()
     val memberId = remember(firebaseUser, cachedUserProfile) {
-        cachedUserProfile?.idNumber?.takeIf { it.isNotBlank() } ?: 
-        if (firebaseUser != null) "IDM-${firebaseUser.uid.take(8).uppercase()}" else "IDM-9928-441-2024"
+        cachedUserProfile?.idNumber?.takeIf { it.isNotBlank() }
+            ?: firebaseUser?.uid?.let { "IDM-${it.take(8).uppercase()}" }
+            ?: ""
     }
-    val memberEmail = firebaseUser?.email ?: "user@example.com"
-    val displayName = firebaseUser?.displayName ?: memberEmail.substringBefore("@")
+    val memberEmail = firebaseUser?.email.orEmpty()
+    val displayName = firebaseUser?.displayName?.takeIf { it.isNotBlank() }
+        ?: memberEmail.substringBefore("@").takeIf { it.isNotBlank() }
+        ?: "Membre IDMuslim"
     val initials = remember(displayName) {
         val parts = displayName.trim().split("\\s+".toRegex())
         if (parts.size >= 2) {

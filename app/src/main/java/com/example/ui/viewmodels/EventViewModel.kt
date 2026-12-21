@@ -2058,7 +2058,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun registerMemberForEvent(eventId: Int, memberId: String, memberEmail: String = "user@example.com", onResult: (Boolean) -> Unit) {
+    fun registerMemberForEvent(eventId: Int, memberId: String, memberEmail: String = "", onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
             // Early verification check using our Secure Authentication Middleware equivalent locally 
             if (!com.example.network.ApiClient.getSessionManager().isUserVerified()) {
@@ -2094,15 +2094,16 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 // Find event to get the title
                 val event = repository.getEventById(eventId)
                 event?.let {
-                    // Send confirmation email
-                    EmailService.sendConfirmationEmail(memberEmail, it.title)
+                    if (memberEmail.isNotBlank()) {
+                        EmailService.sendConfirmationEmail(memberEmail, it.title)
+                    }
                 }
             }
             onResult(success)
         }
     }
 
-    fun joinWaitlist(eventId: Int, memberId: String, memberEmail: String = "user@example.com", onResult: (Boolean) -> Unit) {
+    fun joinWaitlist(eventId: Int, memberId: String, memberEmail: String = "", onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
             if (!com.example.network.ApiClient.getSessionManager().isUserVerified()) {
                 onResult(false)
@@ -2112,7 +2113,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             if (success) {
                 val event = repository.getEventById(eventId)
                 event?.let {
-                    EmailService.sendWaitlistJoinedEmail(memberEmail, it.title)
+                    if (memberEmail.isNotBlank()) {
+                        EmailService.sendWaitlistJoinedEmail(memberEmail, it.title)
+                    }
                 }
             }
             onResult(success)
@@ -2309,8 +2312,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             val promotedWaitlistEntry = repository.cancelTicketAndProcessWaitlist(ticket)
             if (promotedWaitlistEntry != null) {
                 val event = repository.getEventById(ticket.eventId)
-                event?.let {
-                    EmailService.sendWaitlistPromotedEmail("promoted_user@example.com", it.title)
+                if (event != null) {
+                    logActivity(
+                        "WAITLIST_PROMOTED",
+                        "Membre ${promotedWaitlistEntry.memberId} promu sur l'événement : ${event.title}"
+                    )
                 }
             }
         }
