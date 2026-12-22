@@ -40,6 +40,13 @@ const PAYPAL_SERVER_PRICING_EUR = {
   PDF_UNLOCK: { MONTHLY: "4.99", ANNUAL: "4.99" },
 };
 
+// Optional USD server reference pricing (strictly enforced if a PayPal webhook arrives in USD)
+const SERVER_PRICING_USD = {
+  EMERALD: { MONTHLY: "3.29", ANNUAL: "32.90" },
+  WAQF_PATRON: { MONTHLY: "10.99", ANNUAL: "109.00" },
+  PDF_UNLOCK: { MONTHLY: "5.49", ANNUAL: "5.49" },
+};
+
 const VALID_TIERS = new Set(Object.keys(PAYPAL_SERVER_PRICING_EUR));
 const VALID_CYCLES = new Set(["MONTHLY", "ANNUAL"]);
 const ALLOWED_CURRENCIES = new Set(["EUR", "USD"]);
@@ -389,6 +396,21 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
         break;
       }
 
+      case "charge.refunded": {
+        const charge = event.data.object;
+        const userRecord = await resolveUserDoc(charge.metadata?.userId, charge.billing_details?.email, charge.customer);
+        if (userRecord && charge.refunded === true) {
+          await userRecord.ref.set({
+            membershipTier: "STANDARD",
+            membershipStatus: "REFUNDED",
+            membershipAutoRenew: false,
+            lastPaymentStatus: "REFUNDED",
+            updatedAt: Date.now(),
+          }, { merge: true });
+        }
+        break;
+      }
+
       default:
         console.log(`Unhandled Stripe event: ${eventType}`);
     }
@@ -399,6 +421,67 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
     console.error("Error handling Stripe webhook:", error);
     await markWebhookFailed(webhookClaimRef, error).catch(() => {});
     return res.status(500).json({ error: "Internal webhook processing error" });
+  }
+});
+
+/**
+ * 1b. HTTPS Callable: Create Stripe PaymentIntent with server-authoritative EUR pricing
+ */
+exports.createStripePaymentIntent = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  if (!stripeClient) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Stripe secret key is not configured on the server."
+    );
+  }
+
+  const { tier, billingCycle, amountEur } = resolveAuthoritativePrice(data?.tier, data?.billingCycle);
+  const amountCents = Math.round(Number(amountEur) * 100);
+  const isRenewal = Boolean(data?.isRenewal);
+  const paymentKind = String(data?.paymentKind || "SUBSCRIPTION_PERIOD").toUpperCase();
+
+  try {
+    const intent = await stripeClient.paymentIntents.create({
+      amount: amountCents,
+      currency: "eur",
+      automatic_payment_methods: { enabled: true },
+      metadata: {
+        userId: context.auth.uid,
+        tier,
+        billingCycle,
+        isRenewal: isRenewal ? "true" : "false",
+        paymentKind: paymentKind === "WAQF_DONATION" ? "WAQF_DONATION" : "SUBSCRIPTION_PERIOD",
+      },
+    });
+
+    await db.collection("payment_intents").doc(intent.id).set({
+      intentId: intent.id,
+      userId: context.auth.uid,
+      provider: "STRIPE",
+      tier,
+      billingCycle,
+      amount: Number(amountEur),
+      currency: "EUR",
+      status: "PENDING",
+      paymentKind: paymentKind === "WAQF_DONATION" ? "WAQF_DONATION" : "SUBSCRIPTION_PERIOD",
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return {
+      paymentIntentId: intent.id,
+      clientSecret: intent.client_secret,
+      amountEur: Number(amountEur),
+      currency: "EUR",
+      tier,
+      billingCycle,
+    };
+  } catch (err) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    console.error("createStripePaymentIntent failed:", err.message);
+    throw new functions.https.HttpsError("internal", "Unable to create Stripe PaymentIntent.");
   }
 });
 
@@ -568,17 +651,30 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
     const now = Date.now();
 
     const userRef = db.collection("users").doc(context.auth.uid);
+    const paymentRef = userRef.collection("payments").doc(orderId);
+    const existingPayment = await paymentRef.get();
+    if (existingPayment.exists && existingPayment.data()?.status === "COMPLETED") {
+      return {
+        status: "ALREADY_CAPTURED",
+        orderId,
+        tier: existingPayment.data()?.tier || tier,
+        billingCycle: existingPayment.data()?.billingCycle || billingCycle,
+        expiryTimestamp: existingPayment.data()?.expiryTimestamp || null,
+      };
+    }
+
     const existingSnap = await userRef.get();
     const existingExpiry = existingSnap.exists ? (existingSnap.data()?.membershipExpiry || 0) : 0;
     const baseTime = isRenewal && existingExpiry > now ? existingExpiry : now;
     const expiryTimestamp = baseTime + durationDays * 24 * 60 * 60 * 1000;
 
+    // One-time order capture (intent: "CAPTURE") must NOT enable automatic renewal.
     await userRef.set({
       membershipTier: tier,
       membershipStatus: "ACTIVE",
       membershipCycle: billingCycle,
       membershipExpiry: expiryTimestamp,
-      membershipAutoRenew: true,
+      membershipAutoRenew: false,
       hasPaidForPdf: true,
       paypalSubscriptionId: orderId,
       lastPaymentMethod: "PAYPAL",
@@ -589,19 +685,21 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
       updatedAt: now,
     }, { merge: true });
 
-    await userRef.collection("payments").doc(orderId).set({
+    await paymentRef.set({
       paymentId: orderId,
       provider: "PAYPAL",
+      paymentKind: "ONE_TIME_ORDER",
       status: "COMPLETED",
       tier,
       billingCycle,
       amount: Number(amountEur),
       currency: capturedCurrency,
+      expiryTimestamp,
       isRenewal,
       timestamp: now,
     }, { merge: true });
 
-    return { status, orderId, tier, billingCycle, expiryTimestamp };
+    return { status, orderId, tier, billingCycle, expiryTimestamp, autoRenew: false };
   } catch (err) {
     if (err instanceof functions.https.HttpsError) throw err;
     console.error("capturePayPalOrder failed:", err.message);
@@ -685,13 +783,16 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
         const amountVal = Number(resource.amount?.value || resource.amount?.total || 0);
 
         if (eventType !== "BILLING.SUBSCRIPTION.ACTIVATED") {
-          const expectedAmount = PAYPAL_SERVER_PRICING_EUR[tier][cycle];
-          if (!ALLOWED_CURRENCIES.has(currency) || (currency === "EUR" && !isValidAmountMatch(amountVal, expectedAmount))) {
+          const expectedAmount = currency === "USD"
+            ? SERVER_PRICING_USD[tier][cycle]
+            : PAYPAL_SERVER_PRICING_EUR[tier][cycle];
+          if (!ALLOWED_CURRENCIES.has(currency) || !isValidAmountMatch(amountVal, expectedAmount)) {
             console.error(`PayPal webhook ${event.id} amount/currency mismatch: ${amountVal} ${currency} for ${tier}/${cycle}`);
             break;
           }
         }
 
+        const isRecurringSubscriptionEvent = eventType === "BILLING.SUBSCRIPTION.ACTIVATED" || eventType === "PAYMENT.SALE.COMPLETED";
         const durationDays = cycle === "ANNUAL" ? 365 : 30;
         const now = Date.now();
         const currentExpiry = userRecord.data?.membershipExpiry || now;
@@ -703,7 +804,7 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
           membershipStatus: "ACTIVE",
           membershipExpiry: expiryTimestamp,
           membershipCycle: cycle,
-          membershipAutoRenew: true,
+          membershipAutoRenew: isRecurringSubscriptionEvent,
           hasPaidForPdf: true,
           paypalSubscriptionId: subscriptionId || null,
           lastPaymentMethod: "PAYPAL",
@@ -718,11 +819,13 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
           await userRecord.ref.collection("payments").doc(subscriptionId).set({
             paymentId: subscriptionId,
             provider: "PAYPAL",
+            paymentKind: isRecurringSubscriptionEvent ? "RECURRING_SUBSCRIPTION" : "ONE_TIME_ORDER",
             amount: amountVal,
             currency: ALLOWED_CURRENCIES.has(currency) ? currency : "EUR",
             status: "COMPLETED",
             tier,
             billingCycle: cycle,
+            expiryTimestamp,
             timestamp: now,
           }, { merge: true });
         }
@@ -749,6 +852,21 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
           await userRecord.ref.set({
             membershipStatus: "PAYMENT_FAILED",
             lastPaymentStatus: "DENIED",
+            membershipAutoRenew: false,
+            updatedAt: Date.now(),
+          }, { merge: true });
+        }
+        break;
+      }
+
+      case "PAYMENT.CAPTURE.REFUNDED":
+      case "PAYMENT.SALE.REFUNDED": {
+        if (userRecord) {
+          await userRecord.ref.set({
+            membershipTier: "STANDARD",
+            membershipStatus: "REFUNDED",
+            membershipAutoRenew: false,
+            lastPaymentStatus: "REFUNDED",
             updatedAt: Date.now(),
           }, { merge: true });
         }
@@ -1140,7 +1258,7 @@ exports.verifyMemberQrToken = functions.https.onCall(async (data, context) => {
     return { valid: false, reason: "CARD_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
   }
 
-  const maxScans = 50;
+  const maxScans = data?.singleUse === true ? 1 : 5;
   const currentCount = Number(tokenData.verificationCount || 0);
   if (currentCount >= maxScans) {
     return { valid: false, reason: "REPLAY_LIMIT_REACHED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
@@ -1278,6 +1396,70 @@ async function deleteCollectionBatch(collectionRef) {
   }
 }
 
+async function deleteQueryBatch(queryRef) {
+  const BATCH_LIMIT = 400;
+  while (true) {
+    const snap = await queryRef.limit(BATCH_LIMIT).get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    snap.docs.forEach((doc) => batch.delete(doc.ref));
+    await batch.commit();
+    if (snap.size < BATCH_LIMIT) break;
+  }
+}
+
+exports.cancelMySubscription = functions.https.onCall(async (_data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const uid = context.auth.uid;
+  const now = Date.now();
+  await db.collection("users").doc(uid).set({
+    membershipAutoRenew: false,
+    membershipStatus: "CANCELED_AT_PERIOD_END",
+    updatedAt: now,
+  }, { merge: true });
+
+  await db.collection("users").doc(uid).collection("activity_logs").add({
+    action: "SUBSCRIPTION_CANCEL_REQUESTED",
+    status: "CANCELED_AT_PERIOD_END",
+    timestamp: now,
+    source: "CLOUD_FUNCTION_SUBSCRIPTION_SYNC",
+  });
+
+  return { canceled: true, membershipAutoRenew: false, membershipStatus: "CANCELED_AT_PERIOD_END" };
+});
+
+exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const uid = context.auth.uid;
+  const userRef = db.collection("users").doc(uid);
+  const userSnap = await userRef.get();
+  const profile = userSnap.exists ? (userSnap.data() || {}) : {};
+  delete profile.fcmToken;
+
+  const [familySnap, docsSnap, paymentsSnap, waqfSnap, activitySnap] = await Promise.all([
+    userRef.collection("family_members").get(),
+    userRef.collection("documents").get(),
+    userRef.collection("payments").get(),
+    userRef.collection("waqf_donations").get(),
+    userRef.collection("activity_logs").limit(200).get(),
+  ]);
+
+  return {
+    exportedAt: new Date().toISOString(),
+    uid,
+    profile,
+    familyMembers: familySnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    documentsMetadata: docsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    payments: paymentsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    waqfDonations: waqfSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    recentActivityLogs: activitySnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+  };
+});
+
 exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
@@ -1286,8 +1468,6 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
   const uid = context.auth.uid;
   const userRef = db.collection("users").doc(uid);
 
-  // Payment ledger collections (`payments`, `waqf_donations`) are retained separately
-  // where statutory accounting retention applies.
   const erasableSubcollections = ["documents", "family_members", "activity_logs", "room_backups", "private_profile"];
   for (const sub of erasableSubcollections) {
     await deleteCollectionBatch(userRef.collection(sub));
@@ -1303,12 +1483,12 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
     console.warn("Storage cleanup during account deletion had warnings:", storageErr.message);
   }
 
-  const tokensSnap = await db.collection("verification_tokens").where("uid", "==", uid).get();
-  for (let i = 0; i < tokensSnap.docs.length; i += 400) {
-    const batch = db.batch();
-    tokensSnap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-  }
+  await deleteQueryBatch(db.collection("verification_tokens").where("uid", "==", uid));
+  await deleteQueryBatch(db.collection("verification_history").where("subjectUid", "==", uid));
+  await deleteQueryBatch(db.collection("verification_requests").where("userId", "==", uid));
+  await deleteQueryBatch(db.collection("payment_intents").where("userId", "==", uid));
+  await deleteQueryBatch(db.collection("emergency_declarations").where("userId", "==", uid));
+  await deleteQueryBatch(db.collection("moderation_reports").where("reporterUid", "==", uid));
 
   await userRef.delete();
 

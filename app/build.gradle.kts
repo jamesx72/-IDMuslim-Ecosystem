@@ -39,7 +39,7 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -58,7 +58,7 @@ android {
   testOptions { unitTests { isIncludeAndroidResources = true } }
   lint {
     abortOnError = false
-    checkReleaseBuilds = false
+    checkReleaseBuilds = true
   }
 }
 

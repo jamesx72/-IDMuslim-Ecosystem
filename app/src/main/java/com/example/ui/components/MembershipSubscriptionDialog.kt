@@ -765,9 +765,6 @@ fun MembershipSubscriptionDialog(
                                             ) { prepResult ->
                                                 isProcessingPayment = false
                                                 when (prepResult) {
-                                                    is com.example.payment.PayPalOrderPreparationResult.DirectSandboxApproved -> {
-                                                        showPaymentSuccess = true
-                                                    }
                                                     is com.example.payment.PayPalOrderPreparationResult.ReadyForWebCheckout -> {
                                                         pendingPayPalCheckout = prepResult
                                                     }
@@ -777,18 +774,12 @@ fun MembershipSubscriptionDialog(
                                                 }
                                             }
                                         } else {
-                                            processingPhase = "Chiffrement SSL 256-bit de la transaction..."
-                                            val generatedTxRef = "IDM-" + UUID.randomUUID().toString().take(8).uppercase()
-
-                                            viewModel.updateMembershipTier(
-                                                tier = selectedPlan.id,
-                                                billingCycle = cycleStr,
-                                                paymentMethod = selectedPaymentMethod.id,
-                                                transactionRef = if (selectedPaymentMethod == PaymentMethod.CRYPTO && cryptoTxHash.isNotEmpty()) cryptoTxHash else generatedTxRef
-                                            ) {
-                                                isProcessingPayment = false
-                                                showPaymentSuccess = true
-                                            }
+                                            isProcessingPayment = false
+                                            Toast.makeText(
+                                                context,
+                                                "Paiement non vérifié côté serveur. Utilisez Stripe ou PayPal une fois le backend configuré, ou attendez la validation administrative.",
+                                                Toast.LENGTH_LONG
+                                            ).show()
                                         }
                                     } else {
                                         Toast.makeText(context, "Veuillez vérifier les informations de paiement.", Toast.LENGTH_SHORT).show()
@@ -1353,22 +1344,22 @@ fun CryptoPaymentConfigForm(
     val networkData = when (selectedNetwork) {
         "USDT_TRC20" -> Triple(
             "USDT (Tron TRC-20)",
-            "TYDzsYbmQgZwt8xN1qHq7R8vKjN2oPn9xL",
+            "Non configuré — définissez l'adresse côté organisation",
             String.format(Locale.US, "%.2f USDT", activePrice * 1.08)
         )
         "USDT_ERC20" -> Triple(
             "USDT (Ethereum ERC-20)",
-            "0x71C8364237F026a7e08Db86401088716b1EdaD89",
+            "Non configuré — définissez l'adresse côté organisation",
             String.format(Locale.US, "%.2f USDT", activePrice * 1.08)
         )
         "BTC" -> Triple(
             "Bitcoin (BTC)",
-            "bc1qxy2kg3f8pxw69rw0btpnwhh0g30ep58etmxkm",
+            "Non configuré — définissez l'adresse côté organisation",
             String.format(Locale.US, "%.6f BTC", (activePrice / 62000.0))
         )
         else -> Triple(
             "Ethereum (ETH)",
-            "0x71C8364237F026a7e08Db86401088716b1EdaD89",
+            "Non configuré — définissez l'adresse côté organisation",
             String.format(Locale.US, "%.5f ETH", (activePrice / 2450.0))
         )
     }

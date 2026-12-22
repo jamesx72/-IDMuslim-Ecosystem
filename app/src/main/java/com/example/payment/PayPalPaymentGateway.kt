@@ -52,10 +52,6 @@ sealed class PayPalOrderPreparationResult {
         val currency: String = "USD"
     ) : PayPalOrderPreparationResult()
 
-    data class DirectSandboxApproved(
-        val transactionResult: PayPalPaymentResult.Success
-    ) : PayPalOrderPreparationResult()
-
     data class Failed(
         val errorMessage: String
     ) : PayPalOrderPreparationResult()
@@ -519,22 +515,9 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             )
         }
 
-        val sandboxId = "PAYPAL-SBX-" + UUID.randomUUID().toString().replace("-", "").take(14).uppercase(Locale.ROOT)
-        val finalized = finalizeAndPersistPayPalPayment(
-            orderOrSubId = sandboxId,
-            payerEmail = cleanEmail.ifBlank { "sandbox@idmuslim.app" },
-            tier = tier,
-            billingCycle = billingCycle,
-            amountEur = amountEur,
-            isRenewal = isRenewal,
-            installment4X = installment4X,
-            attemptRestCapture = false
+        return@withContext PayPalOrderPreparationResult.Failed(
+            "Paiement PayPal indisponible : configurez PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET / PAYPAL_WEBHOOK_ID dans Cloud Functions."
         )
-        when (finalized) {
-            is PayPalPaymentResult.Success -> PayPalOrderPreparationResult.DirectSandboxApproved(finalized)
-            is PayPalPaymentResult.Failed -> PayPalOrderPreparationResult.Failed(finalized.errorMessage)
-            is PayPalPaymentResult.Canceled -> PayPalOrderPreparationResult.Failed("Paiement PayPal annulé.")
-        }
     }
 
     /**
@@ -575,22 +558,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         val currentExpiry = sessionManager.getMembershipExpiryTimestamp()
         val baseTime = if (isRenewal && currentExpiry > now) currentExpiry else now
         val newExpiryTimestamp = baseTime + durationMillis
-        val normalizedEmail = payerEmail.trim().ifBlank { "paypal@idmuslim.app" }
-
-        val receiptPayload = "$orderOrSubId|$normalizedEmail|$tier|$billingCycle|$amountEur|$currencyCode|$newExpiryTimestamp|$now"
-        val eccSignature = KeystoreManager.signData(receiptPayload)
-
-        sessionManager.saveMembershipTier(tier)
-        sessionManager.saveMembershipBillingCycle(billingCycle)
-        sessionManager.saveMembershipExpiryTimestamp(newExpiryTimestamp)
-        sessionManager.saveMembershipAutoRenew(true)
-        sessionManager.saveMembershipStatus("ACTIVE")
-        sessionManager.saveLastPaymentMethod("PAYPAL")
-        sessionManager.saveLastTransactionRef(orderOrSubId)
-        sessionManager.savePaypalSubscriptionId(orderOrSubId)
-        if (!tier.equals("STANDARD", ignoreCase = true)) {
-            sessionManager.saveHasPaidForPdf(true)
-        }
+        val normalizedEmail = payerEmail.trim()
 
         val serverCaptureConfirmed = attemptRestCapture &&
             audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API &&
@@ -600,8 +568,6 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             !orderOrSubId.startsWith("PP-JS-") &&
             !orderOrSubId.startsWith("PAYPAL-SBX-")
 
-        // Firestore billing/entitlement updates are written strictly server-side by Cloud Functions
-        // (`capturePayPalOrder` / `paypalWebhook`) to prevent client-side tampering.
         val authUser = safeCurrentUser()
         if (authUser != null) {
             safeFirestore()?.let { db ->
@@ -609,7 +575,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 val auditLog = hashMapOf<String, Any>(
                     "action" to if (isRenewal) "MEMBERSHIP_RENEWAL_SUBMITTED_PAYPAL" else "MEMBERSHIP_CHECKOUT_SUBMITTED_PAYPAL",
                     "status" to if (serverCaptureConfirmed) "SERVER_CAPTURED" else "PENDING_SERVER_VERIFICATION",
-                    "details" to "Référence PayPal transmise pour vérification serveur (${String.format(Locale.US, "%.2f", amountEur)} $currencyCode • $tier • $billingCycle • Ref: $orderOrSubId).",
+                    "details" to "Référence PayPal transmise pour vérification serveur ($tier • $billingCycle • $currencyCode).",
                     "timestamp" to now,
                     "source" to if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) "PAYPAL_HOSTED_BUTTON" else "PAYPAL_CHECKOUT_GATEWAY"
                 )
@@ -617,7 +583,29 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             }
         }
 
-        Log.i(TAG, "PayPal subscription payment finalized: $orderOrSubId ($tier / $billingCycle / $amountEur EUR)")
+        if (!serverCaptureConfirmed) {
+            Log.i(TAG, "PayPal checkout recorded as pending server webhook verification.")
+            return@withContext PayPalPaymentResult.Failed(
+                "Paiement transmis. L'activation de l'abonnement dépend de la confirmation du serveur PayPal (webhook signé)."
+            )
+        }
+
+        val receiptPayload = "$orderOrSubId|$normalizedEmail|$tier|$billingCycle|$amountEur|$currencyCode|$newExpiryTimestamp|$now"
+        val eccSignature = KeystoreManager.signData(receiptPayload)
+
+        sessionManager.saveMembershipTier(tier)
+        sessionManager.saveMembershipBillingCycle(billingCycle)
+        sessionManager.saveMembershipExpiryTimestamp(newExpiryTimestamp)
+        sessionManager.saveMembershipAutoRenew(false)
+        sessionManager.saveMembershipStatus("ACTIVE")
+        sessionManager.saveLastPaymentMethod("PAYPAL")
+        sessionManager.saveLastTransactionRef(orderOrSubId)
+        sessionManager.savePaypalSubscriptionId(orderOrSubId)
+        if (!tier.equals("STANDARD", ignoreCase = true)) {
+            sessionManager.saveHasPaidForPdf(true)
+        }
+
+        Log.i(TAG, "PayPal server-captured payment synced ($tier / $billingCycle).")
 
         PayPalPaymentResult.Success(
             orderOrSubscriptionId = orderOrSubId,

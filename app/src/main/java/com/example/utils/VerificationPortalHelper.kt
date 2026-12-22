@@ -198,8 +198,41 @@ object VerificationPortalHelper {
             if (input.isEmpty()) return null
 
             var tokenStr: String? = null
-            if (input.startsWith("http://") || input.startsWith("https://")) {
-                val query = if (input.contains("?")) input.substringAfter("?") else ""
+            if (input.startsWith("http://", ignoreCase = true)) {
+                return ParsedPortalResult(
+                    isValid = false,
+                    isExpired = false,
+                    memberId = "UNKNOWN",
+                    fullName = "URL non sécurisée",
+                    status = "INSECURE_HTTP_REJECTED",
+                    community = "",
+                    dateOfBirth = "",
+                    residency = "",
+                    issuedAtSeconds = 0L,
+                    expiresAtSeconds = 0L,
+                    signature = "",
+                    rawToken = rawUrlOrToken
+                )
+            }
+            if (input.startsWith("https://", ignoreCase = true)) {
+                val parsedUri = java.net.URI(input)
+                if (!parsedUri.host.equals("verify.idmuslim.org", ignoreCase = true)) {
+                    return ParsedPortalResult(
+                        isValid = false,
+                        isExpired = false,
+                        memberId = "UNKNOWN",
+                        fullName = "Domaine non autorisé",
+                        status = "UNTRUSTED_HOST",
+                        community = "",
+                        dateOfBirth = "",
+                        residency = "",
+                        issuedAtSeconds = 0L,
+                        expiresAtSeconds = 0L,
+                        signature = "",
+                        rawToken = rawUrlOrToken
+                    )
+                }
+                val query = parsedUri.rawQuery.orEmpty()
                 val params = query.split("&").mapNotNull { param ->
                     if (param.isBlank()) return@mapNotNull null
                     val parts = param.split("=", limit = 2)

@@ -173,16 +173,9 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                 val nowSec = System.currentTimeMillis() / 1000
                 val isExpired = expiresAt <= 0L || nowSec > expiresAt
                 val canonical = json.optString("canonical", "")
-                val hasValidSignature = sig.isNotBlank() && pubKey.isNotBlank() && canonical.isNotBlank() &&
+                val hasLocalSelfSignedFormat = sig.isNotBlank() && pubKey.isNotBlank() && canonical.isNotBlank() &&
                     com.example.security.KeystoreManager.verifyWithPublicKeyBase64(canonical, sig, pubKey)
-                val isValid = !isExpired && hasValidSignature
-
-                val tier = when {
-                    !isValid -> "Invalide"
-                    status.contains("Émeraude", ignoreCase = true) || status.contains("Premium", ignoreCase = true) -> "Niveau 3 - Émeraude"
-                    status.contains("Vérifié", ignoreCase = true) || status.contains("VERIFIED", ignoreCase = true) -> "Niveau 2 - Argent"
-                    else -> "Niveau 1 - Bronze"
-                }
+                val isValid = false
 
                 return VerificationResult(
                     isValid = isValid,
@@ -190,10 +183,10 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                     fullName = name,
                     status = when {
                         isExpired -> "Expiré"
-                        !hasValidSignature -> "Signature invalide"
-                        else -> status
+                        !hasLocalSelfSignedFormat -> "Signature invalide"
+                        else -> "Vérification serveur requise"
                     },
-                    tierLevel = tier,
+                    tierLevel = "Non vérifié",
                     community = community,
                     dateOfBirth = dob,
                     residency = residency,
@@ -201,8 +194,8 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                     signature = sig.ifBlank { "MISSING" },
                     securityRemarks = when {
                         isExpired -> "Certificat expiré. Demandez un nouveau QR code temporaire au titulaire."
-                        !hasValidSignature -> "Signature ECDSA P-256 absente ou non conforme. Vérification serveur requise."
-                        else -> "Signature cryptographique ECDSA P-256 validée localement. Pour un contrôle officiel, utilisez verifyMemberQrToken."
+                        !hasLocalSelfSignedFormat -> "Signature ECDSA P-256 absente ou non conforme."
+                        else -> "Intégrité locale cohérente, mais clé auto-déclarée non approuvée. Utilisez un jeton officiel IDMQ1 vérifié côté serveur (verifyMemberQrToken)."
                     },
                     nfcUid = nfcUid,
                     cryptoHash = cryptoHash

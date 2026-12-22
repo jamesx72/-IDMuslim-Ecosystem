@@ -65,22 +65,21 @@ fun PaymentReceptionConfigDialog(
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Config, 1: Encaisser (QR / POS), 2: Historique
 
-    // Form fields for Tab 0 (Config)
-    var accountHolder by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.accountHolderName.ifEmpty { "Association / Mosquée IDMuslim" }) }
-    var iban by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.iban.ifEmpty { "FR76 3000 4000 0100 0123 4567 890" }) }
-    var bic by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.bicSwift.ifEmpty { "BNPAFRPPXXX" }) }
-    var bankName by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.bankName.ifEmpty { "Banque Éthique & Participative" }) }
+    var accountHolder by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.accountHolderName) }
+    var iban by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.iban) }
+    var bic by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.bicSwift) }
+    var bankName by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.bankName) }
 
-    var stripeAcct by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.stripeAccountId.ifEmpty { "acct_1N928xKqZ81" }) }
-    var stripeLink by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.stripePaymentLink.ifEmpty { "https://buy.stripe.com/test_idmuslim" }) }
+    var stripeAcct by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.stripeAccountId) }
+    var stripeLink by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.stripePaymentLink) }
 
-    var paypalEmail by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.paypalEmail.ifEmpty { "paiement@idmuslim.org" }) }
-    var paypalMe by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.paypalMeUsername.ifEmpty { "idmuslimorg" }) }
+    var paypalEmail by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.paypalEmail) }
+    var paypalMe by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.paypalMeUsername) }
 
-    var cryptoUsdt by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoUsdtAddress.ifEmpty { "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t" }) }
+    var cryptoUsdt by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoUsdtAddress) }
     var cryptoUsdtNet by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoUsdtNetwork.ifEmpty { "TRC-20" }) }
-    var cryptoBtc by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoBtcAddress.ifEmpty { "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }) }
-    var cryptoEth by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoEthAddress.ifEmpty { "0x71C...B29472" }) }
+    var cryptoBtc by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoBtcAddress) }
+    var cryptoEth by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.cryptoEthAddress) }
 
     var defaultCurrency by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.defaultCurrency.ifEmpty { "EUR" }) }
     var orgType by remember(currentPayoutConfig) { mutableStateOf(currentPayoutConfig.organizationType.ifEmpty { "ASSOCIATION_MOSQUEE" }) }

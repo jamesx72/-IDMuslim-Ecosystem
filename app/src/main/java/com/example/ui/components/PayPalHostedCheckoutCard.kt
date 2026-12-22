@@ -409,7 +409,7 @@ fun PayPalHostedCheckoutCard(
 
                 Button(
                     onClick = {
-                        onApproved("PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}", "paypal@idmuslim.app")
+                        onApproved("PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}", "")
                     },
                     enabled = hasInteractedWithPayPal,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF003087)),
@@ -418,7 +418,7 @@ fun PayPalHostedCheckoutCard(
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("paypal_hosted_confirm_btn")
                 ) {
-                    Text("Valider paiement", fontSize = 12.sp, maxLines = 1)
+                    Text("Vérifier statut", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }

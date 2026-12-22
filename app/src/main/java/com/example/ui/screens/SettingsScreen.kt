@@ -1,4 +1,5 @@
 package com.example.ui.screens
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.animation.Crossfade
@@ -1810,28 +1811,59 @@ fun SettingsScreen(
             }
             
             if (showDeleteDialog) {
+                var isDeleting by remember { mutableStateOf(false) }
+                var deleteError by remember { mutableStateOf<String?>(null) }
+                val deleteScope = rememberCoroutineScope()
                 AlertDialog(
-                    onDismissRequest = { showDeleteDialog = false },
+                    onDismissRequest = { if (!isDeleting) showDeleteDialog = false },
                     title = { Text(Translations.get(language, "delete_account") ?: "Delete Account") },
-                    text = { Text(Translations.get(language, "delete_account_confirm") ?: "Are you sure you want to permanently delete your account? This action cannot be undone.") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(Translations.get(language, "delete_account_confirm") ?: "Are you sure you want to permanently delete your account? This action cannot be undone.")
+                            deleteError?.let { err ->
+                                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
                     confirmButton = {
                         Button(
+                            enabled = !isDeleting,
                             onClick = {
-                                showDeleteDialog = false
-                                user?.delete()?.addOnCompleteListener {
-                                    if (it.isSuccessful) {
-                                        com.example.network.ApiClient.getSessionManager().logout()
-                                        onNavigateBack() // this will trigger a recompose and eventually bring the user to Auth Screen
+                                isDeleting = true
+                                deleteError = null
+                                deleteScope.launch {
+                                    try {
+                                        com.google.firebase.functions.FirebaseFunctions.getInstance()
+                                            .getHttpsCallable("deleteMyAccountData")
+                                            .call()
+                                            .addOnCompleteListener { fnTask ->
+                                                if (fnTask.isSuccessful) {
+                                                    deleteScope.launch {
+                                                        com.example.security.EncryptedDocumentVaultManager.wipeAllLocalEncryptedFiles(context)
+                                                        com.example.nfc.ProfileApduService.clearActivePayload()
+                                                        com.example.network.ApiClient.getSessionManager().logout()
+                                                        isDeleting = false
+                                                        showDeleteDialog = false
+                                                        onNavigateBack()
+                                                    }
+                                                } else {
+                                                    isDeleting = false
+                                                    deleteError = "Suppression serveur indisponible. Vérifiez votre connexion ou réauthentifiez-vous."
+                                                }
+                                            }
+                                    } catch (e: Exception) {
+                                        isDeleting = false
+                                        deleteError = "Suppression serveur indisponible : ${e.javaClass.simpleName}"
                                     }
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                         ) {
-                            Text(Translations.get(language, "delete") ?: "Delete")
+                            Text(if (isDeleting) "Suppression..." else (Translations.get(language, "delete") ?: "Delete"))
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { showDeleteDialog = false }) {
+                        TextButton(enabled = !isDeleting, onClick = { showDeleteDialog = false }) {
                             Text(Translations.get(language, "cancel"))
                         }
                     }

@@ -2931,10 +2931,6 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 installment4X = installment4X
             )
 
-            if (result is com.example.payment.PayPalOrderPreparationResult.DirectSandboxApproved) {
-                applyPayPalSuccessToState(result.transactionResult)
-            }
-
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 onPrepared(result)
             }
@@ -2979,14 +2975,14 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         _membershipTier.value = result.tier
         _membershipBillingCycle.value = result.billingCycle
         _membershipExpiryTimestamp.value = result.expiryTimestamp
-        _membershipAutoRenew.value = true
+        _membershipAutoRenew.value = false
         if (!result.tier.equals("STANDARD", ignoreCase = true)) {
             _hasPaidForPdf.value = true
         }
         val renewalPrefix = if (result.isRenewal) "Renouvellement" else "Souscription"
         logActivity(
             "PAYPAL_PAYMENT_SUCCESS",
-            "$renewalPrefix ${result.tier} (${result.billingCycle}) validé via PayPal [${result.orderOrSubscriptionId}]"
+            "$renewalPrefix ${result.tier} (${result.billingCycle}) validé via PayPal."
         )
     }
 

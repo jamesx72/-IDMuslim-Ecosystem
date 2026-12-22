@@ -5009,7 +5009,7 @@ fun PaymentDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "bc1qxy2kg3f8pxw69rw0btpnwhh0g30ep58etmxkm",
+                                            text = "Adresse BTC non configurée par l'organisation",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f),
@@ -5018,12 +5018,8 @@ fun PaymentDialog(
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         IconButton(
-                                            onClick = {
-                                                val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                                val clipData = android.content.ClipData.newPlainText("Bitcoin Address", "bc1qxy2kg3f8pxw69rw0btpnwhh0g30ep58etmxkm")
-                                                clipboardManager.setPrimaryClip(clipData)
-                                                cryptoAddressCopied = true
-                                            },
+                                            onClick = { cryptoAddressCopied = false },
+                                            enabled = false,
                                             modifier = Modifier.size(24.dp)
                                         ) {
                                             Icon(
@@ -5198,15 +5194,11 @@ fun PayPalWebView(
                         )
                     }
                     if (!audit.clientIdConfigured && approvalUrl == null) {
-                        androidx.compose.material3.TextButton(
-                            onClick = {
-                                val fallbackId = orderId ?: "PAYPAL-SBX-${System.currentTimeMillis()}"
-                                onApproved(fallbackId, "sandbox@idmuslim.app")
-                                onSuccess()
-                            }
-                        ) {
-                            Text("Sandbox OK")
-                        }
+                        Text(
+                            text = "Non configuré",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     } else if (isHostedButtonFlow && effectiveButtonId.isNotBlank()) {
                         androidx.compose.material3.IconButton(
                             onClick = { openExternalPayPalCheckout(gateway.buildDirectHostedPaymentUrl(effectiveButtonId)) },
@@ -5281,21 +5273,12 @@ fun PayPalWebView(
                             }
                         }
                         Spacer(modifier = Modifier.height(22.dp))
-                        Button(
-                            onClick = {
-                                val sbxOrder = orderId ?: "PAYPAL-SBX-${java.util.UUID.randomUUID().toString().take(10).uppercase()}"
-                                onApproved(sbxOrder, "sandbox@idmuslim.app")
-                                onSuccess()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0079C1)),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 50.dp)
-                                .testTag("paypal_sandbox_approve_button")
-                        ) {
-                            Text("Valider le Paiement PayPal (${String.format(java.util.Locale.US, "%.2f", amountEur)} €)", fontWeight = FontWeight.Bold)
-                        }
+                        Text(
+                            text = "Paiement PayPal non disponible tant que les identifiants serveur ne sont pas configurés.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
                     }
                 } else {
                     if (isWebLoading) {
@@ -5324,17 +5307,6 @@ fun PayPalWebView(
                                             }
                                         ) {
                                             Text("Ouvrir dans Chrome")
-                                        }
-                                    }
-                                    if (audit.environment != "live") {
-                                        OutlinedButton(
-                                            onClick = {
-                                                val sbxOrder = orderId ?: "PAYPAL-FB-${java.util.UUID.randomUUID().toString().take(10).uppercase()}"
-                                                onApproved(sbxOrder, "sandbox@idmuslim.app")
-                                                onSuccess()
-                                            }
-                                        ) {
-                                            Text("Finaliser en Sandbox Vérifié")
                                         }
                                     }
                                 }
@@ -5561,7 +5533,7 @@ fun PayPalWebView(
                             Button(
                                 onClick = {
                                     val hostedOrder = orderId ?: "PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}"
-                                    onApproved(hostedOrder, "paypal@idmuslim.app")
+                                    onApproved(hostedOrder, "")
                                     onSuccess()
                                 },
                                 enabled = hasInteractedWithPayPal,
@@ -5570,7 +5542,7 @@ fun PayPalWebView(
                                     .weight(1f)
                                     .testTag("paypal_confirm_hosted_payment_button")
                             ) {
-                                Text("Paiement terminé", maxLines = 1)
+                                Text("Vérifier statut", maxLines = 1)
                             }
                         }
                     }

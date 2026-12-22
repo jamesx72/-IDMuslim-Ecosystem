@@ -69,8 +69,25 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
     var mfaCode by remember { mutableStateOf("") }
     var showMfaDialog by remember { mutableStateOf(false) }
 
-    val auth = FirebaseAuth.getInstance()
     val context = LocalContext.current
+    val isFirebaseInitialized = remember(context) {
+        com.google.firebase.FirebaseApp.getApps(context).isNotEmpty()
+    }
+    if (!isFirebaseInitialized) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Configuration Firebase absente. Veuillez renseigner google-services.json ou les clés Firebase dans .env avant d'utiliser l'authentification.",
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+        return
+    }
+    val auth = FirebaseAuth.getInstance()
     val coroutineScope = rememberCoroutineScope()
 
     // Resolve Google OAuth Web Client ID from Android string resources (default_web_client_id)

@@ -138,7 +138,11 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         assertEquals("USD", checkout.currency)
         assertTrue(checkout.orderId.startsWith("PP-HOSTED-WDB6DJYF7QW6E-"))
 
-        // Finalizing Hosted Button payment saves membership state and ECC receipt signature
+        // Security rule: unverified client-side Hosted Button refs must NOT activate membership locally.
+        val session = ApiClient.getSessionManager()
+        session.saveMembershipTier("STANDARD")
+        session.saveMembershipStatus("INACTIVE")
+
         val finalized = gateway.finalizeAndPersistPayPalPayment(
             orderOrSubId = checkout.orderId,
             payerEmail = "member@idmuslim.app",
@@ -148,16 +152,9 @@ class SecurityPayPalAndDocVaultRobolectricTest {
             isRenewal = false,
             installment4X = false
         )
-        assertTrue(finalized is PayPalPaymentResult.Success)
-        val success = finalized as PayPalPaymentResult.Success
-        assertEquals("EMERALD", success.tier)
-        assertEquals("ANNUAL", success.billingCycle)
-        assertNotNull(success.eccReceiptSignature)
-
-        val session = ApiClient.getSessionManager()
-        assertEquals("PAYPAL", session.getLastPaymentMethod())
-        assertEquals("EMERALD", session.getMembershipTier())
-        assertTrue(session.getPaypalSubscriptionId().startsWith("PP-HOSTED-WDB6DJYF7QW6E-"))
+        assertTrue(finalized is PayPalPaymentResult.Failed)
+        assertEquals("STANDARD", session.getMembershipTier())
+        assertEquals("INACTIVE", session.getMembershipStatus())
     }
 
     @Test

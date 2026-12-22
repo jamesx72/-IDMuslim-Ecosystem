@@ -154,7 +154,7 @@ object EncryptedDocumentVaultManager {
 
             Result.success(finalEntity)
         } catch (e: Exception) {
-            Log.e(TAG, "Encrypted document storage failed: ${e.javaClass.simpleName}", e)
+            Log.e(TAG, "Encrypted document storage failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         } finally {
             Arrays.fill(workingPlain, 0.toByte())

@@ -184,4 +184,43 @@ class ProductionSecurityAuditRobolectricTest {
 
         assertNull("Tampered AES-GCM ciphertext must fail closed and return null", crypto.decrypt(tampered))
     }
+
+    @Test
+    fun `verification portal rejects cleartext http and untrusted hosts`() {
+        val httpRes = VerificationPortalHelper.parseVerificationUrl("http://verify.idmuslim.org/portal?t=abc")
+        assertNotNull(httpRes)
+        assertFalse(httpRes!!.isValid)
+        assertEquals("INSECURE_HTTP_REJECTED", httpRes.status)
+
+        val evilHostRes = VerificationPortalHelper.parseVerificationUrl("https://evil.example/portal?t=abc")
+        assertNotNull(evilHostRes)
+        assertFalse(evilHostRes!!.isValid)
+        assertEquals("UNTRUSTED_HOST", evilHostRes.status)
+    }
+
+    @Test
+    fun `paypal unverified checkout fails closed without activating local membership`() = kotlinx.coroutines.test.runTest {
+        ApiClient.initialize(context)
+        val session = ApiClient.getSessionManager()
+        session.saveMembershipTier("STANDARD")
+        session.saveMembershipStatus("INACTIVE")
+        session.saveHasPaidForPdf(false)
+
+        val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
+        val result = gateway.finalizeAndPersistPayPalPayment(
+            orderOrSubId = "PP-HOSTED-WDB6DJYF7QW6E-123456",
+            payerEmail = "",
+            tier = "WAQF_PATRON",
+            billingCycle = "ANNUAL",
+            amountEur = 99.0,
+            isRenewal = false,
+            installment4X = false,
+            attemptRestCapture = false
+        )
+
+        assertTrue(result is com.example.payment.PayPalPaymentResult.Failed)
+        assertEquals("STANDARD", session.getMembershipTier())
+        assertEquals("INACTIVE", session.getMembershipStatus())
+        assertFalse(session.hasPaidForPdf())
+    }
 }
