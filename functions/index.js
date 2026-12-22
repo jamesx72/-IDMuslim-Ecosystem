@@ -30,97 +30,98 @@ const sendgridFromEmail = process.env.SENDGRID_FROM_EMAIL || "noreply@idmuslim.c
 const sendgridSecurityEmail = process.env.SENDGRID_SECURITY_EMAIL || "security@idmuslim.com";
 const qrSigningSecret = process.env.QR_SIGNING_SECRET || (functions.config().qr ? functions.config().qr.signing_secret : "");
 
-const MAX_WEBHOOK_RETRIES = 5;
+const {
+  getAuthoritativePrice,
+  isCompatibleTierAndKind,
+  isValidAmountMatch,
+  normalizeCurrency,
+  normalizePaymentKind,
+  buildPayPalPlanIdMap,
+} = require("./pricingConfig");
+const {
+  DEFAULT_PROCESSING_TIMEOUT_MS,
+  DEFAULT_MAX_WEBHOOK_RETRIES,
+  evaluateWebhookClaim,
+  computeIdempotentExtension,
+  validateStripePaymentIntent,
+  validateStripeCheckoutSession,
+  validateStripeInvoicePayment,
+  classifyPayPalWebhookEvent,
+} = require("./paymentLogic");
+
+const MAX_WEBHOOK_RETRIES = DEFAULT_MAX_WEBHOOK_RETRIES;
+const PROCESSING_TIMEOUT_MS = DEFAULT_PROCESSING_TIMEOUT_MS;
 const ALLOWED_ROLES = new Set(["USER", "VERIFIED_MEMBER", "MODERATOR", "ADMIN", "SUPER_ADMIN"]);
 const QR_TOKEN_TTL_MS = 5 * 60 * 1000;
 
-const PAYPAL_SERVER_PRICING_EUR = {
-  EMERALD: { MONTHLY: "2.99", ANNUAL: "29.90" },
-  WAQF_PATRON: { MONTHLY: "9.99", ANNUAL: "99.00" },
-  PDF_UNLOCK: { MONTHLY: "4.99", ANNUAL: "4.99" },
-};
-
-// Optional USD server reference pricing (strictly enforced if a PayPal webhook arrives in USD)
-const SERVER_PRICING_USD = {
-  EMERALD: { MONTHLY: "3.29", ANNUAL: "32.90" },
-  WAQF_PATRON: { MONTHLY: "10.99", ANNUAL: "109.00" },
-  PDF_UNLOCK: { MONTHLY: "5.49", ANNUAL: "5.49" },
-};
-
-const VALID_TIERS = new Set(Object.keys(PAYPAL_SERVER_PRICING_EUR));
-const VALID_CYCLES = new Set(["MONTHLY", "ANNUAL"]);
-const ALLOWED_CURRENCIES = new Set(["EUR", "USD"]);
-
-function resolveAuthoritativePrice(tierRaw, cycleRaw) {
-  const normalizedTier = String(tierRaw || "").trim().toUpperCase();
-  if (!VALID_TIERS.has(normalizedTier)) {
-    throw new functions.https.HttpsError("invalid-argument", "Unsupported membership tier.");
-  }
-  const normalizedCycle = String(cycleRaw || "ANNUAL").trim().toUpperCase();
-  if (!VALID_CYCLES.has(normalizedCycle)) {
-    throw new functions.https.HttpsError("invalid-argument", "Unsupported billing cycle.");
+function resolveAuthoritativePrice(tierRaw, cycleRaw, currencyRaw = "EUR") {
+  const price = getAuthoritativePrice(tierRaw, cycleRaw, currencyRaw);
+  if (!price) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "Unsupported tier, billing cycle, or currency."
+    );
   }
   return {
-    tier: normalizedTier,
-    billingCycle: normalizedCycle,
-    amountEur: PAYPAL_SERVER_PRICING_EUR[normalizedTier][normalizedCycle],
+    tier: price.tier,
+    billingCycle: price.billingCycle,
+    currency: price.currency,
+    amountStr: price.amountStr,
+    amountEur: price.currency === "EUR" ? price.amountStr : null,
+    amountNum: price.amountNum,
+    amountCents: price.amountCents,
   };
-}
-
-function isValidAmountMatch(actualAmountRaw, expectedAmountRaw) {
-  const actual = Number(actualAmountRaw);
-  const expected = Number(expectedAmountRaw);
-  if (!Number.isFinite(actual) || !Number.isFinite(expected) || actual <= 0 || expected <= 0) {
-    return false;
-  }
-  return Math.abs(actual - expected) < 0.01;
 }
 
 /**
  * Helper: Atomically claim a webhook event ID with explicit lifecycle states:
- * PROCESSING -> PROCESSED | FAILED. Allows controlled retry when FAILED and attempts < MAX_WEBHOOK_RETRIES.
- * Returns { claimed: boolean, ref: DocumentReference|null, duplicate?: boolean, retryExhausted?: boolean }.
+ * PROCESSING -> PROCESSED | FAILED.
+ * Supports stale PROCESSING recovery after PROCESSING_TIMEOUT_MS and bounded retries.
  */
 async function claimWebhookEvent(collectionName, eventId, metadata) {
   if (!eventId || typeof eventId !== "string") {
-    return { claimed: true, ref: null };
+    return { claimed: false, ref: null, invalidEventId: true };
   }
   const safeId = eventId.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 128);
   const ref = db.collection(collectionName).doc(safeId);
+  const nowMs = Date.now();
 
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
-    if (!snap.exists) {
+    const existingDoc = snap.exists ? (snap.data() || {}) : null;
+    const decision = evaluateWebhookClaim(existingDoc, nowMs, PROCESSING_TIMEOUT_MS, MAX_WEBHOOK_RETRIES);
+
+    if (!decision.claimed) {
+      return {
+        claimed: false,
+        ref,
+        duplicate: Boolean(decision.duplicate),
+        retryExhausted: Boolean(decision.retryExhausted),
+      };
+    }
+
+    if (decision.action === "CREATE") {
       tx.set(ref, {
         eventId: safeId,
         status: "PROCESSING",
-        attempts: 1,
+        attempts: decision.attempts,
+        processingStartedAtMs: nowMs,
+        receivedAtMs: nowMs,
         receivedAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         ...metadata,
       });
-      return { claimed: true, ref };
-    }
-
-    const data = snap.data() || {};
-    const status = String(data.status || "").toUpperCase();
-    const attempts = Number(data.attempts || 1);
-
-    if (status === "PROCESSED" || status === "PROCESSING") {
-      return { claimed: false, ref, duplicate: true };
-    }
-
-    if (status === "FAILED" && attempts < MAX_WEBHOOK_RETRIES) {
+    } else {
       tx.update(ref, {
         status: "PROCESSING",
-        attempts: attempts + 1,
+        attempts: decision.attempts,
+        processingStartedAtMs: nowMs,
+        recoveredStale: Boolean(decision.recoveredStale),
         lastRetryAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
-      return { claimed: true, ref };
     }
-
-    return { claimed: false, ref, retryExhausted: true };
+    return { claimed: true, ref, recoveredStale: Boolean(decision.recoveredStale) };
   });
 }
 
@@ -147,32 +148,202 @@ async function markWebhookFailed(ref, err) {
 }
 
 /**
- * Helper: Find user document reference by Firebase UID, email or customer ID
+ * Helper: Resolve user document strictly by Firebase UID.
+ * Never uses email as proof of ownership.
  */
-async function resolveUserDoc(userId, email, customerId) {
-  if (userId) {
-    const directRef = db.collection("users").doc(userId);
-    const snap = await directRef.get();
-    if (snap.exists) return { ref: directRef, uid: userId, data: snap.data() };
-  }
+async function resolveUserDocByUid(userId) {
+  const cleanUid = String(userId || "").trim();
+  if (!cleanUid) return null;
+  const directRef = db.collection("users").doc(cleanUid);
+  const snap = await directRef.get();
+  if (snap.exists) return { ref: directRef, uid: cleanUid, data: snap.data() };
+  return null;
+}
 
-  if (email) {
-    const qSnap = await db.collection("users").where("email", "==", email.toLowerCase().trim()).limit(1).get();
-    if (!qSnap.empty) {
-      const doc = qSnap.docs[0];
+/**
+ * Helper: Resolve user document for Stripe lifecycle events (cancel/refund/past_due).
+ * Uses explicit Firebase UID first, or server-assigned Stripe customer/subscription ID.
+ * Never uses email.
+ */
+async function resolveUserDocForStripeLifecycle(userId, customerId, subscriptionId) {
+  const byUid = await resolveUserDocByUid(userId);
+  if (byUid) return byUid;
+
+  if (subscriptionId) {
+    const qSub = await db.collection("users").where("stripeSubscriptionId", "==", String(subscriptionId)).limit(1).get();
+    if (!qSub.empty) {
+      const doc = qSub.docs[0];
       return { ref: doc.ref, uid: doc.id, data: doc.data() };
     }
   }
 
   if (customerId) {
-    const qSnap = await db.collection("users").where("stripeCustomerId", "==", customerId).limit(1).get();
-    if (!qSnap.empty) {
-      const doc = qSnap.docs[0];
+    const qCust = await db.collection("users").where("stripeCustomerId", "==", String(customerId)).limit(1).get();
+    if (!qCust.empty) {
+      const doc = qCust.docs[0];
       return { ref: doc.ref, uid: doc.id, data: doc.data() };
     }
   }
 
   return null;
+}
+
+/**
+ * Atomically records a verified payment in the financial ledger and updates ONLY
+ * the entitlement corresponding to `paymentKind` (SUBSCRIPTION_PERIOD | WAQF_DONATION | PDF_UNLOCK).
+ * Prevents double activation / double expiry extension / double Waqf tallying.
+ */
+async function applyVerifiedPaymentTransaction({
+  userId,
+  paymentId,
+  provider,
+  paymentKind,
+  tier,
+  billingCycle,
+  currency,
+  amount,
+  autoRenew,
+  isRenewal,
+  paymentMethod,
+  customerId = null,
+  subscriptionId = null,
+  planId = null,
+  periodEndMs = null,
+}) {
+  const userRef = db.collection("users").doc(userId);
+  const paymentRef = userRef.collection("payments").doc(paymentId);
+  const now = Date.now();
+
+  return db.runTransaction(async (tx) => {
+    const [userSnap, paymentSnap] = await Promise.all([tx.get(userRef), tx.get(paymentRef)]);
+    if (!userSnap.exists) {
+      return { applied: false, reason: "USER_NOT_FOUND" };
+    }
+
+    const existingPayment = paymentSnap.exists ? (paymentSnap.data() || {}) : null;
+    if (existingPayment) {
+      const prevStatus = String(existingPayment.status || "").toUpperCase();
+      if (prevStatus === "SUCCEEDED" || prevStatus === "COMPLETED") {
+        return {
+          applied: false,
+          duplicatePayment: true,
+          expiryTimestamp: existingPayment.expiryTimestamp || null,
+        };
+      }
+    }
+
+    const userData = userSnap.data() || {};
+    const ledgerStatus = provider === "PAYPAL" ? "COMPLETED" : "SUCCEEDED";
+
+    if (paymentKind === "WAQF_DONATION") {
+      const donationRef = userRef.collection("waqf_donations").doc(paymentId);
+      const prevTotal = Number(userData.waqfContributionTotal || 0);
+      tx.set(donationRef, {
+        donationId: paymentId,
+        provider,
+        tier,
+        billingCycle,
+        amount,
+        currency,
+        status: ledgerStatus,
+        timestamp: now,
+      }, { merge: true });
+      tx.set(paymentRef, {
+        paymentId,
+        provider,
+        paymentKind: "WAQF_DONATION",
+        status: ledgerStatus,
+        tier,
+        billingCycle,
+        amount,
+        currency,
+        timestamp: now,
+      }, { merge: true });
+      tx.set(userRef, {
+        waqfContributionTotal: Number((prevTotal + Number(amount)).toFixed(2)),
+        lastPaymentMethod: paymentMethod,
+        lastPaymentStatus: ledgerStatus,
+        lastPaymentAmount: amount,
+        lastPaymentCurrency: currency,
+        lastTransactionRef: paymentId,
+        ...(customerId ? { stripeCustomerId: customerId } : {}),
+        updatedAt: now,
+      }, { merge: true });
+      return { applied: true, paymentKind, expiryTimestamp: null };
+    }
+
+    if (paymentKind === "PDF_UNLOCK") {
+      tx.set(paymentRef, {
+        paymentId,
+        provider,
+        paymentKind: "PDF_UNLOCK",
+        status: ledgerStatus,
+        tier: "PDF_UNLOCK",
+        billingCycle,
+        amount,
+        currency,
+        timestamp: now,
+      }, { merge: true });
+      tx.set(userRef, {
+        hasPaidForPdf: true,
+        lastPaymentMethod: paymentMethod,
+        lastPaymentStatus: ledgerStatus,
+        lastPaymentAmount: amount,
+        lastPaymentCurrency: currency,
+        lastTransactionRef: paymentId,
+        ...(customerId ? { stripeCustomerId: customerId } : {}),
+        updatedAt: now,
+      }, { merge: true });
+      return { applied: true, paymentKind, expiryTimestamp: null };
+    }
+
+    // SUBSCRIPTION_PERIOD: strictly separate from WAQF_DONATION and PDF_UNLOCK.
+    const computed = computeIdempotentExtension(
+      existingPayment,
+      userData.membershipExpiry || 0,
+      billingCycle,
+      now,
+      Boolean(isRenewal)
+    );
+    const expiryTimestamp = (periodEndMs && periodEndMs > now) ? periodEndMs : computed.expiryTimestamp;
+
+    tx.set(paymentRef, {
+      paymentId,
+      provider,
+      paymentKind: "SUBSCRIPTION_PERIOD",
+      status: ledgerStatus,
+      tier,
+      billingCycle,
+      amount,
+      currency,
+      isRenewal: Boolean(isRenewal),
+      autoRenew: Boolean(autoRenew),
+      ...(subscriptionId ? { subscriptionId } : {}),
+      ...(planId ? { planId } : {}),
+      expiryTimestamp,
+      timestamp: now,
+    }, { merge: true });
+
+    const userUpdate = {
+      membershipTier: tier,
+      membershipStatus: "ACTIVE",
+      membershipCycle: billingCycle,
+      membershipExpiry: expiryTimestamp,
+      membershipAutoRenew: Boolean(autoRenew),
+      lastPaymentMethod: paymentMethod,
+      lastPaymentStatus: ledgerStatus,
+      lastPaymentAmount: amount,
+      lastPaymentCurrency: currency,
+      lastTransactionRef: paymentId,
+      updatedAt: now,
+    };
+    if (customerId) userUpdate.stripeCustomerId = customerId;
+    if (provider === "STRIPE" && subscriptionId) userUpdate.stripeSubscriptionId = subscriptionId;
+    if (provider === "PAYPAL" && subscriptionId) userUpdate.paypalSubscriptionId = subscriptionId;
+
+    tx.set(userRef, userUpdate, { merge: true });
+    return { applied: true, paymentKind, expiryTimestamp };
+  });
 }
 
 /**
@@ -208,6 +379,9 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
   let webhookClaimRef = null;
   try {
     const claim = await claimWebhookEvent("stripe_events", event.id, { type: eventType });
+    if (claim.invalidEventId) {
+      return res.status(400).json({ error: "Missing Stripe event ID" });
+    }
     webhookClaimRef = claim.ref;
     if (!claim.claimed) {
       return res.status(200).json({
@@ -217,206 +391,212 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
       });
     }
 
+    let outcome = "PROCESSED";
     switch (eventType) {
       case "payment_intent.succeeded": {
-        const paymentIntent = event.data.object;
-        const userId = paymentIntent.metadata?.userId || paymentIntent.metadata?.uid;
-        const customerEmail = paymentIntent.receipt_email || paymentIntent.metadata?.email;
-        const customerId = paymentIntent.customer;
-        const rawTier = String(paymentIntent.metadata?.tier || (paymentIntent.amount > 5000 ? "WAQF_PATRON" : "EMERALD")).toUpperCase();
-        const tier = VALID_TIERS.has(rawTier) ? rawTier : "EMERALD";
-        const rawCycle = String(paymentIntent.metadata?.billingCycle || "ANNUAL").toUpperCase();
-        const billingCycle = VALID_CYCLES.has(rawCycle) ? rawCycle : "ANNUAL";
-        const isRenewal = paymentIntent.metadata?.isRenewal === "true" || paymentIntent.metadata?.action === "RENEWAL";
-        const amountEur = (paymentIntent.amount || 0) / 100;
-        const currency = String(paymentIntent.currency || "").toUpperCase();
-
-        if (currency !== "EUR" || !isValidAmountMatch(amountEur, PAYPAL_SERVER_PRICING_EUR[tier][billingCycle])) {
-          console.error(`Stripe PaymentIntent ${paymentIntent.id} amount/currency mismatch: ${amountEur} ${currency} for ${tier}/${billingCycle}`);
+        const check = validateStripePaymentIntent(event.data.object);
+        if (!check.valid) {
+          console.error(`Stripe PaymentIntent rejected (${check.reason}).`);
+          outcome = `REJECTED_${check.reason}`;
           break;
         }
-
-        const userRecord = await resolveUserDoc(userId, customerEmail, customerId);
-        if (userRecord) {
-          const durationDays = billingCycle === "ANNUAL" ? 365 : 30;
-          const now = Date.now();
-          const currentExpiry = userRecord.data?.membershipExpiry || now;
-          const baseTime = (isRenewal && currentExpiry > now) ? currentExpiry : now;
-          const expiryTimestamp = baseTime + durationDays * 24 * 60 * 60 * 1000;
-
-          await userRecord.ref.set({
-            membershipTier: tier,
-            membershipStatus: "ACTIVE",
-            membershipCycle: billingCycle,
-            membershipExpiry: expiryTimestamp,
-            membershipAutoRenew: true,
-            hasPaidForPdf: true,
-            stripeCustomerId: customerId || userRecord.data?.stripeCustomerId || null,
-            lastPaymentMethod: "STRIPE_CARD",
-            lastPaymentStatus: "SUCCEEDED",
-            lastPaymentAmount: amountEur,
-            lastPaymentCurrency: currency,
-            lastTransactionRef: paymentIntent.id,
-            updatedAt: now,
-          }, { merge: true });
-
-          await userRecord.ref.collection("payments").doc(paymentIntent.id).set({
-            paymentId: paymentIntent.id,
-            amount: amountEur,
-            currency,
-            provider: "STRIPE",
-            status: "SUCCEEDED",
-            tier,
-            billingCycle,
-            isRenewal,
-            description: `Renouvellement Formule ${tier} (${billingCycle}) via Stripe`,
-            timestamp: now,
-          }, { merge: true });
-        }
+        const resTx = await applyVerifiedPaymentTransaction({
+          userId: check.userId,
+          paymentId: check.paymentId,
+          provider: "STRIPE",
+          paymentKind: check.paymentKind,
+          tier: check.tier,
+          billingCycle: check.billingCycle,
+          currency: check.currency,
+          amount: check.amount,
+          autoRenew: false, // One-time PaymentIntent NEVER enables auto-renewal.
+          isRenewal: check.isRenewal,
+          paymentMethod: "STRIPE_CARD",
+          customerId: check.customerId,
+        });
+        await db.collection("payment_intents").doc(check.paymentId).set({
+          status: resTx.applied || resTx.duplicatePayment ? "SUCCEEDED" : "USER_NOT_FOUND",
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        outcome = resTx.duplicatePayment ? "DUPLICATE_PAYMENT" : (resTx.applied ? "APPLIED" : resTx.reason);
         break;
       }
 
       case "checkout.session.completed": {
-        const session = event.data.object;
-        if (session.payment_status !== "paid") {
+        const check = validateStripeCheckoutSession(event.data.object);
+        if (!check.valid) {
+          console.error(`Stripe Checkout session rejected (${check.reason}).`);
+          outcome = `REJECTED_${check.reason}`;
           break;
         }
-        const userId = session.client_reference_id || session.metadata?.userId;
-        const customerEmail = session.customer_details?.email || session.customer_email;
-        const customerId = session.customer;
-        const rawTier = String(session.metadata?.tier || (session.amount_total > 5000 ? "WAQF_PATRON" : "EMERALD")).toUpperCase();
-        const tier = VALID_TIERS.has(rawTier) ? rawTier : "EMERALD";
-        const rawCycle = String(session.metadata?.billingCycle || (session.mode === "subscription" ? "ANNUAL" : "MONTHLY")).toUpperCase();
-        const billingCycle = VALID_CYCLES.has(rawCycle) ? rawCycle : "ANNUAL";
-        const amountEur = (session.amount_total || 0) / 100;
-        const currency = String(session.currency || "").toUpperCase();
-
-        if (currency !== "EUR" || !isValidAmountMatch(amountEur, PAYPAL_SERVER_PRICING_EUR[tier][billingCycle])) {
-          console.error(`Stripe Checkout session ${session.id} amount/currency mismatch.`);
-          break;
-        }
-
-        const userRecord = await resolveUserDoc(userId, customerEmail, customerId);
-        if (userRecord) {
-          const durationDays = billingCycle === "ANNUAL" ? 365 : 30;
-          const now = Date.now();
-          const expiryTimestamp = now + durationDays * 24 * 60 * 60 * 1000;
-
-          await userRecord.ref.set({
-            membershipTier: tier,
-            membershipStatus: "ACTIVE",
-            membershipCycle: billingCycle,
-            membershipExpiry: expiryTimestamp,
-            membershipAutoRenew: session.mode === "subscription",
-            hasPaidForPdf: true,
-            stripeCustomerId: customerId || null,
-            stripeSubscriptionId: session.subscription || null,
-            lastPaymentMethod: "CARD",
-            lastPaymentStatus: "SUCCEEDED",
-            lastPaymentAmount: amountEur,
-            lastPaymentCurrency: currency,
-            updatedAt: now,
-          }, { merge: true });
-        }
+        const resTx = await applyVerifiedPaymentTransaction({
+          userId: check.userId,
+          paymentId: check.paymentId,
+          provider: "STRIPE",
+          paymentKind: check.paymentKind,
+          tier: check.tier,
+          billingCycle: check.billingCycle,
+          currency: check.currency,
+          amount: check.amount,
+          autoRenew: check.autoRenew,
+          isRenewal: check.isRenewal,
+          paymentMethod: "STRIPE_CHECKOUT",
+          customerId: check.customerId,
+          subscriptionId: check.subscriptionId,
+        });
+        outcome = resTx.duplicatePayment ? "DUPLICATE_PAYMENT" : (resTx.applied ? "APPLIED" : resTx.reason);
         break;
       }
 
       case "customer.subscription.updated":
       case "customer.subscription.created": {
         const subscription = event.data.object;
-        const customerId = subscription.customer;
         const status = String(subscription.status || "").toLowerCase();
-        const expiryTimestamp = (subscription.current_period_end || 0) * 1000;
+        const expiryTimestamp = Number(subscription.current_period_end || 0) * 1000;
         const cancelAtPeriodEnd = Boolean(subscription.cancel_at_period_end);
-        const rawTier = String(subscription.metadata?.tier || "EMERALD").toUpperCase();
-        const tier = VALID_TIERS.has(rawTier) ? rawTier : "EMERALD";
-
-        const userRecord = await resolveUserDoc(subscription.metadata?.userId, null, customerId);
-        if (userRecord) {
-          const isActive = status === "active" || status === "trialing";
-          const membershipStatus = isActive ? "ACTIVE" : (status === "past_due" ? "PAST_DUE" : "EXPIRED");
-
-          await userRecord.ref.set({
-            membershipTier: isActive ? tier : "STANDARD",
-            membershipStatus,
-            membershipExpiry: expiryTimestamp,
-            membershipAutoRenew: !cancelAtPeriodEnd,
-            stripeSubscriptionId: subscription.id,
-            lastPaymentStatus: status.toUpperCase(),
-            updatedAt: Date.now(),
-          }, { merge: true });
+        const userRecord = await resolveUserDocForStripeLifecycle(
+          subscription.metadata?.userId || subscription.metadata?.uid,
+          subscription.customer,
+          subscription.id
+        );
+        if (!userRecord) {
+          outcome = "USER_NOT_FOUND";
+          break;
         }
+        // Lifecycle event syncs status/auto-renew flag ONLY — paid tier activation requires invoice.payment_succeeded.
+        const isPastDue = status === "past_due" || status === "unpaid";
+        const isTerminated = status === "canceled" || status === "incomplete_expired";
+        const updateData = {
+          membershipAutoRenew: !cancelAtPeriodEnd && !isTerminated && status === "active",
+          stripeSubscriptionId: subscription.id,
+          lastPaymentStatus: status.toUpperCase(),
+          updatedAt: Date.now(),
+        };
+        if (subscription.customer) updateData.stripeCustomerId = String(subscription.customer);
+        if (expiryTimestamp > 0) updateData.membershipExpiry = expiryTimestamp;
+        if (isPastDue) {
+          updateData.membershipStatus = "PAST_DUE";
+        } else if (isTerminated) {
+          updateData.membershipTier = "STANDARD";
+          updateData.membershipStatus = "EXPIRED";
+          updateData.membershipAutoRenew = false;
+        }
+        await userRecord.ref.set(updateData, { merge: true });
+        outcome = "SUBSCRIPTION_SYNCED";
         break;
       }
 
       case "customer.subscription.deleted": {
         const subscription = event.data.object;
-        const customerId = subscription.customer;
-        const userRecord = await resolveUserDoc(subscription.metadata?.userId, null, customerId);
+        const userRecord = await resolveUserDocForStripeLifecycle(
+          subscription.metadata?.userId || subscription.metadata?.uid,
+          subscription.customer,
+          subscription.id
+        );
         if (userRecord) {
           await userRecord.ref.set({
             membershipTier: "STANDARD",
             membershipStatus: "EXPIRED",
             membershipAutoRenew: false,
+            lastPaymentStatus: "CANCELED",
             updatedAt: Date.now(),
           }, { merge: true });
+          outcome = "SUBSCRIPTION_CANCELED";
+        } else {
+          outcome = "USER_NOT_FOUND";
         }
         break;
       }
 
       case "invoice.payment_succeeded": {
-        const invoice = event.data.object;
-        const customerId = invoice.customer;
-        const userRecord = await resolveUserDoc(invoice.metadata?.userId, invoice.customer_email, customerId);
-        if (userRecord) {
-          const periodEnd = invoice.lines?.data?.[0]?.period?.end;
-          const expiryTimestamp = periodEnd ? periodEnd * 1000 : (Date.now() + 30 * 24 * 60 * 60 * 1000);
-
-          await userRecord.ref.set({
-            membershipStatus: "ACTIVE",
-            membershipExpiry: expiryTimestamp,
-            lastPaymentStatus: "SUCCEEDED",
-            hasPaidForPdf: true,
-            updatedAt: Date.now(),
-          }, { merge: true });
+        const check = validateStripeInvoicePayment(event.data.object);
+        if (!check.valid) {
+          console.error(`Stripe invoice.payment_succeeded rejected (${check.reason}).`);
+          outcome = `REJECTED_${check.reason}`;
+          break;
         }
+        const resTx = await applyVerifiedPaymentTransaction({
+          userId: check.userId,
+          paymentId: check.paymentId,
+          provider: "STRIPE",
+          paymentKind: "SUBSCRIPTION_PERIOD",
+          tier: check.tier,
+          billingCycle: check.billingCycle,
+          currency: check.currency,
+          amount: check.amount,
+          autoRenew: true,
+          isRenewal: true,
+          paymentMethod: "STRIPE_SUBSCRIPTION",
+          customerId: check.customerId,
+          subscriptionId: check.subscriptionId,
+          periodEndMs: check.periodEndMs,
+        });
+        outcome = resTx.duplicatePayment ? "DUPLICATE_PAYMENT" : (resTx.applied ? "APPLIED" : resTx.reason);
         break;
       }
 
       case "invoice.payment_failed": {
         const invoice = event.data.object;
-        const userRecord = await resolveUserDoc(invoice.metadata?.userId, invoice.customer_email, invoice.customer);
+        const userRecord = await resolveUserDocForStripeLifecycle(
+          invoice.metadata?.userId || invoice.subscription_details?.metadata?.userId,
+          invoice.customer,
+          invoice.subscription
+        );
         if (userRecord) {
           await userRecord.ref.set({
             membershipStatus: "PAST_DUE",
             lastPaymentStatus: "FAILED",
             updatedAt: Date.now(),
           }, { merge: true });
+          outcome = "PAYMENT_FAILED_RECORDED";
+        } else {
+          outcome = "USER_NOT_FOUND";
         }
         break;
       }
 
       case "charge.refunded": {
         const charge = event.data.object;
-        const userRecord = await resolveUserDoc(charge.metadata?.userId, charge.billing_details?.email, charge.customer);
-        if (userRecord && charge.refunded === true) {
+        if (charge.refunded !== true) {
+          outcome = "PARTIAL_REFUND_IGNORED";
+          break;
+        }
+        const userRecord = await resolveUserDocForStripeLifecycle(
+          charge.metadata?.userId || charge.metadata?.uid,
+          charge.customer,
+          null
+        );
+        if (userRecord) {
+          const paymentRefId = String(charge.payment_intent || charge.id || "").trim();
+          const now = Date.now();
           await userRecord.ref.set({
             membershipTier: "STANDARD",
             membershipStatus: "REFUNDED",
             membershipAutoRenew: false,
             lastPaymentStatus: "REFUNDED",
-            updatedAt: Date.now(),
+            updatedAt: now,
           }, { merge: true });
+          if (paymentRefId) {
+            await userRecord.ref.collection("payments").doc(paymentRefId).set({
+              status: "REFUNDED",
+              refundedAt: now,
+              updatedAt: now,
+            }, { merge: true });
+          }
+          outcome = "REFUND_RECORDED";
+        } else {
+          outcome = "USER_NOT_FOUND";
         }
         break;
       }
 
       default:
         console.log(`Unhandled Stripe event: ${eventType}`);
+        outcome = "IGNORED_UNHANDLED";
     }
 
-    await markWebhookProcessed(webhookClaimRef);
-    return res.status(200).json({ received: true, status: "PROCESSED" });
+    await markWebhookProcessed(webhookClaimRef, { outcome });
+    return res.status(200).json({ received: true, status: "PROCESSED", outcome });
   } catch (error) {
     console.error("Error handling Stripe webhook:", error);
     await markWebhookFailed(webhookClaimRef, error).catch(() => {});
@@ -425,7 +605,7 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
 });
 
 /**
- * 1b. HTTPS Callable: Create Stripe PaymentIntent with server-authoritative EUR pricing
+ * 1b. HTTPS Callable: Create Stripe PaymentIntent with server-authoritative pricing & paymentKind
  */
 exports.createStripePaymentIntent = functions.https.onCall(async (data, context) => {
   if (!context.auth) {
@@ -438,22 +618,32 @@ exports.createStripePaymentIntent = functions.https.onCall(async (data, context)
     );
   }
 
-  const { tier, billingCycle, amountEur } = resolveAuthoritativePrice(data?.tier, data?.billingCycle);
-  const amountCents = Math.round(Number(amountEur) * 100);
-  const isRenewal = Boolean(data?.isRenewal);
-  const paymentKind = String(data?.paymentKind || "SUBSCRIPTION_PERIOD").toUpperCase();
+  const currency = normalizeCurrency(data?.currency || "EUR");
+  if (!currency) {
+    throw new functions.https.HttpsError("invalid-argument", "Unsupported currency (EUR or USD only).");
+  }
+  const paymentKind = normalizePaymentKind(data?.paymentKind);
+  if (!paymentKind) {
+    throw new functions.https.HttpsError("invalid-argument", "Invalid or missing paymentKind.");
+  }
+  const price = resolveAuthoritativePrice(data?.tier, data?.billingCycle, currency);
+  if (!isCompatibleTierAndKind(price.tier, paymentKind)) {
+    throw new functions.https.HttpsError("invalid-argument", "Tier is incompatible with paymentKind.");
+  }
+
+  const isRenewal = paymentKind === "SUBSCRIPTION_PERIOD" && Boolean(data?.isRenewal);
 
   try {
     const intent = await stripeClient.paymentIntents.create({
-      amount: amountCents,
-      currency: "eur",
+      amount: price.amountCents,
+      currency: price.currency.toLowerCase(),
       automatic_payment_methods: { enabled: true },
       metadata: {
         userId: context.auth.uid,
-        tier,
-        billingCycle,
+        tier: price.tier,
+        billingCycle: price.billingCycle,
         isRenewal: isRenewal ? "true" : "false",
-        paymentKind: paymentKind === "WAQF_DONATION" ? "WAQF_DONATION" : "SUBSCRIPTION_PERIOD",
+        paymentKind,
       },
     });
 
@@ -461,22 +651,26 @@ exports.createStripePaymentIntent = functions.https.onCall(async (data, context)
       intentId: intent.id,
       userId: context.auth.uid,
       provider: "STRIPE",
-      tier,
-      billingCycle,
-      amount: Number(amountEur),
-      currency: "EUR",
+      tier: price.tier,
+      billingCycle: price.billingCycle,
+      amount: price.amountNum,
+      currency: price.currency,
       status: "PENDING",
-      paymentKind: paymentKind === "WAQF_DONATION" ? "WAQF_DONATION" : "SUBSCRIPTION_PERIOD",
+      paymentKind,
+      autoRenew: false,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
     return {
       paymentIntentId: intent.id,
       clientSecret: intent.client_secret,
-      amountEur: Number(amountEur),
-      currency: "EUR",
-      tier,
-      billingCycle,
+      amount: price.amountNum,
+      amountEur: price.currency === "EUR" ? price.amountNum : null,
+      currency: price.currency,
+      tier: price.tier,
+      billingCycle: price.billingCycle,
+      paymentKind,
+      autoRenew: false,
     };
   } catch (err) {
     if (err instanceof functions.https.HttpsError) throw err;
@@ -544,13 +738,25 @@ async function verifyPayPalWebhookSignature(req) {
 }
 
 /**
- * 2a. HTTPS Callable: Create PayPal Order v2 in EUR (server-authoritative pricing)
+ * 2a. HTTPS Callable: Create PayPal Order v2 (server-authoritative EUR/USD pricing & paymentKind)
  */
 exports.createPayPalOrder = functions.https.onCall(async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
-  const { tier, billingCycle, amountEur } = resolveAuthoritativePrice(data?.tier, data?.billingCycle);
+  const currency = normalizeCurrency(data?.currency || "EUR");
+  if (!currency) {
+    throw new functions.https.HttpsError("invalid-argument", "Unsupported currency (EUR or USD only).");
+  }
+  const defaultKind = String(data?.tier || "").trim().toUpperCase() === "PDF_UNLOCK" ? "PDF_UNLOCK" : "SUBSCRIPTION_PERIOD";
+  const paymentKind = normalizePaymentKind(data?.paymentKind || defaultKind);
+  if (!paymentKind) {
+    throw new functions.https.HttpsError("invalid-argument", "Invalid paymentKind.");
+  }
+  const price = resolveAuthoritativePrice(data?.tier, data?.billingCycle, currency);
+  if (!isCompatibleTierAndKind(price.tier, paymentKind)) {
+    throw new functions.https.HttpsError("invalid-argument", "Tier is incompatible with paymentKind.");
+  }
 
   try {
     const token = await getPayPalAccessToken();
@@ -560,11 +766,11 @@ exports.createPayPalOrder = functions.https.onCall(async (data, context) => {
         intent: "CAPTURE",
         purchase_units: [
           {
-            custom_id: `${context.auth.uid}|${tier}|${billingCycle}`,
-            description: `IDMuslim ${tier} (${billingCycle})`,
+            custom_id: `${context.auth.uid}|${price.tier}|${price.billingCycle}|${paymentKind}`,
+            description: `IDMuslim ${price.tier} (${price.billingCycle})`,
             amount: {
-              currency_code: "EUR",
-              value: amountEur,
+              currency_code: price.currency,
+              value: price.amountStr,
             },
           },
         ],
@@ -589,6 +795,9 @@ exports.createPayPalOrder = functions.https.onCall(async (data, context) => {
       orderId: orderResp.data.id,
       approvalUrl: approveLink ? approveLink.href : null,
       status: orderResp.data.status,
+      currency: price.currency,
+      amount: price.amountNum,
+      paymentKind,
     };
   } catch (err) {
     if (err instanceof functions.https.HttpsError) throw err;
@@ -598,7 +807,7 @@ exports.createPayPalOrder = functions.https.onCall(async (data, context) => {
 });
 
 /**
- * 2b. HTTPS Callable: Capture Approved PayPal Order & Sync Membership
+ * 2b. HTTPS Callable: Capture Approved PayPal Order & Atomically Sync Entitlement
  */
 exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
   if (!context.auth) {
@@ -624,82 +833,83 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
     );
 
     const captureData = captureResp.data;
-    const status = captureData.status;
+    const status = String(captureData.status || "").toUpperCase();
     if (status !== "COMPLETED") {
       throw new functions.https.HttpsError("failed-precondition", `PayPal order status is ${status}`);
     }
 
     const purchaseUnit = captureData.purchase_units?.[0] || {};
     const capture = purchaseUnit.payments?.captures?.[0] || {};
+    if (String(capture.status || "").toUpperCase() !== "COMPLETED") {
+      throw new functions.https.HttpsError("failed-precondition", "PayPal capture is not completed.");
+    }
+
     const customId = String(purchaseUnit.custom_id || capture.custom_id || "");
-    const [orderUid, orderTierRaw, orderCycleRaw] = customId.split("|");
+    const [orderUid, orderTierRaw, orderCycleRaw, orderKindRaw] = customId.split("|").map((s) => (s || "").trim());
 
     if (!orderUid || orderUid !== context.auth.uid) {
       throw new functions.https.HttpsError("permission-denied", "PayPal order does not belong to authenticated user.");
     }
 
-    const { tier, billingCycle, amountEur } = resolveAuthoritativePrice(orderTierRaw, orderCycleRaw);
-    const capturedAmount = capture.amount?.value;
-    const capturedCurrency = String(capture.amount?.currency_code || "").toUpperCase();
-
-    if (capturedCurrency !== "EUR" || !isValidAmountMatch(capturedAmount, amountEur)) {
-      throw new functions.https.HttpsError("failed-precondition", "Captured amount or currency mismatch.");
+    const capturedCurrency = normalizeCurrency(capture.amount?.currency_code);
+    if (!capturedCurrency) {
+      throw new functions.https.HttpsError("failed-precondition", "Unsupported captured currency.");
     }
 
-    const isRenewal = Boolean(data?.isRenewal);
-    const durationDays = billingCycle === "ANNUAL" ? 365 : 30;
-    const now = Date.now();
+    const price = resolveAuthoritativePrice(orderTierRaw, orderCycleRaw, capturedCurrency);
+    const defaultKind = price.tier === "PDF_UNLOCK" ? "PDF_UNLOCK" : "SUBSCRIPTION_PERIOD";
+    const paymentKind = normalizePaymentKind(orderKindRaw || defaultKind);
+    if (!paymentKind || !isCompatibleTierAndKind(price.tier, paymentKind)) {
+      throw new functions.https.HttpsError("failed-precondition", "Invalid order paymentKind.");
+    }
 
-    const userRef = db.collection("users").doc(context.auth.uid);
-    const paymentRef = userRef.collection("payments").doc(orderId);
-    const existingPayment = await paymentRef.get();
-    if (existingPayment.exists && existingPayment.data()?.status === "COMPLETED") {
+    const capturedAmount = capture.amount?.value;
+    if (!isValidAmountMatch(capturedAmount, price.amountStr)) {
+      throw new functions.https.HttpsError("failed-precondition", "Captured amount mismatch.");
+    }
+
+    const isRenewal = paymentKind === "SUBSCRIPTION_PERIOD" && Boolean(data?.isRenewal);
+    const captureTxId = String(capture.id || orderId).trim();
+    const resTx = await applyVerifiedPaymentTransaction({
+      userId: context.auth.uid,
+      paymentId: captureTxId,
+      provider: "PAYPAL",
+      paymentKind,
+      tier: price.tier,
+      billingCycle: price.billingCycle,
+      currency: price.currency,
+      amount: price.amountNum,
+      autoRenew: false, // One-time order capture (intent: "CAPTURE") must NOT enable automatic renewal.
+      isRenewal,
+      paymentMethod: "PAYPAL",
+      subscriptionId: orderId,
+    });
+
+    if (resTx.duplicatePayment) {
       return {
         status: "ALREADY_CAPTURED",
         orderId,
-        tier: existingPayment.data()?.tier || tier,
-        billingCycle: existingPayment.data()?.billingCycle || billingCycle,
-        expiryTimestamp: existingPayment.data()?.expiryTimestamp || null,
+        captureId: captureTxId,
+        tier: price.tier,
+        billingCycle: price.billingCycle,
+        paymentKind,
+        currency: price.currency,
+        expiryTimestamp: resTx.expiryTimestamp,
+        autoRenew: false,
       };
     }
 
-    const existingSnap = await userRef.get();
-    const existingExpiry = existingSnap.exists ? (existingSnap.data()?.membershipExpiry || 0) : 0;
-    const baseTime = isRenewal && existingExpiry > now ? existingExpiry : now;
-    const expiryTimestamp = baseTime + durationDays * 24 * 60 * 60 * 1000;
-
-    // One-time order capture (intent: "CAPTURE") must NOT enable automatic renewal.
-    await userRef.set({
-      membershipTier: tier,
-      membershipStatus: "ACTIVE",
-      membershipCycle: billingCycle,
-      membershipExpiry: expiryTimestamp,
-      membershipAutoRenew: false,
-      hasPaidForPdf: true,
-      paypalSubscriptionId: orderId,
-      lastPaymentMethod: "PAYPAL",
-      lastPaymentStatus: "COMPLETED",
-      lastPaymentAmount: Number(amountEur),
-      lastPaymentCurrency: capturedCurrency,
-      lastTransactionRef: orderId,
-      updatedAt: now,
-    }, { merge: true });
-
-    await paymentRef.set({
-      paymentId: orderId,
-      provider: "PAYPAL",
-      paymentKind: "ONE_TIME_ORDER",
-      status: "COMPLETED",
-      tier,
-      billingCycle,
-      amount: Number(amountEur),
-      currency: capturedCurrency,
-      expiryTimestamp,
-      isRenewal,
-      timestamp: now,
-    }, { merge: true });
-
-    return { status, orderId, tier, billingCycle, expiryTimestamp, autoRenew: false };
+    return {
+      status,
+      orderId,
+      captureId: captureTxId,
+      tier: price.tier,
+      billingCycle: price.billingCycle,
+      paymentKind,
+      currency: price.currency,
+      expiryTimestamp: resTx.expiryTimestamp,
+      autoRenew: false,
+    };
   } catch (err) {
     if (err instanceof functions.https.HttpsError) throw err;
     console.error("capturePayPalOrder failed:", err.message);
@@ -732,6 +942,9 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
       provider: "PAYPAL",
       eventType: String(eventType || ""),
     });
+    if (claim.invalidEventId) {
+      return res.status(400).json({ error: "Missing PayPal event ID" });
+    }
     webhookClaimRef = claim.ref;
     if (!claim.claimed) {
       return res.status(200).json({
@@ -741,144 +954,111 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
       });
     }
 
-    const resource = event.resource || {};
-    const rawCustomId = resource.custom_id ||
-      resource.purchase_units?.[0]?.custom_id ||
-      resource.subscriber?.custom_id ||
-      resource.metadata?.userId ||
-      "";
-    const [parsedUid, parsedTierRaw, parsedCycleRaw] = rawCustomId.includes("|")
-      ? rawCustomId.split("|")
-      : [rawCustomId, "", ""];
+    const planIdMap = buildPayPalPlanIdMap(process.env);
+    const classified = classifyPayPalWebhookEvent(event, planIdMap);
+    let outcome = classified.action;
 
-    const subscriberEmail = resource.subscriber?.email_address || resource.payer?.email_address;
-    const subscriptionId = resource.id || resource.billing_agreement_id;
-
-    const userRecord = await resolveUserDoc(parsedUid, subscriberEmail, null);
-
-    switch (eventType) {
-      case "BILLING.SUBSCRIPTION.ACTIVATED":
-      case "PAYMENT.SALE.COMPLETED":
-      case "PAYMENT.CAPTURE.COMPLETED": {
-        if (!userRecord) break;
-
-        const candidateCycle = String(
-          parsedCycleRaw ||
-          (resource.billing_info?.cycle_executions?.[0]?.tenure_type === "ANNUAL" ? "ANNUAL" : "MONTHLY")
-        ).toUpperCase();
-        const cycle = VALID_CYCLES.has(candidateCycle) ? candidateCycle : "ANNUAL";
-
-        const candidateTier = String(
-          parsedTierRaw || (resource.plan_id && resource.plan_id.includes("WAQF") ? "WAQF_PATRON" : "EMERALD")
-        ).toUpperCase();
-        const tier = VALID_TIERS.has(candidateTier) ? candidateTier : null;
-        if (!tier) {
-          console.error(`PayPal webhook ${event.id} rejected unknown tier: ${candidateTier}`);
-          break;
-        }
-
-        const currency = String(
-          resource.amount?.currency_code || resource.amount?.currency || ""
-        ).toUpperCase();
-        const amountVal = Number(resource.amount?.value || resource.amount?.total || 0);
-
-        if (eventType !== "BILLING.SUBSCRIPTION.ACTIVATED") {
-          const expectedAmount = currency === "USD"
-            ? SERVER_PRICING_USD[tier][cycle]
-            : PAYPAL_SERVER_PRICING_EUR[tier][cycle];
-          if (!ALLOWED_CURRENCIES.has(currency) || !isValidAmountMatch(amountVal, expectedAmount)) {
-            console.error(`PayPal webhook ${event.id} amount/currency mismatch: ${amountVal} ${currency} for ${tier}/${cycle}`);
+    if (!classified.valid) {
+      console.error(`PayPal webhook ${event.id} rejected (${classified.reason}).`);
+      outcome = `REJECTED_${classified.reason}`;
+    } else {
+      const userRecord = await resolveUserDocByUid(classified.userId);
+      if (!userRecord && classified.action !== "IGNORE_UNHANDLED") {
+        outcome = "USER_NOT_FOUND";
+      } else {
+        switch (classified.action) {
+          case "MARK_ACTIVATED_AWAITING_PAYMENT": {
+            // Do NOT activate paid membership on subscription activation alone — require verified payment proof.
+            await userRecord.ref.set({
+              paypalSubscriptionId: classified.subscriptionId || null,
+              paypalSubscriptionStatus: "ACTIVATED_AWAITING_PAYMENT",
+              ...(classified.planId ? { paypalPlanId: classified.planId } : {}),
+              updatedAt: Date.now(),
+            }, { merge: true });
             break;
           }
+
+          case "APPLY_VERIFIED_PAYMENT": {
+            const resTx = await applyVerifiedPaymentTransaction({
+              userId: classified.userId,
+              paymentId: classified.transactionId,
+              provider: "PAYPAL",
+              paymentKind: classified.paymentKind,
+              tier: classified.tier,
+              billingCycle: classified.billingCycle,
+              currency: classified.currency,
+              amount: classified.amount,
+              autoRenew: classified.autoRenew,
+              isRenewal: classified.isRenewal,
+              paymentMethod: "PAYPAL",
+              subscriptionId: classified.subscriptionId,
+              planId: classified.planId,
+            });
+            outcome = resTx.duplicatePayment ? "DUPLICATE_PAYMENT" : (resTx.applied ? "APPLIED" : resTx.reason);
+            break;
+          }
+
+          case "CANCEL_MEMBERSHIP":
+          case "SUSPEND_MEMBERSHIP": {
+            await userRecord.ref.set({
+              membershipTier: "STANDARD",
+              membershipStatus: classified.action === "SUSPEND_MEMBERSHIP" ? "SUSPENDED" : "EXPIRED",
+              membershipAutoRenew: false,
+              paypalSubscriptionStatus: classified.eventType,
+              updatedAt: Date.now(),
+            }, { merge: true });
+            break;
+          }
+
+          case "MARK_PAYMENT_DENIED": {
+            await userRecord.ref.set({
+              membershipStatus: "PAYMENT_FAILED",
+              lastPaymentStatus: "DENIED",
+              membershipAutoRenew: false,
+              updatedAt: Date.now(),
+            }, { merge: true });
+            if (classified.transactionId) {
+              await userRecord.ref.collection("payments").doc(classified.transactionId).set({
+                paymentId: classified.transactionId,
+                provider: "PAYPAL",
+                status: "DENIED",
+                timestamp: Date.now(),
+              }, { merge: true });
+            }
+            break;
+          }
+
+          case "MARK_PAYMENT_REFUNDED": {
+            const now = Date.now();
+            await userRecord.ref.set({
+              membershipTier: "STANDARD",
+              membershipStatus: "REFUNDED",
+              membershipAutoRenew: false,
+              lastPaymentStatus: "REFUNDED",
+              updatedAt: now,
+            }, { merge: true });
+            if (classified.transactionId) {
+              await userRecord.ref.collection("payments").doc(classified.transactionId).set({
+                paymentId: classified.transactionId,
+                provider: "PAYPAL",
+                status: "REFUNDED",
+                refundedAt: now,
+                updatedAt: now,
+              }, { merge: true });
+            }
+            break;
+          }
+
+          case "IGNORE_UNHANDLED":
+          default:
+            console.log(`Unhandled PayPal event: ${eventType}`);
+            break;
         }
-
-        const isRecurringSubscriptionEvent = eventType === "BILLING.SUBSCRIPTION.ACTIVATED" || eventType === "PAYMENT.SALE.COMPLETED";
-        const durationDays = cycle === "ANNUAL" ? 365 : 30;
-        const now = Date.now();
-        const currentExpiry = userRecord.data?.membershipExpiry || now;
-        const baseTime = currentExpiry > now ? currentExpiry : now;
-        const expiryTimestamp = baseTime + durationDays * 24 * 60 * 60 * 1000;
-
-        await userRecord.ref.set({
-          membershipTier: tier,
-          membershipStatus: "ACTIVE",
-          membershipExpiry: expiryTimestamp,
-          membershipCycle: cycle,
-          membershipAutoRenew: isRecurringSubscriptionEvent,
-          hasPaidForPdf: true,
-          paypalSubscriptionId: subscriptionId || null,
-          lastPaymentMethod: "PAYPAL",
-          lastPaymentStatus: "COMPLETED",
-          lastPaymentAmount: amountVal,
-          lastPaymentCurrency: ALLOWED_CURRENCIES.has(currency) ? currency : "EUR",
-          lastTransactionRef: subscriptionId || null,
-          updatedAt: now,
-        }, { merge: true });
-
-        if (subscriptionId) {
-          await userRecord.ref.collection("payments").doc(subscriptionId).set({
-            paymentId: subscriptionId,
-            provider: "PAYPAL",
-            paymentKind: isRecurringSubscriptionEvent ? "RECURRING_SUBSCRIPTION" : "ONE_TIME_ORDER",
-            amount: amountVal,
-            currency: ALLOWED_CURRENCIES.has(currency) ? currency : "EUR",
-            status: "COMPLETED",
-            tier,
-            billingCycle: cycle,
-            expiryTimestamp,
-            timestamp: now,
-          }, { merge: true });
-        }
-        break;
       }
-
-      case "BILLING.SUBSCRIPTION.CANCELLED":
-      case "BILLING.SUBSCRIPTION.EXPIRED":
-      case "BILLING.SUBSCRIPTION.SUSPENDED": {
-        if (userRecord) {
-          await userRecord.ref.set({
-            membershipTier: "STANDARD",
-            membershipStatus: "EXPIRED",
-            membershipAutoRenew: false,
-            updatedAt: Date.now(),
-          }, { merge: true });
-        }
-        break;
-      }
-
-      case "PAYMENT.SALE.DENIED":
-      case "PAYMENT.CAPTURE.DENIED": {
-        if (userRecord) {
-          await userRecord.ref.set({
-            membershipStatus: "PAYMENT_FAILED",
-            lastPaymentStatus: "DENIED",
-            membershipAutoRenew: false,
-            updatedAt: Date.now(),
-          }, { merge: true });
-        }
-        break;
-      }
-
-      case "PAYMENT.CAPTURE.REFUNDED":
-      case "PAYMENT.SALE.REFUNDED": {
-        if (userRecord) {
-          await userRecord.ref.set({
-            membershipTier: "STANDARD",
-            membershipStatus: "REFUNDED",
-            membershipAutoRenew: false,
-            lastPaymentStatus: "REFUNDED",
-            updatedAt: Date.now(),
-          }, { merge: true });
-        }
-        break;
-      }
-
-      default:
-        console.log(`Unhandled PayPal event: ${eventType}`);
     }
 
-    await markWebhookProcessed(webhookClaimRef);
-    return res.status(200).json({ received: true, status: "PROCESSED" });
+    await markWebhookProcessed(webhookClaimRef, { outcome });
+    return res.status(200).json({ received: true, status: "PROCESSED", outcome });
   } catch (error) {
     console.error("Error handling PayPal webhook:", error);
     await markWebhookFailed(webhookClaimRef, error).catch(() => {});

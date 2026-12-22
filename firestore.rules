@@ -68,6 +68,8 @@ service cloud.firestore {
         'stripeSubscriptionId',
         'stripePaymentIntentId',
         'paypalSubscriptionId',
+        'paypalSubscriptionStatus',
+        'paypalPlanId',
         'waqfContributionTotal'
       ];
     }
@@ -89,14 +91,24 @@ service cloud.firestore {
                       'verificationStatus',
                       'idmuslimVerificationState',
                       'membershipState',
+                      'membershipCycle',
+                      'membershipAutoRenew',
                       'hasPaidForPdf',
                       'walletBalance',
                       'balance',
                       'membershipStatus',
                       'membershipExpiry',
+                      'lastPaymentMethod',
                       'lastPaymentStatus',
+                      'lastPaymentAmount',
+                      'lastPaymentCurrency',
+                      'lastTransactionRef',
+                      'stripeCustomerId',
                       'stripeSubscriptionId',
+                      'stripePaymentIntentId',
                       'paypalSubscriptionId',
+                      'paypalSubscriptionStatus',
+                      'paypalPlanId',
                       'waqfContributionTotal'
                     ])
                     && (!('membershipTier' in request.resource.data) ||
@@ -204,8 +216,7 @@ service cloud.firestore {
       allow update: if isAdmin() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == resource.data.userId
-        && request.resource.data.amount == resource.data.amount
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'canceledAt'])
         && resource.data.status == 'PENDING'
         && request.resource.data.status == 'CANCELED'
       );

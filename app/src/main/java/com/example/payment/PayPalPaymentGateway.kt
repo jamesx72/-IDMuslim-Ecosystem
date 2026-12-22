@@ -112,10 +112,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
     fun auditConfiguration(): PayPalConfigAudit {
         val rawClientId = BuildConfig.PAYPAL_CLIENT_ID.trim()
         val rawHostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID.trim()
-        val rawCurrency = BuildConfig.PAYPAL_CURRENCY.trim()
-            .uppercase(Locale.ROOT)
-            .takeIf { it == "USD" || it == "EUR" || it == "GBP" || it == "CAD" }
-            ?: "USD"
+        val rawCurrency = PricingConfig.normalizeCurrency(BuildConfig.PAYPAL_CURRENCY)
+            ?: PricingConfig.CURRENCY_USD
         val env = BuildConfig.PAYPAL_ENVIRONMENT.trim().lowercase(Locale.ROOT)
             .takeIf { it == "live" || it == "production" } ?: "sandbox"
 
@@ -197,9 +195,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
     ): String {
         val safeClientId = clientId.replace("[^A-Za-z0-9_-]".toRegex(), "")
         val safeButtonId = hostedButtonId.replace("[^A-Za-z0-9_-]".toRegex(), "")
-        val safeCurrency = currency.trim().uppercase(Locale.ROOT)
-            .takeIf { it == "USD" || it == "EUR" || it == "GBP" || it == "CAD" }
-            ?: "USD"
+        val safeCurrency = PricingConfig.normalizeCurrency(currency)
+            ?: PricingConfig.CURRENCY_USD
         val disableFundingParam = if (disableVenmo) "&disable-funding=venmo" else ""
         val safeDesc = description
             .replace("\"", "")

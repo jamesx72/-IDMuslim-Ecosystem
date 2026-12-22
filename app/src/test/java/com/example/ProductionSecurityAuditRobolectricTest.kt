@@ -223,4 +223,24 @@ class ProductionSecurityAuditRobolectricTest {
         assertEquals("INACTIVE", session.getMembershipStatus())
         assertFalse(session.hasPaidForPdf())
     }
+
+    @Test
+    fun `pricing config separates EUR and USD and rejects unsupported currencies`() {
+        val cfg = com.example.payment.PricingConfig
+        assertEquals(2.99, cfg.getReferencePrice("EMERALD", "MONTHLY", "EUR")!!, 0.001)
+        assertEquals(29.90, cfg.getReferencePrice("EMERALD", "ANNUAL", "EUR")!!, 0.001)
+        assertEquals(9.99, cfg.getReferencePrice("WAQF_PATRON", "MONTHLY", "EUR")!!, 0.001)
+        assertEquals(99.00, cfg.getReferencePrice("WAQF_PATRON", "ANNUAL", "EUR")!!, 0.001)
+        assertEquals(4.99, cfg.getReferencePrice("PDF_UNLOCK", "ANNUAL", "EUR")!!, 0.001)
+
+        assertEquals(3.29, cfg.getReferencePrice("EMERALD", "MONTHLY", "USD")!!, 0.001)
+        assertEquals(32.90, cfg.getReferencePrice("EMERALD", "ANNUAL", "USD")!!, 0.001)
+        assertEquals(10.99, cfg.getReferencePrice("WAQF_PATRON", "MONTHLY", "USD")!!, 0.001)
+        assertEquals(109.00, cfg.getReferencePrice("WAQF_PATRON", "ANNUAL", "USD")!!, 0.001)
+        assertEquals(5.49, cfg.getReferencePrice("PDF_UNLOCK", "ANNUAL", "USD")!!, 0.001)
+
+        assertNull(cfg.getReferencePrice("EMERALD", "MONTHLY", "GBP"))
+        assertNull(cfg.getReferencePrice("EMERALD", "MONTHLY", "CAD"))
+        assertNull(cfg.normalizeCurrency("CHF"))
+    }
 }
