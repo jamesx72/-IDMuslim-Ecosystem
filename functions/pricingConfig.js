@@ -118,19 +118,37 @@ function isValidAmountMatch(actualAmountRaw, expectedAmountRaw) {
   return Math.abs(actual - expected) < 0.01;
 }
 
+const WAQF_ANNUAL_PLAN_ID = "P-9AV87381RR863301RNMVOINA";
+
+function resolvePayPalPlanIdForType(subscriptionTypeRaw, env = process.env) {
+  const normalizedType = String(subscriptionTypeRaw || "").trim().toUpperCase();
+  if (normalizedType === "WAQF_ANNUAL") {
+    const envOverride = String(env.PAYPAL_PLAN_WAQF_ANNUAL || "").trim();
+    if (envOverride && !envOverride.startsWith("YOUR_PAYPAL") && !envOverride.includes("placeholder")) {
+      return envOverride;
+    }
+    return WAQF_ANNUAL_PLAN_ID;
+  }
+  return null;
+}
+
 function buildPayPalPlanIdMap(env = process.env) {
   const map = {};
   const entries = [
-    ["PAYPAL_PLAN_EMERALD_MONTHLY", { tier: "EMERALD", billingCycle: "MONTHLY" }],
-    ["PAYPAL_PLAN_EMERALD_ANNUAL", { tier: "EMERALD", billingCycle: "ANNUAL" }],
-    ["PAYPAL_PLAN_WAQF_MONTHLY", { tier: "WAQF_PATRON", billingCycle: "MONTHLY" }],
-    ["PAYPAL_PLAN_WAQF_ANNUAL", { tier: "WAQF_PATRON", billingCycle: "ANNUAL" }],
+    ["PAYPAL_PLAN_EMERALD_MONTHLY", { tier: "EMERALD", billingCycle: "MONTHLY", type: "EMERALD_MONTHLY" }],
+    ["PAYPAL_PLAN_EMERALD_ANNUAL", { tier: "EMERALD", billingCycle: "ANNUAL", type: "EMERALD_ANNUAL" }],
+    ["PAYPAL_PLAN_WAQF_MONTHLY", { tier: "WAQF_PATRON", billingCycle: "MONTHLY", type: "WAQF_MONTHLY" }],
+    ["PAYPAL_PLAN_WAQF_ANNUAL", { tier: "WAQF_PATRON", billingCycle: "ANNUAL", type: "WAQF_ANNUAL" }],
   ];
   for (const [envKey, meta] of entries) {
     const val = String(env[envKey] || "").trim();
     if (val && !val.startsWith("YOUR_PAYPAL") && !val.includes("placeholder")) {
       map[val] = meta;
     }
+  }
+  // Always recognize the configured official Waqf Annual PayPal Live plan ID.
+  if (!map[WAQF_ANNUAL_PLAN_ID]) {
+    map[WAQF_ANNUAL_PLAN_ID] = { tier: "WAQF_PATRON", billingCycle: "ANNUAL", type: "WAQF_ANNUAL" };
   }
   return map;
 }
@@ -143,6 +161,7 @@ module.exports = {
   ALLOWED_PAYMENT_KINDS,
   MEMBERSHIP_TIERS,
   DEFAULT_CURRENCY,
+  WAQF_ANNUAL_PLAN_ID,
   normalizeCurrency,
   normalizeTier,
   normalizeCycle,
@@ -150,5 +169,6 @@ module.exports = {
   getAuthoritativePrice,
   isCompatibleTierAndKind,
   isValidAmountMatch,
+  resolvePayPalPlanIdForType,
   buildPayPalPlanIdMap,
 };

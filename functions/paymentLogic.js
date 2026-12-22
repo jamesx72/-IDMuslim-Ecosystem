@@ -311,13 +311,13 @@ function validateStripeInvoicePayment(invoice) {
 }
 
 /**
- * Parses PayPal `custom_id` strictly as: `uid|tier|billingCycle[|paymentKind]`.
+ * Parses PayPal `custom_id` strictly as: `uid|tier|billingCycle[|paymentKind[|trackingId]]`.
  * Never uses email as an identifier.
  */
 function parsePayPalCustomId(rawCustomId) {
   const raw = String(rawCustomId || "").trim();
   if (!raw) {
-    return { userId: "", tierRaw: "", cycleRaw: "", paymentKindRaw: "" };
+    return { userId: "", tierRaw: "", cycleRaw: "", paymentKindRaw: "", trackingId: "" };
   }
   const parts = raw.split("|").map((p) => p.trim());
   return {
@@ -325,6 +325,33 @@ function parsePayPalCustomId(rawCustomId) {
     tierRaw: parts[1] || "",
     cycleRaw: parts[2] || "",
     paymentKindRaw: parts[3] || "",
+    trackingId: parts[4] || "",
+  };
+}
+
+/**
+ * Extracts authoritative regular billing cycle price & currency from a PayPal
+ * `/v1/billing/plans/{planId}` API response.
+ */
+function extractPayPalPlanPricing(planData) {
+  if (!planData || typeof planData !== "object") return null;
+  const cycles = Array.isArray(planData.billing_cycles) ? planData.billing_cycles : [];
+  const regular = cycles.find((c) => String(c.tenure_type || "").toUpperCase() === "REGULAR") || cycles[0];
+  const fixedPrice = regular?.pricing_scheme?.fixed_price;
+  if (!fixedPrice) return null;
+  const currency = normalizeCurrency(fixedPrice.currency_code);
+  const amountNum = Number(fixedPrice.value);
+  if (!currency || !Number.isFinite(amountNum) || amountNum <= 0) return null;
+  return {
+    planId: String(planData.id || "").trim() || null,
+    name: String(planData.name || "").trim() || "Abonnement PayPal",
+    description: String(planData.description || "").trim() || "",
+    status: String(planData.status || "").toUpperCase() || "UNKNOWN",
+    currency,
+    amountStr: amountNum.toFixed(2),
+    amountNum,
+    intervalUnit: String(regular?.frequency?.interval_unit || "YEAR").toUpperCase(),
+    intervalCount: Number(regular?.frequency?.interval_count || 1),
   };
 }
 
@@ -335,31 +362,60 @@ function parsePayPalCustomId(rawCustomId) {
  * - NEVER falls back to email alone for ownership.
  * - Validates `plan_id` against configured PayPal plan IDs whenever configured.
  * - Requires explicit verified payment status (`COMPLETED`) for paid activations.
- * - Strictly separates EUR and USD reference tables; rejects unconfigured currencies.
+ * - Uses authoritative `livePlanPricing` when provided for a configured PayPal subscription plan,
+ *   otherwise strictly separates EUR and USD reference tables; rejects unconfigured currencies.
  * - Separates `WAQF_DONATION`, `PDF_UNLOCK`, and `SUBSCRIPTION_PERIOD`.
  */
-function classifyPayPalWebhookEvent(event, planIdMap = {}) {
+function classifyPayPalWebhookEvent(
+  event,
+  planIdMap = {},
+  livePlanPricing = null,
+  resolvedSubscription = null
+) {
   if (!event || typeof event !== "object") {
     return { valid: false, action: "REJECT", reason: "INVALID_EVENT" };
   }
   const eventType = String(event.event_type || "").trim().toUpperCase();
   const resource = event.resource || {};
-  const rawCustomId = resource.custom_id ||
+  // Real PayPal Live Subscriptions v1 PAYMENT.SALE.* events send `resource.custom` instead of `resource.custom_id`
+  // and frequently omit `resource.plan_id`, providing only `resource.billing_agreement_id`.
+  const incomingCustomId = resource.custom_id ||
+    resource.custom ||
     resource.purchase_units?.[0]?.custom_id ||
     resource.subscriber?.custom_id ||
     "";
-  const parsed = parsePayPalCustomId(rawCustomId);
+  const resolvedCustomId = String(resolvedSubscription?.customId || "").trim();
+  const incomingParsed = parsePayPalCustomId(incomingCustomId);
+  const resolvedParsed = parsePayPalCustomId(resolvedCustomId);
+
+  const incomingUid = incomingParsed.userId;
+  const resolvedUid = String(resolvedSubscription?.uid || resolvedParsed.userId || "").trim();
+  if (incomingUid && resolvedUid && incomingUid !== resolvedUid) {
+    return { valid: false, action: "REJECT", eventType, reason: "BILLING_AGREEMENT_OWNER_MISMATCH" };
+  }
+
+  const parsed = incomingUid
+    ? incomingParsed
+    : (resolvedParsed.userId
+      ? resolvedParsed
+      : { userId: resolvedUid, tierRaw: "", cycleRaw: "", paymentKindRaw: "", trackingId: "" });
 
   if (!parsed.userId) {
     return { valid: false, action: "REJECT", eventType, reason: "MISSING_OWNER_UID" };
   }
 
-  const planId = String(resource.plan_id || "").trim();
+  const incomingPlanId = String(resource.plan_id || "").trim();
+  const resolvedPlanId = String(resolvedSubscription?.planId || "").trim();
+  if (incomingPlanId && resolvedPlanId && incomingPlanId !== resolvedPlanId) {
+    return { valid: false, action: "REJECT", eventType, reason: "PLAN_ID_MISMATCH" };
+  }
+  const planId = incomingPlanId || resolvedPlanId;
   const planIdEntries = Object.keys(planIdMap || {});
   if (planId && planIdEntries.length > 0 && !planIdMap[planId]) {
     return { valid: false, action: "REJECT", eventType, reason: "UNKNOWN_PAYPAL_PLAN_ID" };
   }
   const mappedPlan = planId && planIdMap[planId] ? planIdMap[planId] : null;
+  const subType = mappedPlan?.type || (parsed.tierRaw === "WAQF_PATRON" && parsed.cycleRaw === "ANNUAL" ? "WAQF_ANNUAL" : null);
 
   if (eventType === "BILLING.SUBSCRIPTION.ACTIVATED") {
     // NEVER grant paid membership on subscription activation alone — wait for verified payment proof.
@@ -370,6 +426,9 @@ function classifyPayPalWebhookEvent(event, planIdMap = {}) {
       userId: parsed.userId,
       subscriptionId: String(resource.id || "").trim() || null,
       planId: planId || null,
+      subscriptionType: subType,
+      trackingId: parsed.trackingId || null,
+      nextBillingTime: resource.billing_info?.next_billing_time || null,
     };
   }
 
@@ -384,6 +443,8 @@ function classifyPayPalWebhookEvent(event, planIdMap = {}) {
       eventType,
       userId: parsed.userId,
       subscriptionId: String(resource.id || resource.billing_agreement_id || "").trim() || null,
+      planId: planId || null,
+      subscriptionType: subType,
     };
   }
 
@@ -394,6 +455,7 @@ function classifyPayPalWebhookEvent(event, planIdMap = {}) {
       eventType,
       userId: parsed.userId,
       transactionId: String(resource.id || resource.billing_agreement_id || "").trim() || null,
+      subscriptionId: String(resource.billing_agreement_id || "").trim() || null,
     };
   }
 
@@ -404,6 +466,7 @@ function classifyPayPalWebhookEvent(event, planIdMap = {}) {
       eventType,
       userId: parsed.userId,
       transactionId: String(resource.id || resource.sale_id || "").trim() || null,
+      originalSaleId: String(resource.sale_id || "").trim() || null,
       subscriptionId: String(resource.billing_agreement_id || "").trim() || null,
     };
   }
@@ -457,10 +520,26 @@ function classifyPayPalWebhookEvent(event, planIdMap = {}) {
       return { valid: false, action: "REJECT", eventType, reason: "UNSUPPORTED_CURRENCY" };
     }
 
-    const expected = getAuthoritativePrice(tier, billingCycle, currency);
+    // If server fetched authoritative live PayPal plan pricing matching this plan_id, enforce exact match against it.
+    const useLivePlanPrice = Boolean(
+      livePlanPricing &&
+      mappedPlan &&
+      (!livePlanPricing.planId || livePlanPricing.planId === planId)
+    );
     const amountVal = Number(resource.amount?.value || resource.amount?.total || 0);
-    if (!expected || !isValidAmountMatch(amountVal, expected.amountNum)) {
-      return { valid: false, action: "REJECT", eventType, reason: "AMOUNT_MISMATCH" };
+    let expectedAmountNum = null;
+
+    if (useLivePlanPrice) {
+      if (currency !== livePlanPricing.currency || !isValidAmountMatch(amountVal, livePlanPricing.amountNum)) {
+        return { valid: false, action: "REJECT", eventType, reason: "AMOUNT_MISMATCH" };
+      }
+      expectedAmountNum = livePlanPricing.amountNum;
+    } else {
+      const expected = getAuthoritativePrice(tier, billingCycle, currency);
+      if (!expected || !isValidAmountMatch(amountVal, expected.amountNum)) {
+        return { valid: false, action: "REJECT", eventType, reason: "AMOUNT_MISMATCH" };
+      }
+      expectedAmountNum = expected.amountNum;
     }
 
     return {
@@ -471,11 +550,13 @@ function classifyPayPalWebhookEvent(event, planIdMap = {}) {
       transactionId,
       subscriptionId: String(resource.billing_agreement_id || resource.supplementary_data?.related_ids?.order_id || "").trim() || null,
       planId: planId || null,
+      subscriptionType: subType,
+      trackingId: parsed.trackingId || null,
       tier,
       billingCycle,
       paymentKind,
       currency,
-      amount: expected.amountNum,
+      amount: expectedAmountNum,
       autoRenew: isRecurringSale,
       isRenewal: isRecurringSale,
     };
@@ -493,5 +574,6 @@ module.exports = {
   validateStripeCheckoutSession,
   validateStripeInvoicePayment,
   parsePayPalCustomId,
+  extractPayPalPlanPricing,
   classifyPayPalWebhookEvent,
 };

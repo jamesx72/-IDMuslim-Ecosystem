@@ -169,6 +169,12 @@ service cloud.firestore {
         );
       }
 
+      // User's PayPal Subscriptions (strictly server-written)
+      match /subscriptions/{subId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
       // User's Waqf Solidarity Donations (strictly server-written)
       match /waqf_donations/{donationId} {
         allow read: if isOwner(userId) || isAdmin();
@@ -176,7 +182,12 @@ service cloud.firestore {
       }
     }
 
-    // 2. Stripe & PayPal Webhook Events (Admin SDK / Cloud Functions only)
+    // 2. Stripe & PayPal Webhook Events & Subscriptions Registry (Admin SDK / Cloud Functions only)
+    match /paypal_subscriptions/{subId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
     match /stripe_events/{eventId} {
       allow read: if isAdmin();
       allow write: if false;

@@ -428,6 +428,8 @@ test("Webhook handlers enforce signature verification and zero email-based looku
 test("Firestore rules block client tampering of financial fields on create and update", () => {
   const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
   assert.ok(rules.includes("match /payments/{paymentId}"));
+  assert.ok(rules.includes("match /subscriptions/{subId}"));
+  assert.ok(rules.includes("match /paypal_subscriptions/{subId}"));
   assert.ok(rules.includes("match /waqf_donations/{donationId}"));
   assert.ok(rules.includes("allow create, update, delete: if false;"));
   assert.ok(rules.includes("'membershipAutoRenew'"));
@@ -436,3 +438,217 @@ test("Firestore rules block client tampering of financial fields on create and u
   assert.ok(rules.includes("match /stripe_events/{eventId}"));
   assert.ok(rules.includes("match /webhook_logs/{logId}"));
 });
+
+// 6. PayPal Live Waqf Annual Subscription (P-9AV87381RR863301RNMVOINA)
+test("Waqf Annual plan ID resolves to P-9AV87381RR863301RNMVOINA and is recognized by default", () => {
+  const { WAQF_ANNUAL_PLAN_ID, resolvePayPalPlanIdForType } = require("../pricingConfig");
+  assert.equal(WAQF_ANNUAL_PLAN_ID, "P-9AV87381RR863301RNMVOINA");
+  assert.equal(resolvePayPalPlanIdForType("WAQF_ANNUAL", {}), "P-9AV87381RR863301RNMVOINA");
+  const defaultMap = buildPayPalPlanIdMap({});
+  assert.equal(defaultMap["P-9AV87381RR863301RNMVOINA"].tier, "WAQF_PATRON");
+  assert.equal(defaultMap["P-9AV87381RR863301RNMVOINA"].billingCycle, "ANNUAL");
+  assert.equal(defaultMap["P-9AV87381RR863301RNMVOINA"].type, "WAQF_ANNUAL");
+});
+
+test("extractPayPalPlanPricing parses live PayPal billing cycle cleanly", () => {
+  const { extractPayPalPlanPricing } = require("../paymentLogic");
+  const parsed = extractPayPalPlanPricing({
+    id: "P-9AV87381RR863301RNMVOINA",
+    name: "Waqf Patron Annuel",
+    status: "ACTIVE",
+    billing_cycles: [
+      {
+        tenure_type: "REGULAR",
+        frequency: { interval_unit: "YEAR", interval_count: 1 },
+        pricing_scheme: { fixed_price: { value: "120.00", currency_code: "EUR" } },
+      },
+    ],
+  });
+  assert.equal(parsed.planId, "P-9AV87381RR863301RNMVOINA");
+  assert.equal(parsed.currency, "EUR");
+  assert.equal(parsed.amountNum, 120);
+  assert.equal(parsed.intervalUnit, "YEAR");
+  assert.equal(parsed.status, "ACTIVE");
+});
+
+test("Waqf Annual webhook lifecycle validates against live plan pricing and rejects tampering", () => {
+  const { extractPayPalPlanPricing } = require("../paymentLogic");
+  const planMap = buildPayPalPlanIdMap({});
+  const livePricing = extractPayPalPlanPricing({
+    id: "P-9AV87381RR863301RNMVOINA",
+    status: "ACTIVE",
+    billing_cycles: [
+      {
+        tenure_type: "REGULAR",
+        frequency: { interval_unit: "YEAR", interval_count: 1 },
+        pricing_scheme: { fixed_price: { value: "120.00", currency_code: "EUR" } },
+      },
+    ],
+  });
+
+  const activated = classifyPayPalWebhookEvent({
+    id: "WH-WAQF-ACT",
+    event_type: "BILLING.SUBSCRIPTION.ACTIVATED",
+    resource: {
+      id: "I-WAQF-001",
+      plan_id: "P-9AV87381RR863301RNMVOINA",
+      custom_id: "uid_waqf|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-TRACK-1",
+      billing_info: { next_billing_time: "2027-12-22T12:00:00Z" },
+    },
+  }, planMap, livePricing);
+  assert.equal(activated.valid, true);
+  assert.equal(activated.action, "MARK_ACTIVATED_AWAITING_PAYMENT");
+  assert.equal(activated.subscriptionType, "WAQF_ANNUAL");
+  assert.equal(activated.trackingId, "WAQF-TRACK-1");
+
+  const validSale = classifyPayPalWebhookEvent({
+    id: "WH-WAQF-SALE",
+    event_type: "PAYMENT.SALE.COMPLETED",
+    resource: {
+      id: "SALE-WAQF-1",
+      state: "COMPLETED",
+      billing_agreement_id: "I-WAQF-001",
+      plan_id: "P-9AV87381RR863301RNMVOINA",
+      custom_id: "uid_waqf|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-TRACK-1",
+      amount: { currency: "EUR", total: "120.00" },
+    },
+  }, planMap, livePricing);
+  assert.equal(validSale.valid, true);
+  assert.equal(validSale.action, "APPLY_VERIFIED_PAYMENT");
+  assert.equal(validSale.amount, 120);
+  assert.equal(validSale.autoRenew, true);
+
+  const tamperedSale = classifyPayPalWebhookEvent({
+    id: "WH-WAQF-TAMPER",
+    event_type: "PAYMENT.SALE.COMPLETED",
+    resource: {
+      id: "SALE-WAQF-BAD",
+      state: "COMPLETED",
+      billing_agreement_id: "I-WAQF-001",
+      plan_id: "P-9AV87381RR863301RNMVOINA",
+      custom_id: "uid_waqf|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-TRACK-1",
+      amount: { currency: "EUR", total: "99.00" },
+    },
+  }, planMap, livePricing);
+  assert.equal(tamperedSale.valid, false);
+  assert.equal(tamperedSale.reason, "AMOUNT_MISMATCH");
+
+  const expired = classifyPayPalWebhookEvent({
+    id: "WH-WAQF-EXP",
+    event_type: "BILLING.SUBSCRIPTION.EXPIRED",
+    resource: {
+      id: "I-WAQF-001",
+      plan_id: "P-9AV87381RR863301RNMVOINA",
+      custom_id: "uid_waqf|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-TRACK-1",
+    },
+  }, planMap, livePricing);
+  assert.equal(expired.valid, true);
+  assert.equal(expired.action, "CANCEL_MEMBERSHIP");
+});
+
+test("Cloud Functions expose secure Waqf subscription endpoints without exposing secrets", () => {
+  const indexJs = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  assert.ok(indexJs.includes("exports.getPayPalPlanDetails"));
+  assert.ok(indexJs.includes("exports.createPayPalSubscription"));
+  assert.ok(indexJs.includes("exports.verifyPayPalSubscription"));
+  assert.ok(indexJs.includes("/v1/billing/subscriptions"));
+  assert.ok(indexJs.includes("/cancel"));
+  assert.ok(indexJs.includes("resolveSubscriptionContextFromBillingAgreement"));
+  assert.ok(indexJs.includes("P-9AV87381RR863301RNMVOINA") || indexJs.includes("WAQF_ANNUAL_PLAN_ID"));
+});
+
+test("Real PayPal Live v1 PAYMENT.SALE.COMPLETED parses resource.custom and resolves omitted plan_id", () => {
+  const { extractPayPalPlanPricing } = require("../paymentLogic");
+  const planMap = buildPayPalPlanIdMap({});
+  const livePricing = extractPayPalPlanPricing({
+    id: "P-9AV87381RR863301RNMVOINA",
+    status: "ACTIVE",
+    billing_cycles: [
+      {
+        tenure_type: "REGULAR",
+        frequency: { interval_unit: "YEAR", interval_count: 1 },
+        pricing_scheme: { fixed_price: { value: "120.00", currency_code: "EUR" } },
+      },
+    ],
+  });
+
+  // Real PayPal Live v1 Sale event: uses `resource.custom` and omits `resource.plan_id`.
+  const sale = classifyPayPalWebhookEvent(
+    {
+      id: "WH-LIVE-SALE-V1",
+      event_type: "PAYMENT.SALE.COMPLETED",
+      resource: {
+        id: "80M-LIVE-SALE-1",
+        state: "completed",
+        billing_agreement_id: "I-LIVE-SUB-99",
+        custom: "uid_live|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-LIVE-1",
+        amount: { currency: "EUR", total: "120.00" },
+      },
+    },
+    planMap,
+    livePricing,
+    {
+      subscriptionId: "I-LIVE-SUB-99",
+      uid: "uid_live",
+      planId: "P-9AV87381RR863301RNMVOINA",
+      customId: "uid_live|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-LIVE-1",
+    }
+  );
+  assert.equal(sale.valid, true);
+  assert.equal(sale.action, "APPLY_VERIFIED_PAYMENT");
+  assert.equal(sale.userId, "uid_live");
+  assert.equal(sale.planId, "P-9AV87381RR863301RNMVOINA");
+  assert.equal(sale.amount, 120);
+  assert.equal(sale.autoRenew, true);
+
+  // Tampered owner UID on webhook must be rejected against billing_agreement owner.
+  const ownerMismatch = classifyPayPalWebhookEvent(
+    {
+      id: "WH-LIVE-SPOOF",
+      event_type: "PAYMENT.SALE.COMPLETED",
+      resource: {
+        id: "80M-SPOOF",
+        state: "completed",
+        billing_agreement_id: "I-LIVE-SUB-99",
+        custom: "attacker_uid|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-LIVE-1",
+        amount: { currency: "EUR", total: "120.00" },
+      },
+    },
+    planMap,
+    livePricing,
+    {
+      subscriptionId: "I-LIVE-SUB-99",
+      uid: "uid_live",
+      planId: "P-9AV87381RR863301RNMVOINA",
+      customId: "uid_live|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-LIVE-1",
+    }
+  );
+  assert.equal(ownerMismatch.valid, false);
+  assert.equal(ownerMismatch.reason, "BILLING_AGREEMENT_OWNER_MISMATCH");
+
+  // Refund event preserves original sale_id so both refund and original sale docs are marked REFUNDED.
+  const refund = classifyPayPalWebhookEvent(
+    {
+      id: "WH-LIVE-REFUND",
+      event_type: "PAYMENT.SALE.REFUNDED",
+      resource: {
+        id: "REF-LIVE-1",
+        sale_id: "80M-LIVE-SALE-1",
+        billing_agreement_id: "I-LIVE-SUB-99",
+      },
+    },
+    planMap,
+    livePricing,
+    {
+      subscriptionId: "I-LIVE-SUB-99",
+      uid: "uid_live",
+      planId: "P-9AV87381RR863301RNMVOINA",
+      customId: "uid_live|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-LIVE-1",
+    }
+  );
+  assert.equal(refund.valid, true);
+  assert.equal(refund.action, "MARK_PAYMENT_REFUNDED");
+  assert.equal(refund.transactionId, "REF-LIVE-1");
+  assert.equal(refund.originalSaleId, "80M-LIVE-SALE-1");
+});
+

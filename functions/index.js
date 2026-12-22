@@ -36,6 +36,8 @@ const {
   isValidAmountMatch,
   normalizeCurrency,
   normalizePaymentKind,
+  resolvePayPalPlanIdForType,
+  WAQF_ANNUAL_PLAN_ID,
   buildPayPalPlanIdMap,
 } = require("./pricingConfig");
 const {
@@ -46,6 +48,8 @@ const {
   validateStripePaymentIntent,
   validateStripeCheckoutSession,
   validateStripeInvoicePayment,
+  parsePayPalCustomId,
+  extractPayPalPlanPricing,
   classifyPayPalWebhookEvent,
 } = require("./paymentLogic");
 
@@ -917,8 +921,416 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
   }
 });
 
+const PAYPAL_PLAN_CACHE = new Map();
+const PAYPAL_PLAN_CACHE_TTL_MS = 5 * 60 * 1000;
+const PAYPAL_SUBSCRIPTION_RETURN_URL = "https://idmuslim.app/paypal/subscription/return";
+const PAYPAL_SUBSCRIPTION_CANCEL_URL = "https://idmuslim.app/paypal/subscription/cancel";
+
+async function fetchLivePayPalPlanPricing(planId) {
+  const cleanPlanId = String(planId || "").trim();
+  if (!cleanPlanId || !/^[A-Za-z0-9_-]{6,64}$/.test(cleanPlanId)) {
+    return null;
+  }
+  const cached = PAYPAL_PLAN_CACHE.get(cleanPlanId);
+  if (cached && (Date.now() - cached.fetchedAtMs) < PAYPAL_PLAN_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const token = await getPayPalAccessToken();
+  const resp = await axios.get(
+    `${paypalBaseUrl}/v1/billing/plans/${encodeURIComponent(cleanPlanId)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      timeout: 10000,
+    }
+  );
+  const parsed = extractPayPalPlanPricing(resp.data);
+  if (parsed) {
+    PAYPAL_PLAN_CACHE.set(cleanPlanId, { fetchedAtMs: Date.now(), data: parsed });
+  }
+  return parsed;
+}
+
+async function upsertSubscriptionRecord(uid, subscriptionId, fields) {
+  if (!uid || !subscriptionId) return;
+  const cleanSubId = String(subscriptionId).trim();
+  const now = Date.now();
+  const payload = {
+    uid,
+    subscriptionId: cleanSubId,
+    updatedAt: now,
+    ...fields,
+  };
+  await Promise.all([
+    db.collection("users").doc(uid).collection("subscriptions").doc(cleanSubId).set(payload, { merge: true }),
+    db.collection("paypal_subscriptions").doc(cleanSubId).set(payload, { merge: true }),
+  ]);
+}
+
 /**
- * 2c. HTTP Cloud Function: PayPal Webhook Listener
+ * Resolves authoritative PayPal subscription ownership (`uid`, `planId`, `customId`)
+ * from `paypal_subscriptions/{billingAgreementId}` and, if incomplete, directly from
+ * PayPal's `/v1/billing/subscriptions/{id}` API. Required because real PayPal Live
+ * Subscriptions v1 `PAYMENT.SALE.*` webhooks frequently omit `resource.plan_id`.
+ */
+async function resolveSubscriptionContextFromBillingAgreement(billingAgreementId) {
+  const cleanId = String(billingAgreementId || "").trim();
+  if (!cleanId || !/^[A-Za-z0-9_-]{6,64}$/.test(cleanId)) {
+    return null;
+  }
+  let storedUid = "";
+  let storedPlanId = "";
+  let storedCustomId = "";
+  try {
+    const snap = await db.collection("paypal_subscriptions").doc(cleanId).get();
+    if (snap.exists) {
+      const data = snap.data() || {};
+      storedUid = String(data.uid || "").trim();
+      storedPlanId = String(data.planId || "").trim();
+      storedCustomId = String(data.customId || "").trim();
+    }
+  } catch (err) {
+    console.warn("Unable to read paypal_subscriptions doc:", err.message);
+  }
+
+  if (storedUid && storedPlanId && storedCustomId) {
+    return { subscriptionId: cleanId, uid: storedUid, planId: storedPlanId, customId: storedCustomId, source: "FIRESTORE" };
+  }
+
+  try {
+    const token = await getPayPalAccessToken();
+    const subResp = await axios.get(
+      `${paypalBaseUrl}/v1/billing/subscriptions/${encodeURIComponent(cleanId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 12000,
+      }
+    );
+    const subData = subResp.data || {};
+    const apiCustomId = String(subData.custom_id || "").trim();
+    const apiPlanId = String(subData.plan_id || "").trim();
+    const apiUid = parsePayPalCustomId(apiCustomId).userId || storedUid;
+    return {
+      subscriptionId: cleanId,
+      uid: apiUid,
+      planId: apiPlanId || storedPlanId,
+      customId: apiCustomId || storedCustomId,
+      source: "PAYPAL_API",
+    };
+  } catch (err) {
+    console.warn("Unable to resolve subscription from PayPal API:", err.message);
+    if (storedUid || storedPlanId || storedCustomId) {
+      return { subscriptionId: cleanId, uid: storedUid, planId: storedPlanId, customId: storedCustomId, source: "FIRESTORE_PARTIAL" };
+    }
+    return null;
+  }
+}
+
+/**
+ * 2c. HTTPS Callable: Fetch real PayPal Billing Plan details (price, currency, cycle, status)
+ */
+exports.getPayPalPlanDetails = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const subscriptionType = String(data?.subscriptionType || "WAQF_ANNUAL").trim().toUpperCase();
+  const planId = resolvePayPalPlanIdForType(subscriptionType, process.env);
+  if (!planId) {
+    throw new functions.https.HttpsError("invalid-argument", "Unsupported subscription type.");
+  }
+  try {
+    const planDetails = await fetchLivePayPalPlanPricing(planId);
+    if (!planDetails) {
+      throw new functions.https.HttpsError("not-found", "Unable to read billing cycle from PayPal plan.");
+    }
+    return {
+      ...planDetails,
+      planId,
+      type: subscriptionType,
+      environment: paypalEnvironment,
+    };
+  } catch (err) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    console.error("getPayPalPlanDetails failed:", err.message);
+    throw new functions.https.HttpsError("failed-precondition", "PayPal plan details unavailable. Check server PayPal credentials.");
+  }
+});
+
+/**
+ * 2d. HTTPS Callable: Create a PayPal Live Billing Subscription for WAQF_ANNUAL
+ */
+exports.createPayPalSubscription = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const uid = context.auth.uid;
+  const subscriptionType = String(data?.subscriptionType || "WAQF_ANNUAL").trim().toUpperCase();
+  if (subscriptionType !== "WAQF_ANNUAL") {
+    throw new functions.https.HttpsError("invalid-argument", "Only WAQF_ANNUAL subscription is enabled.");
+  }
+  const planId = resolvePayPalPlanIdForType(subscriptionType, process.env);
+  if (!planId) {
+    throw new functions.https.HttpsError("failed-precondition", "PayPal plan ID is not configured.");
+  }
+
+  const trackingId = `WAQF-${crypto.randomUUID()}`;
+  const customId = `${uid}|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|${trackingId}`.slice(0, 127);
+
+  try {
+    const token = await getPayPalAccessToken();
+    const planDetails = await fetchLivePayPalPlanPricing(planId).catch(() => null);
+
+    const subResp = await axios.post(
+      `${paypalBaseUrl}/v1/billing/subscriptions`,
+      {
+        plan_id: planId,
+        custom_id: customId,
+        application_context: {
+          brand_name: "IDMuslim",
+          locale: "fr-FR",
+          shipping_preference: "NO_SHIPPING",
+          user_action: "SUBSCRIBE_NOW",
+          return_url: `${PAYPAL_SUBSCRIPTION_RETURN_URL}?type=WAQF_ANNUAL&tracking=${encodeURIComponent(trackingId)}`,
+          cancel_url: `${PAYPAL_SUBSCRIPTION_CANCEL_URL}?type=WAQF_ANNUAL&tracking=${encodeURIComponent(trackingId)}`,
+        },
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "PayPal-Request-Id": trackingId,
+        },
+        timeout: 12000,
+      }
+    );
+
+    const subData = subResp.data || {};
+    const subscriptionId = String(subData.id || "").trim();
+    const approvalLink = (subData.links || []).find((l) => l.rel === "approve");
+    if (!subscriptionId || !approvalLink?.href) {
+      throw new functions.https.HttpsError("internal", "PayPal did not return a valid subscription approval link.");
+    }
+
+    const now = Date.now();
+    await upsertSubscriptionRecord(uid, subscriptionId, {
+      planId,
+      type: "WAQF_ANNUAL",
+      tier: "WAQF_PATRON",
+      billingCycle: "ANNUAL",
+      trackingId,
+      currency: planDetails?.currency || null,
+      amount: planDetails?.amountNum || null,
+      status: String(subData.status || "APPROVAL_PENDING").toUpperCase(),
+      customId,
+      environment: paypalEnvironment,
+      createdAt: now,
+    });
+
+    await db.collection("users").doc(uid).set({
+      paypalSubscriptionId: subscriptionId,
+      paypalPlanId: planId,
+      paypalSubscriptionStatus: "APPROVAL_PENDING",
+      updatedAt: now,
+    }, { merge: true });
+
+    return {
+      subscriptionId,
+      approvalUrl: approvalLink.href,
+      status: String(subData.status || "APPROVAL_PENDING").toUpperCase(),
+      planId,
+      type: "WAQF_ANNUAL",
+      trackingId,
+      currency: planDetails?.currency || null,
+      amount: planDetails?.amountNum || null,
+      environment: paypalEnvironment,
+    };
+  } catch (err) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    console.error("createPayPalSubscription failed:", err.response?.data?.message || err.message);
+    throw new functions.https.HttpsError("internal", "Unable to create PayPal subscription.");
+  }
+});
+
+/**
+ * 2e. HTTPS Callable: Verify PayPal subscription status & completed payment directly with PayPal API.
+ * Never trusts client status; requires a verified COMPLETED payment transaction before granting paid tier.
+ */
+exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const uid = context.auth.uid;
+  let subscriptionId = String(data?.subscriptionId || "").trim();
+  if (!subscriptionId) {
+    const userSnap = await db.collection("users").doc(uid).get();
+    subscriptionId = String(userSnap.data()?.paypalSubscriptionId || "").trim();
+  }
+  if (!subscriptionId || !/^[A-Za-z0-9_-]{6,64}$/.test(subscriptionId)) {
+    throw new functions.https.HttpsError("invalid-argument", "Missing or invalid PayPal subscriptionId.");
+  }
+
+  try {
+    const token = await getPayPalAccessToken();
+    const subResp = await axios.get(
+      `${paypalBaseUrl}/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 12000,
+      }
+    );
+
+    const subData = subResp.data || {};
+    const parsedCustom = parsePayPalCustomId(subData.custom_id);
+    if (!parsedCustom.userId || parsedCustom.userId !== uid) {
+      throw new functions.https.HttpsError("permission-denied", "Subscription does not belong to authenticated user.");
+    }
+
+    const planIdMap = buildPayPalPlanIdMap(process.env);
+    const planId = String(subData.plan_id || "").trim();
+    const mappedPlan = planIdMap[planId];
+    if (!mappedPlan) {
+      throw new functions.https.HttpsError("failed-precondition", "Unrecognized PayPal billing plan.");
+    }
+
+    const ppStatus = String(subData.status || "UNKNOWN").toUpperCase();
+    const nextBillingIso = subData.billing_info?.next_billing_time || null;
+    const nextBillingMs = nextBillingIso ? Date.parse(nextBillingIso) : null;
+    const nowMs = Date.now();
+    const rawStartIso = subData.start_time || subData.create_time || "";
+    const parsedStartMs = rawStartIso ? Date.parse(rawStartIso) : NaN;
+    const safeStartMs = Number.isFinite(parsedStartMs)
+      ? Math.min(parsedStartMs, nowMs - 60_000)
+      : (nowMs - 366 * 86400000);
+    const startIso = new Date(safeStartMs).toISOString();
+    const endIso = new Date(nowMs + 86400000).toISOString();
+
+    let verifiedTx = null;
+    try {
+      const txResp = await axios.get(
+        `${paypalBaseUrl}/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}/transactions`,
+        {
+          params: { start_time: startIso, end_time: endIso },
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          timeout: 12000,
+        }
+      );
+      const txs = Array.isArray(txResp.data?.transactions) ? txResp.data.transactions : [];
+      verifiedTx = txs.find((t) => String(t.status || "").toUpperCase() === "COMPLETED") || null;
+    } catch (txErr) {
+      console.warn("Unable to fetch PayPal subscription transactions:", txErr.message);
+    }
+
+    const planDetails = await fetchLivePayPalPlanPricing(planId).catch(() => null);
+    let paymentConfirmed = false;
+    let effectiveStatus = ppStatus === "ACTIVE" ? "ACTIVATED_AWAITING_PAYMENT" : ppStatus;
+    let expiryTimestamp = (nextBillingMs && Number.isFinite(nextBillingMs)) ? nextBillingMs : null;
+
+    if (verifiedTx) {
+      const txAmount = Number(verifiedTx.amount_with_breakdown?.gross_amount?.value || 0);
+      const txCurrency = normalizeCurrency(verifiedTx.amount_with_breakdown?.gross_amount?.currency_code);
+      const priceMatches = Boolean(
+        txCurrency &&
+        txAmount > 0 &&
+        (planDetails
+          ? (txCurrency === planDetails.currency && isValidAmountMatch(txAmount, planDetails.amountNum))
+          : isValidAmountMatch(txAmount, getAuthoritativePrice(mappedPlan.tier, mappedPlan.billingCycle, txCurrency)?.amountNum))
+      );
+
+      if (priceMatches) {
+        const resTx = await applyVerifiedPaymentTransaction({
+          userId: uid,
+          paymentId: String(verifiedTx.id).trim(),
+          provider: "PAYPAL",
+          paymentKind: "SUBSCRIPTION_PERIOD",
+          tier: mappedPlan.tier,
+          billingCycle: mappedPlan.billingCycle,
+          currency: txCurrency,
+          amount: txAmount,
+          autoRenew: ppStatus === "ACTIVE",
+          isRenewal: true,
+          paymentMethod: "PAYPAL",
+          subscriptionId,
+          planId,
+          periodEndMs: expiryTimestamp,
+        });
+        paymentConfirmed = Boolean(resTx.applied || resTx.duplicatePayment);
+        if (paymentConfirmed) {
+          effectiveStatus = ppStatus === "ACTIVE" ? "ACTIVE" : effectiveStatus;
+          if (resTx.expiryTimestamp) expiryTimestamp = resTx.expiryTimestamp;
+        }
+      }
+    }
+
+    await upsertSubscriptionRecord(uid, subscriptionId, {
+      planId,
+      type: mappedPlan.type || "WAQF_ANNUAL",
+      tier: mappedPlan.tier,
+      billingCycle: mappedPlan.billingCycle,
+      trackingId: parsedCustom.trackingId || null,
+      status: effectiveStatus,
+      paypalStatus: ppStatus,
+      paymentConfirmed,
+      currency: planDetails?.currency || null,
+      amount: planDetails?.amountNum || null,
+      nextRenewalTimestamp: expiryTimestamp,
+      lastTransactionId: verifiedTx?.id ? String(verifiedTx.id) : null,
+      lastVerifiedAt: Date.now(),
+    });
+
+    if (ppStatus === "CANCELLED" || ppStatus === "EXPIRED") {
+      await db.collection("users").doc(uid).set({
+        membershipAutoRenew: false,
+        paypalSubscriptionStatus: ppStatus,
+        updatedAt: Date.now(),
+      }, { merge: true });
+    } else if (ppStatus === "SUSPENDED") {
+      await db.collection("users").doc(uid).set({
+        membershipStatus: "SUSPENDED",
+        membershipAutoRenew: false,
+        paypalSubscriptionStatus: ppStatus,
+        updatedAt: Date.now(),
+      }, { merge: true });
+    } else if (!paymentConfirmed) {
+      await db.collection("users").doc(uid).set({
+        paypalSubscriptionId: subscriptionId,
+        paypalPlanId: planId,
+        paypalSubscriptionStatus: effectiveStatus,
+        updatedAt: Date.now(),
+      }, { merge: true });
+    }
+
+    return {
+      subscriptionId,
+      planId,
+      type: mappedPlan.type || "WAQF_ANNUAL",
+      status: effectiveStatus,
+      paypalStatus: ppStatus,
+      paymentConfirmed,
+      currency: planDetails?.currency || null,
+      amount: planDetails?.amountNum || null,
+      nextRenewalTimestamp: expiryTimestamp,
+      autoRenew: ppStatus === "ACTIVE" && paymentConfirmed,
+    };
+  } catch (err) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    console.error("verifyPayPalSubscription failed:", err.response?.data?.message || err.message);
+    throw new functions.https.HttpsError("internal", "Unable to verify PayPal subscription.");
+  }
+});
+
+/**
+ * 2f. HTTP Cloud Function: PayPal Webhook Listener
  * Endpoint: https://<region>-<project-id>.cloudfunctions.net/paypalWebhook
  */
 exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
@@ -955,7 +1367,29 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
     }
 
     const planIdMap = buildPayPalPlanIdMap(process.env);
-    const classified = classifyPayPalWebhookEvent(event, planIdMap);
+    const billingAgreementId = String(event.resource?.billing_agreement_id || "").trim();
+    const incomingPlanId = String(event.resource?.plan_id || "").trim();
+    const hasIncomingCustom = Boolean(event.resource?.custom_id || event.resource?.custom);
+
+    let resolvedSubscription = null;
+    if (billingAgreementId && (!incomingPlanId || !hasIncomingCustom)) {
+      resolvedSubscription = await resolveSubscriptionContextFromBillingAgreement(billingAgreementId);
+    }
+
+    const effectivePlanId = incomingPlanId || String(resolvedSubscription?.planId || "").trim();
+    let livePlanPricing = null;
+    if (
+      String(eventType || "").toUpperCase() === "PAYMENT.SALE.COMPLETED" &&
+      effectivePlanId &&
+      planIdMap[effectivePlanId]
+    ) {
+      livePlanPricing = await fetchLivePayPalPlanPricing(effectivePlanId).catch((err) => {
+        console.warn("Could not fetch live PayPal plan pricing during webhook:", err.message);
+        return null;
+      });
+    }
+
+    const classified = classifyPayPalWebhookEvent(event, planIdMap, livePlanPricing, resolvedSubscription);
     let outcome = classified.action;
 
     if (!classified.valid) {
@@ -969,12 +1403,23 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
         switch (classified.action) {
           case "MARK_ACTIVATED_AWAITING_PAYMENT": {
             // Do NOT activate paid membership on subscription activation alone — require verified payment proof.
+            const nextMs = classified.nextBillingTime ? Date.parse(classified.nextBillingTime) : null;
             await userRecord.ref.set({
               paypalSubscriptionId: classified.subscriptionId || null,
               paypalSubscriptionStatus: "ACTIVATED_AWAITING_PAYMENT",
               ...(classified.planId ? { paypalPlanId: classified.planId } : {}),
               updatedAt: Date.now(),
             }, { merge: true });
+            if (classified.subscriptionId) {
+              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+                planId: classified.planId || WAQF_ANNUAL_PLAN_ID,
+                type: classified.subscriptionType || "WAQF_ANNUAL",
+                trackingId: classified.trackingId || null,
+                status: "ACTIVATED_AWAITING_PAYMENT",
+                paypalStatus: "ACTIVE",
+                ...(nextMs && Number.isFinite(nextMs) ? { nextRenewalTimestamp: nextMs } : {}),
+              });
+            }
             break;
           }
 
@@ -994,19 +1439,51 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
               subscriptionId: classified.subscriptionId,
               planId: classified.planId,
             });
+            if (classified.subscriptionId && (resTx.applied || resTx.duplicatePayment)) {
+              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+                planId: classified.planId || null,
+                type: classified.subscriptionType || (classified.tier === "WAQF_PATRON" && classified.billingCycle === "ANNUAL" ? "WAQF_ANNUAL" : null),
+                tier: classified.tier,
+                billingCycle: classified.billingCycle,
+                trackingId: classified.trackingId || null,
+                currency: classified.currency,
+                amount: classified.amount,
+                status: "ACTIVE",
+                paymentConfirmed: true,
+                lastTransactionId: classified.transactionId,
+                nextRenewalTimestamp: resTx.expiryTimestamp || null,
+              });
+            }
             outcome = resTx.duplicatePayment ? "DUPLICATE_PAYMENT" : (resTx.applied ? "APPLIED" : resTx.reason);
             break;
           }
 
           case "CANCEL_MEMBERSHIP":
           case "SUSPEND_MEMBERSHIP": {
-            await userRecord.ref.set({
-              membershipTier: "STANDARD",
-              membershipStatus: classified.action === "SUSPEND_MEMBERSHIP" ? "SUSPENDED" : "EXPIRED",
+            const now = Date.now();
+            const isCancellation = classified.eventType === "BILLING.SUBSCRIPTION.CANCELLED";
+            const currentExpiry = Number(userRecord.data?.membershipExpiryTimestamp || 0);
+            const keepPaidPeriod = isCancellation && currentExpiry > now;
+            const newStatus = classified.action === "SUSPEND_MEMBERSHIP"
+              ? "SUSPENDED"
+              : (keepPaidPeriod ? "CANCELED_AT_PERIOD_END" : "EXPIRED");
+            const updatePayload = {
+              membershipStatus: newStatus,
               membershipAutoRenew: false,
               paypalSubscriptionStatus: classified.eventType,
-              updatedAt: Date.now(),
-            }, { merge: true });
+              updatedAt: now,
+            };
+            if (!keepPaidPeriod) {
+              updatePayload.membershipTier = "STANDARD";
+            }
+            await userRecord.ref.set(updatePayload, { merge: true });
+            if (classified.subscriptionId) {
+              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+                status: newStatus,
+                paypalStatus: classified.eventType,
+                autoRenew: false,
+              });
+            }
             break;
           }
 
@@ -1025,6 +1502,12 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
                 timestamp: Date.now(),
               }, { merge: true });
             }
+            if (classified.subscriptionId) {
+              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+                status: "PAYMENT_FAILED",
+                lastTransactionId: classified.transactionId || null,
+              });
+            }
             break;
           }
 
@@ -1042,9 +1525,26 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
                 paymentId: classified.transactionId,
                 provider: "PAYPAL",
                 status: "REFUNDED",
+                ...(classified.originalSaleId ? { originalSaleId: classified.originalSaleId } : {}),
                 refundedAt: now,
                 updatedAt: now,
               }, { merge: true });
+            }
+            if (classified.originalSaleId && classified.originalSaleId !== classified.transactionId) {
+              await userRecord.ref.collection("payments").doc(classified.originalSaleId).set({
+                paymentId: classified.originalSaleId,
+                provider: "PAYPAL",
+                status: "REFUNDED",
+                refundTransactionId: classified.transactionId || null,
+                refundedAt: now,
+                updatedAt: now,
+              }, { merge: true });
+            }
+            if (classified.subscriptionId) {
+              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+                status: "REFUNDED",
+                autoRenew: false,
+              });
             }
             break;
           }
@@ -1594,20 +2094,59 @@ exports.cancelMySubscription = functions.https.onCall(async (_data, context) => 
   }
   const uid = context.auth.uid;
   const now = Date.now();
-  await db.collection("users").doc(uid).set({
+  const userRef = db.collection("users").doc(uid);
+  const userSnap = await userRef.get();
+  const paypalSubId = String(userSnap.data()?.paypalSubscriptionId || "").trim();
+  let paypalCanceled = false;
+
+  if (paypalSubId && paypalSubId.startsWith("I-") && paypalClientId && paypalClientSecret) {
+    try {
+      const token = await getPayPalAccessToken();
+      await axios.post(
+        `${paypalBaseUrl}/v1/billing/subscriptions/${encodeURIComponent(paypalSubId)}/cancel`,
+        { reason: "Annulation demandée par le membre depuis IDMuslim." },
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          timeout: 12000,
+        }
+      );
+      paypalCanceled = true;
+      await upsertSubscriptionRecord(uid, paypalSubId, {
+        status: "CANCELED_AT_PERIOD_END",
+        paypalStatus: "CANCELLED",
+        autoRenew: false,
+        canceledAt: now,
+      });
+    } catch (err) {
+      console.error("PayPal subscription cancel API error:", err.response?.data?.message || err.message);
+      throw new functions.https.HttpsError("internal", "Unable to cancel PayPal subscription at provider.");
+    }
+  }
+
+  await userRef.set({
     membershipAutoRenew: false,
     membershipStatus: "CANCELED_AT_PERIOD_END",
+    ...(paypalCanceled ? { paypalSubscriptionStatus: "CANCELLED" } : {}),
     updatedAt: now,
   }, { merge: true });
 
-  await db.collection("users").doc(uid).collection("activity_logs").add({
+  await userRef.collection("activity_logs").add({
     action: "SUBSCRIPTION_CANCEL_REQUESTED",
     status: "CANCELED_AT_PERIOD_END",
+    paypalCanceled,
     timestamp: now,
     source: "CLOUD_FUNCTION_SUBSCRIPTION_SYNC",
   });
 
-  return { canceled: true, membershipAutoRenew: false, membershipStatus: "CANCELED_AT_PERIOD_END" };
+  return {
+    canceled: true,
+    paypalCanceled,
+    membershipAutoRenew: false,
+    membershipStatus: "CANCELED_AT_PERIOD_END",
+  };
 });
 
 exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => {

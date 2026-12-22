@@ -2993,6 +2993,74 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         logActivity("MEMBERSHIP_AUTO_RENEW", "Renouvellement automatique : $autoRenew")
     }
 
+    fun fetchWaqfAnnualPlanDetails(
+        context: Context,
+        onResult: (com.example.payment.PayPalPlanDetailsResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = com.example.payment.PayPalPaymentGateway.getInstance(context)
+                .fetchWaqfAnnualPlanDetails()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
+    fun startPayPalWaqfAnnualSubscription(
+        context: Context,
+        onResult: (com.example.payment.PayPalSubscriptionCreationResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
+            val result = gateway.createWaqfAnnualSubscription()
+            if (result is com.example.payment.PayPalSubscriptionCreationResult.ReadyForApproval) {
+                com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = result.subscriptionId
+                logActivity(
+                    "PAYPAL_SUBSCRIPTION_CREATED",
+                    "Abonnement Waqf annuel initié (${result.planId}) en attente d'approbation PayPal."
+                )
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
+    fun verifyPayPalWaqfSubscription(
+        context: Context,
+        subscriptionId: String? = null,
+        onResult: (com.example.payment.PayPalSubscriptionVerificationResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
+            val result = gateway.verifySubscriptionWithServer(subscriptionId)
+            if (result is com.example.payment.PayPalSubscriptionVerificationResult.Verified) {
+                if (result.paymentConfirmed && result.status.equals("ACTIVE", ignoreCase = true)) {
+                    com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
+                    _membershipTier.value = "WAQF_PATRON"
+                    _membershipBillingCycle.value = "ANNUAL"
+                    _membershipStatus.value = "ACTIVE"
+                    _membershipAutoRenew.value = result.autoRenew
+                    if (result.nextRenewalTimestamp != null && result.nextRenewalTimestamp > 0L) {
+                        _membershipExpiryTimestamp.value = result.nextRenewalTimestamp
+                    }
+                    logActivity(
+                        "PAYPAL_SUBSCRIPTION_VERIFIED",
+                        "Abonnement Waqf annuel confirmé par le serveur (${result.subscriptionId})."
+                    )
+                } else {
+                    _membershipStatus.value = result.status
+                    if (result.status in setOf("CANCELLED", "EXPIRED", "SUSPENDED", "REFUNDED", "PAYMENT_FAILED")) {
+                        com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
+                    }
+                }
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
     fun addWaqfContribution(amount: Float, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             val sessionManager = com.example.network.ApiClient.getSessionManager()
@@ -3018,21 +3086,39 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cancelMembership(onSuccess: () -> Unit = {}) {
+    fun cancelMembership(
+        context: Context? = null,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            val sessionManager = com.example.network.ApiClient.getSessionManager()
-            sessionManager.saveMembershipTier("STANDARD")
-            _membershipTier.value = "STANDARD"
-            logActivity("MEMBERSHIP_CANCEL", "Adhésion rétrogradée au plan Standard")
-
-            val user = FirebaseAuth.getInstance().currentUser
-            if (user != null) {
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
-                    .set(mapOf("membershipTier" to "STANDARD"), com.google.firebase.firestore.SetOptions.merge())
-            }
-
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                onSuccess()
+            val ctx = context
+            if (ctx != null) {
+                val res = com.example.payment.PayPalPaymentGateway.getInstance(ctx)
+                    .cancelSubscriptionWithServer()
+                res.onSuccess { canceled ->
+                    if (canceled) {
+                        _membershipAutoRenew.value = false
+                        _membershipStatus.value = "CANCELED_AT_PERIOD_END"
+                        logActivity("MEMBERSHIP_CANCEL", "Annulation serveur demandée (fin de période).")
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            onSuccess()
+                        }
+                    } else {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            onError("Annulation non confirmée par le serveur.")
+                        }
+                    }
+                }.onFailure {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onError("Impossible d'annuler l'abonnement côté serveur pour le moment.")
+                    }
+                }
+            } else {
+                // Fail closed: clients cannot mutate protected membershipTier directly in Firestore.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    onError("Contexte requis pour appeler la fonction d'annulation serveur.")
+                }
             }
         }
     }

@@ -1,7 +1,10 @@
 package com.example.payment
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
 import com.example.BuildConfig
 import com.example.network.ApiClient
 import com.example.network.SessionManager
@@ -79,23 +82,85 @@ sealed class PayPalPaymentResult {
     object Canceled : PayPalPaymentResult()
 }
 
+sealed class PayPalPlanDetailsResult {
+    data class Loaded(
+        val planId: String,
+        val type: String,
+        val name: String,
+        val currency: String,
+        val amount: Double,
+        val amountStr: String,
+        val intervalUnit: String,
+        val status: String,
+        val environment: String
+    ) : PayPalPlanDetailsResult()
+
+    data class Unavailable(val errorMessage: String) : PayPalPlanDetailsResult()
+}
+
+sealed class PayPalSubscriptionCreationResult {
+    data class ReadyForApproval(
+        val subscriptionId: String,
+        val approvalUrl: String,
+        val status: String,
+        val planId: String,
+        val type: String,
+        val trackingId: String,
+        val currency: String?,
+        val amount: Double?,
+        val environment: String
+    ) : PayPalSubscriptionCreationResult()
+
+    data class Failed(val errorMessage: String) : PayPalSubscriptionCreationResult()
+}
+
+sealed class PayPalSubscriptionVerificationResult {
+    data class Verified(
+        val subscriptionId: String,
+        val planId: String,
+        val type: String,
+        val status: String,
+        val paypalStatus: String,
+        val paymentConfirmed: Boolean,
+        val currency: String?,
+        val amount: Double?,
+        val nextRenewalTimestamp: Long?,
+        val autoRenew: Boolean
+    ) : PayPalSubscriptionVerificationResult()
+
+    data class Failed(val errorMessage: String) : PayPalSubscriptionVerificationResult()
+}
+
 /**
  * PayPal Payment & Subscription Gateway for IDMuslim.
  *
  * Security & Configuration Architecture:
- * - Zero client secrets stored in APK/BuildConfig: only public `PAYPAL_CLIENT_ID` & `PAYPAL_ENVIRONMENT`
- *   exist on device, while `PAYPAL_CLIENT_SECRET` & `PAYPAL_WEBHOOK_ID` remain strictly server-side
- *   in Firebase Cloud Functions (`createPayPalOrder`, `capturePayPalOrder`, `paypalWebhook`).
- * - Pre-validates configuration before loading any Checkout WebView to prevent legacy HostedButtons/USD errors.
- * - Uses EUR exclusively and signs receipts with hardware-backed ECDSA P-256 (`SHA256withECDSA`).
+ * - Zero client secrets stored in APK/BuildConfig: only public `PAYPAL_CLIENT_ID`, `PAYPAL_ENVIRONMENT`,
+ *   and `PAYPAL_WAQF_ANNUAL_PLAN_ID` exist on device, while `PAYPAL_CLIENT_SECRET` & `PAYPAL_WEBHOOK_ID`
+ *   remain strictly server-side in Firebase Cloud Functions.
+ * - Recurring Waqf Annual subscriptions (`P-9AV87381RR863301RNMVOINA`) open PayPal Live approval strictly
+ *   in Chrome Custom Tabs (never inline JS inside Kotlin) and activate ONLY after server-verified payment.
+ * - Uses EUR/USD explicitly and signs receipts with hardware-backed ECDSA P-256 (`SHA256withECDSA`).
  */
 class PayPalPaymentGateway private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "PayPalPaymentGateway"
-        private const val CLOUD_CALL_TIMEOUT_MS = 12_000L
-        const val RETURN_URL = "https://idmuslim.app/paypal/return"
-        const val CANCEL_URL = "https://idmuslim.app/paypal/cancel"
+        private const val CLOUD_CALL_TIMEOUT_MS = 15_000L
+        const val WAQF_ANNUAL_PLAN_ID = "P-9AV87381RR863301RNMVOINA"
+        const val RETURN_URL = "https://idmuslim.app/paypal/subscription/return"
+        const val CANCEL_URL = "https://idmuslim.app/paypal/subscription/cancel"
+
+        fun isTrustedPayPalApprovalUrl(rawUrl: String): Boolean {
+            return try {
+                val uri = java.net.URI(rawUrl.trim())
+                val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+                val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+                scheme == "https" && (host == "paypal.com" || host.endsWith(".paypal.com"))
+            } catch (_: Throwable) {
+                false
+            }
+        }
 
         @Volatile
         private var instance: PayPalPaymentGateway? = null
@@ -671,6 +736,203 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         } catch (e: Throwable) {
             Log.w(TAG, "Cloud Function capturePayPalOrder skipped (${e.javaClass.simpleName})")
             null
+        }
+    }
+
+    /**
+     * Fetches the real Waqf Annual billing plan price & currency from PayPal API via Cloud Functions.
+     * Never invents or simulates a Live price when server credentials are unavailable.
+     */
+    suspend fun fetchWaqfAnnualPlanDetails(): PayPalPlanDetailsResult = withContext(Dispatchers.IO) {
+        if (safeCurrentUser() == null) {
+            return@withContext PayPalPlanDetailsResult.Unavailable("Connectez-vous pour consulter le tarif officiel PayPal du plan Waqf annuel.")
+        }
+        return@withContext try {
+            val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                FirebaseFunctions.getInstance()
+                    .getHttpsCallable("getPayPalPlanDetails")
+                    .call(hashMapOf("subscriptionType" to "WAQF_ANNUAL"))
+                    .awaitTask()
+            } ?: return@withContext PayPalPlanDetailsResult.Unavailable("Délai dépassé lors de la lecture du plan PayPal.")
+
+            val map = result.data as? Map<*, *>
+                ?: return@withContext PayPalPlanDetailsResult.Unavailable("Réponse invalide du serveur PayPal.")
+            val currency = PricingConfig.normalizeCurrency(map["currency"]?.toString())
+                ?: return@withContext PayPalPlanDetailsResult.Unavailable("Devise PayPal non supportée.")
+            val amountNum = (map["amount"] as? Number)?.toDouble()
+                ?: map["amountStr"]?.toString()?.toDoubleOrNull()
+                ?: return@withContext PayPalPlanDetailsResult.Unavailable("Montant du plan PayPal introuvable.")
+
+            PayPalPlanDetailsResult.Loaded(
+                planId = map["planId"]?.toString() ?: WAQF_ANNUAL_PLAN_ID,
+                type = map["type"]?.toString() ?: "WAQF_ANNUAL",
+                name = map["name"]?.toString() ?: "Waqf Patron Annuel",
+                currency = currency,
+                amount = amountNum,
+                amountStr = map["amountStr"]?.toString() ?: String.format(Locale.US, "%.2f", amountNum),
+                intervalUnit = map["intervalUnit"]?.toString() ?: "YEAR",
+                status = map["status"]?.toString() ?: "UNKNOWN",
+                environment = map["environment"]?.toString() ?: "live"
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unable to fetch PayPal plan details (${e.javaClass.simpleName}).")
+            PayPalPlanDetailsResult.Unavailable("Tarif serveur PayPal indisponible (vérifiez la configuration Live des Cloud Functions).")
+        }
+    }
+
+    /**
+     * Requests the Cloud Function `createPayPalSubscription` to create a real PayPal Live subscription
+     * for plan `P-9AV87381RR863301RNMVOINA` and returns a trusted HTTPS PayPal approval URL.
+     */
+    suspend fun createWaqfAnnualSubscription(): PayPalSubscriptionCreationResult = withContext(Dispatchers.IO) {
+        if (safeCurrentUser() == null) {
+            return@withContext PayPalSubscriptionCreationResult.Failed("Veuillez vous connecter avant de souscrire avec PayPal.")
+        }
+        return@withContext try {
+            val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                FirebaseFunctions.getInstance()
+                    .getHttpsCallable("createPayPalSubscription")
+                    .call(hashMapOf("subscriptionType" to "WAQF_ANNUAL"))
+                    .awaitTask()
+            } ?: return@withContext PayPalSubscriptionCreationResult.Failed("Délai dépassé lors de la création de l'abonnement PayPal.")
+
+            val map = result.data as? Map<*, *>
+                ?: return@withContext PayPalSubscriptionCreationResult.Failed("Réponse invalide du serveur.")
+            val subscriptionId = map["subscriptionId"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: return@withContext PayPalSubscriptionCreationResult.Failed("Identifiant d'abonnement PayPal manquant.")
+            val approvalUrl = map["approvalUrl"]?.toString()?.takeIf { isTrustedPayPalApprovalUrl(it) }
+                ?: return@withContext PayPalSubscriptionCreationResult.Failed("Lien d'approbation PayPal invalide ou non sécurisé.")
+
+            PayPalSubscriptionCreationResult.ReadyForApproval(
+                subscriptionId = subscriptionId,
+                approvalUrl = approvalUrl,
+                status = map["status"]?.toString() ?: "APPROVAL_PENDING",
+                planId = map["planId"]?.toString() ?: WAQF_ANNUAL_PLAN_ID,
+                type = map["type"]?.toString() ?: "WAQF_ANNUAL",
+                trackingId = map["trackingId"]?.toString().orEmpty(),
+                currency = PricingConfig.normalizeCurrency(map["currency"]?.toString()),
+                amount = (map["amount"] as? Number)?.toDouble(),
+                environment = map["environment"]?.toString() ?: "live"
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "createPayPalSubscription failed (${e.javaClass.simpleName}).")
+            PayPalSubscriptionCreationResult.Failed("Impossible d'initier l'abonnement PayPal Live. Vérifiez la configuration des Cloud Functions.")
+        }
+    }
+
+    /**
+     * Asks the Cloud Function `verifyPayPalSubscription` to check the subscription status and
+     * require a verified COMPLETED payment transaction directly from PayPal API.
+     */
+    suspend fun verifySubscriptionWithServer(subscriptionId: String? = null): PayPalSubscriptionVerificationResult = withContext(Dispatchers.IO) {
+        if (safeCurrentUser() == null) {
+            return@withContext PayPalSubscriptionVerificationResult.Failed("Utilisateur non authentifié.")
+        }
+        return@withContext try {
+            val payload = hashMapOf<String, Any>()
+            if (!subscriptionId.isNullOrBlank()) {
+                payload["subscriptionId"] = subscriptionId.trim()
+            }
+            val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                FirebaseFunctions.getInstance()
+                    .getHttpsCallable("verifyPayPalSubscription")
+                    .call(payload)
+                    .awaitTask()
+            } ?: return@withContext PayPalSubscriptionVerificationResult.Failed("Délai dépassé lors de la vérification serveur PayPal.")
+
+            val map = result.data as? Map<*, *>
+                ?: return@withContext PayPalSubscriptionVerificationResult.Failed("Réponse invalide lors de la vérification PayPal.")
+            val verifiedSubId = map["subscriptionId"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: return@withContext PayPalSubscriptionVerificationResult.Failed("Identifiant d'abonnement introuvable.")
+
+            val status = map["status"]?.toString() ?: "UNKNOWN"
+            val paymentConfirmed = map["paymentConfirmed"] as? Boolean ?: false
+            val nextRenewal = (map["nextRenewalTimestamp"] as? Number)?.toLong()
+            val autoRenew = map["autoRenew"] as? Boolean ?: false
+
+            if (paymentConfirmed && status.equals("ACTIVE", ignoreCase = true)) {
+                sessionManager.saveMembershipTier("WAQF_PATRON")
+                sessionManager.saveMembershipBillingCycle("ANNUAL")
+                sessionManager.saveMembershipStatus("ACTIVE")
+                sessionManager.saveMembershipAutoRenew(autoRenew)
+                sessionManager.savePaypalSubscriptionId(verifiedSubId)
+                sessionManager.saveLastPaymentMethod("PAYPAL")
+                if (nextRenewal != null && nextRenewal > 0L) {
+                    sessionManager.saveMembershipExpiryTimestamp(nextRenewal)
+                }
+            }
+
+            PayPalSubscriptionVerificationResult.Verified(
+                subscriptionId = verifiedSubId,
+                planId = map["planId"]?.toString() ?: WAQF_ANNUAL_PLAN_ID,
+                type = map["type"]?.toString() ?: "WAQF_ANNUAL",
+                status = status,
+                paypalStatus = map["paypalStatus"]?.toString() ?: status,
+                paymentConfirmed = paymentConfirmed,
+                currency = PricingConfig.normalizeCurrency(map["currency"]?.toString()),
+                amount = (map["amount"] as? Number)?.toDouble(),
+                nextRenewalTimestamp = nextRenewal,
+                autoRenew = autoRenew
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "verifyPayPalSubscription failed (${e.javaClass.simpleName}).")
+            PayPalSubscriptionVerificationResult.Failed("Impossible de vérifier l'abonnement auprès du serveur pour le moment.")
+        }
+    }
+
+    /**
+     * Requests server-side cancellation of the active subscription (calls PayPal API when applicable).
+     */
+    suspend fun cancelSubscriptionWithServer(): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (safeCurrentUser() == null) {
+            return@withContext Result.failure(IllegalStateException("Utilisateur non authentifié."))
+        }
+        return@withContext try {
+            val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                FirebaseFunctions.getInstance()
+                    .getHttpsCallable("cancelMySubscription")
+                    .call(hashMapOf<String, Any>())
+                    .awaitTask()
+            } ?: return@withContext Result.failure(IllegalStateException("Délai dépassé lors de l'annulation."))
+
+            val map = result.data as? Map<*, *>
+            val canceled = map?.get("canceled") as? Boolean ?: false
+            if (canceled) {
+                sessionManager.saveMembershipAutoRenew(false)
+                sessionManager.saveMembershipStatus("CANCELED_AT_PERIOD_END")
+            }
+            Result.success(canceled)
+        } catch (e: Throwable) {
+            Log.w(TAG, "cancelMySubscription failed (${e.javaClass.simpleName}).")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Launches a verified HTTPS PayPal approval URL inside Chrome Custom Tabs styled with
+     * IDMuslim's emerald palette. Never launches non-HTTPS or non-PayPal URLs.
+     */
+    fun openApprovalUrlInCustomTabs(activityOrContext: Context, approvalUrl: String): Boolean {
+        if (!isTrustedPayPalApprovalUrl(approvalUrl)) {
+            Log.e(TAG, "Rejected untrusted PayPal approval URL.")
+            return false
+        }
+        return try {
+            val colorParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(0xFF064E3B.toInt())
+                .build()
+            val intent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colorParams)
+                .setShowTitle(true)
+                .build()
+            if (activityOrContext !is android.app.Activity) {
+                intent.intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            intent.launchUrl(activityOrContext, Uri.parse(approvalUrl))
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "Unable to launch Custom Tabs: ${e.javaClass.simpleName}")
+            false
         }
     }
 

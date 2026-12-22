@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -8,6 +9,7 @@ import androidx.fragment.app.FragmentActivity
 import com.example.network.ApiClient
 import com.example.network.EmailService
 import com.example.nfc.ProfileApduService
+import com.example.payment.PayPalSubscriptionReturnBus
 import com.example.security.BiometricHelper
 import com.example.ui.IDMuslimApp
 import com.google.accompanist.permissions.isGranted
@@ -29,6 +31,7 @@ class MainActivity : FragmentActivity() {
     applyScreenSecurityFlag()
 
     enableEdgeToEdge()
+    handlePayPalReturnIntent(intent)
     setContent {
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
         val permissionState = rememberPermissionState(
@@ -45,6 +48,12 @@ class MainActivity : FragmentActivity() {
     }
   }
 
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handlePayPalReturnIntent(intent)
+  }
+
   override fun onUserInteraction() {
     super.onUserInteraction()
     checkTimeoutAndAuthenticate()
@@ -57,6 +66,28 @@ class MainActivity : FragmentActivity() {
     super.onResume()
     applyScreenSecurityFlag()
     checkTimeoutAndAuthenticate()
+    PayPalSubscriptionReturnBus.awaitingSubscriptionId?.let { subId ->
+      PayPalSubscriptionReturnBus.notifyReturn(subscriptionId = subId, canceled = false)
+    }
+  }
+
+  private fun handlePayPalReturnIntent(incoming: Intent?) {
+    val data = incoming?.data ?: return
+    val isPayPalScheme = data.scheme.equals("idmuslim", ignoreCase = true) &&
+      data.host.equals("paypal", ignoreCase = true)
+    val isPayPalHttps = data.scheme.equals("https", ignoreCase = true) &&
+      data.host.equals("idmuslim.app", ignoreCase = true) &&
+      (data.path?.startsWith("/paypal/subscription/") == true)
+    if (!isPayPalScheme && !isPayPalHttps) return
+
+    val canceled = data.path?.contains("cancel", ignoreCase = true) == true
+    val subscriptionId = data.getQueryParameter("subscription_id")
+    val trackingId = data.getQueryParameter("tracking")
+    PayPalSubscriptionReturnBus.notifyReturn(
+      subscriptionId = subscriptionId,
+      canceled = canceled,
+      trackingId = trackingId
+    )
   }
 
   override fun onPause() {

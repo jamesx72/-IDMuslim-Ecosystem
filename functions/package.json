@@ -11,7 +11,9 @@
     "shell": "firebase functions:shell",
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
-    "logs": "firebase functions:log"
+    "logs": "firebase functions:log",
+    "test": "node --test test/webhooks.test.js",
+    "verify:paypal-live": "node scripts/verify-paypal-live.js"
   },
   "dependencies": {
     "firebase-admin": "^12.0.0",

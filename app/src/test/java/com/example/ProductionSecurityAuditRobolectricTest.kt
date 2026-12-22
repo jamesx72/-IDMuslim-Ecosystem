@@ -243,4 +243,23 @@ class ProductionSecurityAuditRobolectricTest {
         assertNull(cfg.getReferencePrice("EMERALD", "MONTHLY", "CAD"))
         assertNull(cfg.normalizeCurrency("CHF"))
     }
+
+    @Test
+    fun `paypal waqf annual validates trusted approval urls and plan id`() {
+        val gw = com.example.payment.PayPalPaymentGateway
+        assertEquals("P-9AV87381RR863301RNMVOINA", gw.WAQF_ANNUAL_PLAN_ID)
+
+        assertTrue(gw.isTrustedPayPalApprovalUrl("https://www.paypal.com/webapps/billing/subscriptions?ba_token=BA-123"))
+        assertTrue(gw.isTrustedPayPalApprovalUrl("https://paypal.com/checkoutnow?token=abc"))
+        assertFalse(gw.isTrustedPayPalApprovalUrl("http://www.paypal.com/webapps/billing/subscriptions?ba_token=BA-123"))
+        assertFalse(gw.isTrustedPayPalApprovalUrl("https://paypal.com.evil.example/approve"))
+        assertFalse(gw.isTrustedPayPalApprovalUrl("javascript:alert(1)"))
+
+        com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = "I-WAQF-TEST-1"
+        com.example.payment.PayPalSubscriptionReturnBus.notifyReturn(null, canceled = false)
+        assertEquals("I-WAQF-TEST-1", com.example.payment.PayPalSubscriptionReturnBus.pendingReturn.value?.subscriptionId)
+        com.example.payment.PayPalSubscriptionReturnBus.consume()
+        assertNull(com.example.payment.PayPalSubscriptionReturnBus.pendingReturn.value)
+        com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
+    }
 }

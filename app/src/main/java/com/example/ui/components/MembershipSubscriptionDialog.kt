@@ -603,39 +603,48 @@ fun MembershipSubscriptionDialog(
                                             )
                                         }
                                         PaymentMethod.PAYPAL -> {
-                                            PayPalPaymentConfigForm(
-                                                activePrice = activePrice,
-                                                payPalEmail = payPalEmail,
-                                                payPalEmailError = payPalEmailError,
-                                                payPalInstallment4X = payPalInstallment4X,
-                                                onEmailChange = { payPalEmail = it; payPalEmailError = null },
-                                                onToggleInstallment = { payPalInstallment4X = it },
-                                                onDirectHostedApproved = { approvedOrderId, returnedEmail ->
-                                                    isProcessingPayment = true
-                                                    processingPhase = "Finalisation PayPal & signature ECC du reçu..."
-                                                    val cycleStr = if (isAnnualBilling) "ANNUAL" else "MONTHLY"
-                                                    val isRenewal = !currentTier.equals("STANDARD", ignoreCase = true)
-                                                    viewModel.finalizePayPalWebCheckout(
-                                                        context = context,
-                                                        orderOrSubId = approvedOrderId,
-                                                        payerEmail = returnedEmail.ifBlank { payPalEmail },
-                                                        tier = selectedPlan.id,
-                                                        billingCycle = cycleStr,
-                                                        amountEur = activePrice,
-                                                        isRenewal = isRenewal,
-                                                        installment4X = payPalInstallment4X
-                                                    ) { res ->
-                                                        isProcessingPayment = false
-                                                        when (res) {
-                                                            is com.example.payment.PayPalPaymentResult.Success -> showPaymentSuccess = true
-                                                            is com.example.payment.PayPalPaymentResult.Failed ->
-                                                                Toast.makeText(context, res.errorMessage, Toast.LENGTH_LONG).show()
-                                                            is com.example.payment.PayPalPaymentResult.Canceled ->
-                                                                Toast.makeText(context, "Paiement PayPal annulé.", Toast.LENGTH_SHORT).show()
+                                            if (selectedPlan == MembershipPlan.WAQF_PATRON && isAnnualBilling) {
+                                                WaqfPayPalSubscriptionCard(
+                                                    viewModel = viewModel,
+                                                    onSubscriptionConfirmed = {
+                                                        showPaymentSuccess = true
+                                                    }
+                                                )
+                                            } else {
+                                                PayPalPaymentConfigForm(
+                                                    activePrice = activePrice,
+                                                    payPalEmail = payPalEmail,
+                                                    payPalEmailError = payPalEmailError,
+                                                    payPalInstallment4X = payPalInstallment4X,
+                                                    onEmailChange = { payPalEmail = it; payPalEmailError = null },
+                                                    onToggleInstallment = { payPalInstallment4X = it },
+                                                    onDirectHostedApproved = { approvedOrderId, returnedEmail ->
+                                                        isProcessingPayment = true
+                                                        processingPhase = "Finalisation PayPal & signature ECC du reçu..."
+                                                        val cycleStr = if (isAnnualBilling) "ANNUAL" else "MONTHLY"
+                                                        val isRenewal = !currentTier.equals("STANDARD", ignoreCase = true)
+                                                        viewModel.finalizePayPalWebCheckout(
+                                                            context = context,
+                                                            orderOrSubId = approvedOrderId,
+                                                            payerEmail = returnedEmail.ifBlank { payPalEmail },
+                                                            tier = selectedPlan.id,
+                                                            billingCycle = cycleStr,
+                                                            amountEur = activePrice,
+                                                            isRenewal = isRenewal,
+                                                            installment4X = payPalInstallment4X
+                                                        ) { res ->
+                                                            isProcessingPayment = false
+                                                            when (res) {
+                                                                is com.example.payment.PayPalPaymentResult.Success -> showPaymentSuccess = true
+                                                                is com.example.payment.PayPalPaymentResult.Failed ->
+                                                                    Toast.makeText(context, res.errorMessage, Toast.LENGTH_LONG).show()
+                                                                is com.example.payment.PayPalPaymentResult.Canceled ->
+                                                                    Toast.makeText(context, "Paiement PayPal annulé.", Toast.LENGTH_SHORT).show()
+                                                            }
                                                         }
                                                     }
-                                                }
-                                            )
+                                                )
+                                            }
                                         }
                                         PaymentMethod.CRYPTO -> {
                                             CryptoPaymentConfigForm(
@@ -696,9 +705,16 @@ fun MembershipSubscriptionDialog(
                                 OutlinedButton(
                                     onClick = {
                                         HapticHelper.performClick(context, haptic)
-                                        viewModel.cancelMembership {
-                                            onDismiss()
-                                        }
+                                        viewModel.cancelMembership(
+                                            context = context,
+                                            onSuccess = {
+                                                Toast.makeText(context, "Annulation serveur confirmée.", Toast.LENGTH_SHORT).show()
+                                                onDismiss()
+                                            },
+                                            onError = { err ->
+                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                            }
+                                        )
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -708,8 +724,18 @@ fun MembershipSubscriptionDialog(
                                 ) {
                                     Icon(Icons.Default.ArrowDownward, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Revenir au plan Standard Gratuit")
+                                    Text("Arrêter le renouvellement")
                                 }
+                            }
+                        } else if (selectedPlan == MembershipPlan.WAQF_PATRON && isAnnualBilling && selectedPaymentMethod == PaymentMethod.PAYPAL) {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text("Fermer")
                             }
                         } else {
                             // Premium / Waqf Upgrade Button
