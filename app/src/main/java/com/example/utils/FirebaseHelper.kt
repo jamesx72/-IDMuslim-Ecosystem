@@ -7,9 +7,104 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 
 object FirebaseHelper {
+    private const val TAG = "FirebaseHelper"
+
+    private val apiKeyRegex = Regex("^AIza[A-Za-z0-9_-]{31,41}$")
+    private val appIdRegex = Regex("^1:\\d+:(android|web|ios):[A-Za-z0-9]+$")
+    private val projectIdRegex = Regex("^[a-z][a-z0-9-]{4,29}$")
+    private val digitsOnlyRegex = Regex("^\\d+$")
+
+    fun isValidFirebaseApiKey(apiKey: String): Boolean =
+        apiKey.isNotBlank() &&
+            !apiKey.contains("YOUR_FIREBASE", ignoreCase = true) &&
+            apiKeyRegex.matches(apiKey.trim())
+
+    fun isValidFirebaseAppId(appId: String): Boolean =
+        appId.isNotBlank() &&
+            !appId.contains("YOUR_FIREBASE", ignoreCase = true) &&
+            appIdRegex.matches(appId.trim())
+
+    fun isValidFirebaseProjectId(projectId: String): Boolean =
+        projectId.isNotBlank() &&
+            !projectId.contains("YOUR_FIREBASE", ignoreCase = true) &&
+            projectIdRegex.matches(projectId.trim())
+
+    /**
+     * Validates Firebase client configuration without ever printing or exposing secret values.
+     * Returns localized human-readable diagnostic lines when a field is missing or misformatted.
+     */
+    fun diagnoseConfiguration(
+        apiKey: String,
+        appId: String,
+        projectId: String,
+        language: String = "fr"
+    ): List<String> {
+        val isFrench = language.equals("fr", ignoreCase = true)
+        val trimmedKey = apiKey.trim()
+        val trimmedAppId = appId.trim()
+        val trimmedProjectId = projectId.trim()
+        val issues = mutableListOf<String>()
+
+        if (!isValidFirebaseApiKey(trimmedKey)) {
+            when {
+                trimmedKey.isBlank() || trimmedKey.contains("YOUR_FIREBASE", ignoreCase = true) ->
+                    issues.add(
+                        if (isFrench) "FIREBASE_API_KEY est manquant (attendu : clé API Firebase commençant par AIza...)."
+                        else "FIREBASE_API_KEY is missing (expected: Firebase API key starting with AIza...)."
+                    )
+                trimmedKey.length in 80..95 && trimmedKey.startsWith("B") ->
+                    issues.add(
+                        if (isFrench) "FIREBASE_API_KEY semble être une clé publique Web Push (VAPID, ${trimmedKey.length} car.) au lieu de la clé API Firebase (39 car., commence par AIza...)."
+                        else "FIREBASE_API_KEY looks like a Web Push VAPID public key (${trimmedKey.length} chars) instead of the Firebase API key (39 chars, starts with AIza...)."
+                    )
+                else ->
+                    issues.add(
+                        if (isFrench) "FIREBASE_API_KEY a un format invalide (attendu : clé API Firebase commençant par AIza..., ~39 caractères)."
+                        else "FIREBASE_API_KEY has an invalid format (expected: Firebase API key starting with AIza..., ~39 characters)."
+                    )
+            }
+        }
+
+        if (!isValidFirebaseAppId(trimmedAppId)) {
+            when {
+                trimmedAppId.isBlank() || trimmedAppId.contains("YOUR_FIREBASE", ignoreCase = true) ->
+                    issues.add(
+                        if (isFrench) "FIREBASE_APP_ID est manquant (attendu : 1:<numéro>:android:<hash>)."
+                        else "FIREBASE_APP_ID is missing (expected: 1:<number>:android:<hash>)."
+                    )
+                digitsOnlyRegex.matches(trimmedAppId) ->
+                    issues.add(
+                        if (isFrench) "FIREBASE_APP_ID contient uniquement un numéro de projet / Sender ID au lieu de l'App ID complet (1:<numéro>:android:<hash>)."
+                        else "FIREBASE_APP_ID contains only a project number / Sender ID instead of the full App ID (1:<number>:android:<hash>)."
+                    )
+                else ->
+                    issues.add(
+                        if (isFrench) "FIREBASE_APP_ID a un format invalide (attendu : 1:<numéro>:android:<hash>)."
+                        else "FIREBASE_APP_ID has an invalid format (expected: 1:<number>:android:<hash>)."
+                    )
+            }
+        }
+
+        if (!isValidFirebaseProjectId(trimmedProjectId)) {
+            issues.add(
+                if (isFrench) "FIREBASE_PROJECT_ID est manquant ou invalide."
+                else "FIREBASE_PROJECT_ID is missing or invalid."
+            )
+        }
+
+        return issues
+    }
+
+    fun getConfigurationIssues(language: String = "fr"): List<String> = diagnoseConfiguration(
+        apiKey = BuildConfig.FIREBASE_API_KEY,
+        appId = BuildConfig.FIREBASE_APP_ID,
+        projectId = BuildConfig.FIREBASE_PROJECT_ID,
+        language = language
+    )
+
     fun initialize(context: Context) {
         if (FirebaseApp.getApps(context).isNotEmpty()) {
-            Log.d("FirebaseHelper", "FirebaseApp already initialized.")
+            Log.d(TAG, "FirebaseApp already initialized.")
             return
         }
 
@@ -17,11 +112,12 @@ object FirebaseHelper {
         val appId = BuildConfig.FIREBASE_APP_ID.trim()
         val projectId = BuildConfig.FIREBASE_PROJECT_ID.trim()
 
-        if (apiKey.isBlank() || apiKey.contains("YOUR_FIREBASE", ignoreCase = true) ||
-            appId.isBlank() || appId.contains("YOUR_FIREBASE", ignoreCase = true) ||
-            projectId.isBlank() || projectId.contains("YOUR_FIREBASE", ignoreCase = true)
-        ) {
-            Log.w("FirebaseHelper", "Firebase configuration missing in Secrets/.env; skipping initialization (no dummy key embedded).")
+        val issues = diagnoseConfiguration(apiKey, appId, projectId, language = "en")
+        if (issues.isNotEmpty()) {
+            Log.w(
+                TAG,
+                "Skipping Firebase initialization due to invalid Secrets/.env configuration: ${issues.joinToString(" | ")}"
+            )
             return
         }
 
@@ -33,9 +129,9 @@ object FirebaseHelper {
                 .setStorageBucket("$projectId.firebasestorage.app")
                 .build()
             FirebaseApp.initializeApp(context, options)
-            Log.d("FirebaseHelper", "FirebaseApp initialized successfully.")
+            Log.d(TAG, "FirebaseApp initialized successfully.")
         } catch (e: Exception) {
-            Log.e("FirebaseHelper", "Error initializing Firebase: ${e.javaClass.simpleName}")
+            Log.e(TAG, "Error initializing Firebase: ${e.javaClass.simpleName}")
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.viewmodels.EventViewModel
@@ -1682,7 +1683,7 @@ fun SettingsScreen(
             // Guide & Découverte / Interactive Coach-Mark Tutorial
             var showCoachMarkOverlay by remember { mutableStateOf(false) }
             Text(
-                text = "Guide & Découverte",
+                text = if (language == "fr") "Guide & Découverte" else "Guide & Discovery",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -1890,12 +1891,19 @@ fun SettingsScreen(
 
 @Composable
 fun LanguageOption(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable { onClick() }
+            .padding(end = 8.dp)
+            .testTag("language_option_${label.lowercase()}")
+    ) {
         RadioButton(
             selected = selected,
             onClick = onClick
         )
-        Text(text = label, modifier = Modifier.padding(start = 4.dp))
+        Text(text = label, modifier = Modifier.padding(start = 2.dp))
     }
 }
 

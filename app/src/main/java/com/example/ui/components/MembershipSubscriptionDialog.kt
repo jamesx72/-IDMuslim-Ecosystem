@@ -618,6 +618,7 @@ fun MembershipSubscriptionDialog(
                                                     payPalInstallment4X = payPalInstallment4X,
                                                     onEmailChange = { payPalEmail = it; payPalEmailError = null },
                                                     onToggleInstallment = { payPalInstallment4X = it },
+                                                    language = language,
                                                     onDirectHostedApproved = { approvedOrderId, returnedEmail ->
                                                         isProcessingPayment = true
                                                         processingPhase = "Finalisation PayPal & signature ECC du reçu..."
@@ -882,6 +883,7 @@ fun MembershipSubscriptionDialog(
             hostedButtonId = ppCheckout.hostedButtonId,
             currency = ppCheckout.currency,
             installment4X = ppCheckout.installment4X,
+            language = language,
             onDismiss = { pendingPayPalCheckout = null },
             onApproved = { approvedOrderId, returnedEmail ->
                 pendingPayPalCheckout = null
@@ -1224,6 +1226,7 @@ fun PayPalPaymentConfigForm(
     payPalInstallment4X: Boolean,
     onEmailChange: (String) -> Unit,
     onToggleInstallment: (Boolean) -> Unit,
+    language: String = "fr",
     onDirectHostedApproved: ((approvedOrderId: String, payerEmail: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -1282,6 +1285,7 @@ fun PayPalPaymentConfigForm(
                 description = "Abonnement IDMuslim (${audit.currency})",
                 hostedButtonId = audit.hostedButtonId,
                 currency = audit.currency,
+                language = language,
                 onApproved = onDirectHostedApproved
             )
         }

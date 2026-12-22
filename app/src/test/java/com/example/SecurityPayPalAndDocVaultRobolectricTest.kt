@@ -63,7 +63,7 @@ class SecurityPayPalAndDocVaultRobolectricTest {
     }
 
     @Test
-    fun `paypal gateway validates hosted buttons configuration and generates error-free checkout script`() = runBlocking {
+    fun `paypal gateway validates hosted buttons configuration for custom tabs without inline js`() = runBlocking {
         val gateway = PayPalPaymentGateway.getInstance(context)
         val audit = gateway.auditConfiguration()
         assertTrue(audit.isReadyWithoutError)
@@ -72,45 +72,18 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         assertEquals("USD", audit.currency)
         assertTrue(audit.clientIdConfigured)
 
-        // Generated Hosted Buttons HTML must preserve exact SDK parameters and button ID
-        val hostedHtml = gateway.buildHostedButtonsSdkHtml(
-            clientId = BuildConfig.PAYPAL_CLIENT_ID,
-            hostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID,
-            currency = BuildConfig.PAYPAL_CURRENCY,
-            disableVenmo = true,
-            description = "IDMuslim EMERALD ANNUAL"
-        )
-        assertTrue(hostedHtml.contains("client-id=BAAKaiX0BuX6gNTkF2kNzlIXvR4xp5y9gaP4BHNdYpd6WaX_LZoVVACXAEuYIqCil4-dzwZe6iqeipYKKI"))
-        assertTrue(hostedHtml.contains("components=hosted-buttons"))
-        assertTrue(hostedHtml.contains("disable-funding=venmo"))
-        assertTrue(hostedHtml.contains("currency=USD"))
-        assertTrue(hostedHtml.contains("paypal-container-WDB6DJYF7QW6E"))
-        assertTrue(hostedHtml.contains("paypal.HostedButtons"))
-        assertTrue(hostedHtml.contains("hostedButtonId: \"WDB6DJYF7QW6E\""))
-        assertEquals(
-            "https://www.paypal.com/ncp/payment/WDB6DJYF7QW6E",
-            gateway.buildDirectHostedPaymentUrl(BuildConfig.PAYPAL_HOSTED_BUTTON_ID)
-        )
+        // Direct Hosted Payment URL must strictly target https://www.paypal.com
+        val directUrl = gateway.buildDirectHostedPaymentUrl(BuildConfig.PAYPAL_HOSTED_BUTTON_ID)
+        assertEquals("https://www.paypal.com/ncp/payment/WDB6DJYF7QW6E", directUrl)
+        assertTrue(PayPalPaymentGateway.isTrustedPayPalApprovalUrl(directUrl))
+        assertFalse(PayPalPaymentGateway.isTrustedPayPalApprovalUrl("http://www.paypal.com/ncp/payment/WDB6DJYF7QW6E"))
+        assertFalse(PayPalPaymentGateway.isTrustedPayPalApprovalUrl("https://evil.example.com/paypal"))
 
-        val compactHtml = gateway.buildHostedButtonsSdkHtml(
-            clientId = BuildConfig.PAYPAL_CLIENT_ID,
-            hostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID,
-            currency = BuildConfig.PAYPAL_CURRENCY,
-            disableVenmo = true,
-            compactEmbed = true
-        )
-        assertTrue(compactHtml.contains("<div id=\"paypal-container-WDB6DJYF7QW6E\"></div>"))
-        assertTrue(compactHtml.contains("onContentHeight"))
-
-        // Standard SDK v5 HTML remains functional for non-hosted REST client IDs
-        val safeHtml = gateway.buildSafeCheckoutSdkHtml(
-            clientId = "sb-test-client-id-123456",
-            amountEur = 29.90,
-            description = "IDMuslim EMERALD ANNUAL",
-            installment4X = true
-        )
-        assertTrue(safeHtml.contains("currency=EUR"))
-        assertTrue(safeHtml.contains("enable-funding=paylater"))
+        // Legacy HTML SDK builders must be gone (all PayPal flows use Chrome Custom Tabs)
+        val methodNames = PayPalPaymentGateway::class.java.methods.map { it.name }.toSet()
+        assertFalse(methodNames.contains("buildHostedButtonsSdkHtml"))
+        assertFalse(methodNames.contains("buildSafeCheckoutSdkHtml"))
+        assertTrue(methodNames.contains("openHostedButtonInCustomTabs"))
 
         // Invalid email rejected cleanly
         val invalid = gateway.prepareSubscriptionPayment(
@@ -287,4 +260,86 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         assertFalse(diskFile.exists())
         assertTrue(repository.allEncryptedFiles.first().isEmpty())
     }
+
+    @Test
+    fun `api24 hijri conversion and verification portal base64url round trip cleanly`() {
+        val (hYear, hMonth, hDay) = com.example.ui.components.gregorianToHijri(2026, 6, 13)
+        assertTrue("Expected Hijri year in 1447..1448, got $hYear", hYear in 1447..1448)
+        assertTrue("Expected Hijri month in 1..12, got $hMonth", hMonth in 1..12)
+        assertTrue("Expected Hijri day in 1..30, got $hDay", hDay in 1..30)
+
+        val generated = com.example.utils.VerificationPortalHelper.generatePortalUrl(
+            memberId = "IDM-TEST24",
+            fullName = "Amina Test",
+            verificationStatus = "VERIFIED",
+            durationSeconds = 900L
+        )
+        assertTrue(generated.url.startsWith("https://verify.idmuslim.org/portal?t="))
+        val parsed = com.example.utils.VerificationPortalHelper.parseVerificationUrl(generated.url)
+        assertNotNull(parsed)
+        assertEquals("IDM-TEST24", parsed!!.memberId)
+        assertEquals("Amina Test", parsed.fullName)
+    }
+
+    @Test
+    fun `refreshed emerald cards switch labels between french and english`() {
+        composeTestRule.setContent {
+            IDMuslimTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.IslamicDateHeader(language = "en")
+                    com.example.ui.components.PayPalHostedCheckoutCard(
+                        language = "en",
+                        onApproved = { _, _ -> }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("islamic_date_card").assertExists()
+        composeTestRule.onNodeWithText("HIJRI DATE").assertExists()
+        composeTestRule.onNodeWithText("Adjust").assertExists()
+        composeTestRule.onNodeWithTag("paypal_hosted_checkout_card").assertExists()
+    }
+
+    @Test
+    fun `firebase helper rejects vapid key and sender id and accepts valid format`() {
+        val fakeVapidKey = "B" + "A".repeat(86)
+        val numericSenderId = "123456789012"
+        val badIssues = com.example.utils.FirebaseHelper.diagnoseConfiguration(
+            apiKey = fakeVapidKey,
+            appId = numericSenderId,
+            projectId = "my-sample-app",
+            language = "en"
+        )
+        assertEquals(2, badIssues.size)
+        assertTrue(badIssues.any { it.contains("VAPID") })
+        assertTrue(badIssues.any { it.contains("Sender ID") })
+
+        val validSyntheticKey = "AIza" + "X".repeat(35)
+        val validSyntheticAppId = "1:123456789012:android:abcdef1234567890"
+        val okIssues = com.example.utils.FirebaseHelper.diagnoseConfiguration(
+            apiKey = validSyntheticKey,
+            appId = validSyntheticAppId,
+            projectId = "my-sample-app",
+            language = "en"
+        )
+        assertTrue("Expected no issues for valid synthetic format, got $okIssues", okIssues.isEmpty())
+    }
+
+    @Test
+    fun `auth screen renders configuration error card safely without firebase app`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        assertTrue(com.google.firebase.FirebaseApp.getApps(app).isEmpty())
+        composeTestRule.setContent {
+            IDMuslimTheme {
+                com.example.ui.screens.AuthScreen(language = "en", onAuthSuccess = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("firebase_config_error_card").assertExists()
+        composeTestRule.onNodeWithText("Firebase configuration required").assertExists()
+    }
 }
+
+
+

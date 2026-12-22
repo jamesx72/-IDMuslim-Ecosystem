@@ -525,18 +525,20 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             _isOnline.value = true
         }
 
-        try {
-            FirebaseAuth.getInstance().addAuthStateListener { auth ->
-                if (auth.currentUser != null) {
-                    setupRealtimeIdentitySync()
-                    setupRealtimeSecurityStatusListener()
-                } else {
-                    stopRealtimeIdentitySync()
-                    stopRealtimeSecurityStatusListener()
+        if (com.google.firebase.FirebaseApp.getApps(application).isNotEmpty()) {
+            try {
+                FirebaseAuth.getInstance().addAuthStateListener { auth ->
+                    if (auth.currentUser != null) {
+                        setupRealtimeIdentitySync()
+                        setupRealtimeSecurityStatusListener()
+                    } else {
+                        stopRealtimeIdentitySync()
+                        stopRealtimeSecurityStatusListener()
+                    }
                 }
+            } catch (e: Throwable) {
+                android.util.Log.w("EventViewModel", "Firebase auth listener registration skipped: ${e.message}")
             }
-        } catch (e: Throwable) {
-            android.util.Log.w("EventViewModel", "Firebase auth listener registration skipped: ${e.message}")
         }
 
         refreshLocalBackupList(application)
@@ -761,6 +763,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setupRealtimeSecurityStatusListener() {
+        if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) return
         val user = FirebaseAuth.getInstance().currentUser ?: return
         securityStatusListenerRegistration?.remove()
         securityStatusListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
@@ -831,6 +834,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setupRealtimeIdentitySync() {
         if (!_isBackgroundSyncEnabled.value) return
+        if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) return
         val user = FirebaseAuth.getInstance().currentUser ?: return
 
         // 1. Listen to Public Profile (users/{uid})
@@ -1578,8 +1582,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateLanguage(lang: String) {
-        com.example.network.ApiClient.getSessionManager().saveLanguage(lang)
-        _language.value = lang
+        val cleanLang = lang.trim().lowercase(java.util.Locale.ROOT).ifBlank { "fr" }
+        com.example.network.ApiClient.getSessionManager().saveLanguage(cleanLang)
+        _language.value = cleanLang
+        val targetLocale = when (cleanLang) {
+            "fr" -> java.util.Locale.FRENCH
+            "en" -> java.util.Locale.ENGLISH
+            else -> java.util.Locale.forLanguageTag(cleanLang)
+        }
+        java.util.Locale.setDefault(targetLocale)
     }
 
     fun updatePrayerNotifications(enabled: Boolean) {

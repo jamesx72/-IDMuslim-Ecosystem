@@ -101,8 +101,13 @@ fun IDMuslimApp(startRoute: String = "auth") {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
 
+    val context = LocalContext.current
     var isAdminOrModerator by remember { mutableStateOf(false) }
-    DisposableEffect(Unit) {
+    DisposableEffect(context) {
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            isAdminOrModerator = false
+            return@DisposableEffect onDispose {}
+        }
         val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
         val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { firebaseAuth ->
             val user = firebaseAuth.currentUser
@@ -132,7 +137,6 @@ fun IDMuslimApp(startRoute: String = "auth") {
     }
 
     val showBottomNav = currentDestination?.route in visibleBottomNavItems.map { it.route }
-    val context = LocalContext.current
     val eventViewModel: EventViewModel = viewModel(
         factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context.applicationContext as Application)
     )
@@ -233,7 +237,8 @@ fun IDMuslimApp(startRoute: String = "auth") {
                 ) {
                     composable(Screen.Splash.route) {
                         SplashScreen(onSplashFinished = {
-                            val isUserLoggedIn = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null
+                            val isUserLoggedIn = com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() &&
+                                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null
                             if (isUserLoggedIn) {
                                 navController.navigate(Screen.Profile.route) {
                                     popUpTo(Screen.Splash.route) { inclusive = true }

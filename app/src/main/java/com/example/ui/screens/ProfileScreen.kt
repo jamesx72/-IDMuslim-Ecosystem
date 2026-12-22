@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Divider
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -5102,6 +5103,7 @@ fun PayPalWebView(
     hostedButtonId: String? = null,
     currency: String? = null,
     installment4X: Boolean = false,
+    language: String = "fr",
     onDismiss: () -> Unit,
     onApproved: (approvedOrderId: String, payerEmail: String) -> Unit = { _, _ -> },
     onSuccess: () -> Unit
@@ -5109,494 +5111,216 @@ fun PayPalWebView(
     val context = androidx.compose.ui.platform.LocalContext.current
     val gateway = remember(context) { com.example.payment.PayPalPaymentGateway.getInstance(context) }
     val audit = remember { gateway.auditConfiguration() }
+    val isFrench = language.equals("fr", ignoreCase = true)
     val effectiveButtonId = remember(hostedButtonId, audit.hostedButtonId) {
         hostedButtonId?.takeIf { it.isNotBlank() } ?: audit.hostedButtonId
     }
     val effectiveCurrency = remember(currency, audit.currency) {
         currency?.takeIf { it.isNotBlank() } ?: audit.currency
     }
-    val isHostedButtonFlow = remember(audit.mode, effectiveButtonId, approvalUrl) {
-        approvalUrl.isNullOrBlank() &&
-            (audit.mode == com.example.payment.PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT ||
-                effectiveButtonId.isNotBlank())
-    }
-
-    var webLoadError by remember { mutableStateOf<String?>(null) }
-    var isWebLoading by remember { mutableStateOf(audit.clientIdConfigured || approvalUrl != null) }
-    var popupWebView by remember { mutableStateOf<android.webkit.WebView?>(null) }
-    var hasInteractedWithPayPal by remember { mutableStateOf(false) }
-
-    fun openExternalPayPalCheckout(targetUrl: String) {
-        hasInteractedWithPayPal = true
-        try {
-            val extras = android.os.Bundle().apply {
-                putBinder("android.support.customtabs.extra.SESSION", null)
-            }
-            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(targetUrl)).apply {
-                putExtras(extras)
-                putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", android.graphics.Color.parseColor("#003087"))
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            webLoadError = "Aucun navigateur compatible trouvé pour ouvrir PayPal : ${e.localizedMessage ?: "erreur"}"
+    val targetUrl = remember(approvalUrl, effectiveButtonId) {
+        when {
+            !approvalUrl.isNullOrBlank() && com.example.payment.PayPalPaymentGateway.isTrustedPayPalApprovalUrl(approvalUrl) -> approvalUrl
+            effectiveButtonId.isNotBlank() -> gateway.buildDirectHostedPaymentUrl(effectiveButtonId)
+            else -> null
         }
     }
 
-    fun isPayPalSuccessUrl(url: String): Boolean {
-        val lower = url.lowercase(java.util.Locale.ROOT)
-        return url.startsWith(com.example.payment.PayPalPaymentGateway.RETURN_URL) ||
-            lower.contains("/ncp/payment/") && lower.contains("/receipt") ||
-            lower.contains("/checkoutnow/success") ||
-            lower.contains("checkout/thankyou") ||
-            (lower.contains("paypal.com") && lower.contains("payerid="))
+    var launchError by remember { mutableStateOf<String?>(null) }
+    var hasOpenedCustomTab by remember { mutableStateOf(false) }
+
+    fun openInCustomTabs() {
+        val url = targetUrl ?: return
+        launchError = null
+        val ok = gateway.openApprovalUrlInCustomTabs(context, url)
+        if (ok) {
+            hasOpenedCustomTab = true
+        } else {
+            launchError = if (isFrench) {
+                "Aucun navigateur sécurisé (Chrome Custom Tabs) n'a pu être ouvert."
+            } else {
+                "No secure browser (Chrome Custom Tabs) could be opened."
+            }
+        }
     }
 
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(
-            usePlatformDefaultWidth = false
-        )
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
         androidx.compose.material3.Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = Color.White,
+            border = BorderStroke(
+                1.5.dp,
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color(0xFF059669), Color(0xFFFDE68A), Color(0xFFD97706))
+                )
+            ),
+            shadowElevation = 12.dp
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(Color(0xFF064E3B), Color(0xFF047857))
+                            )
+                        )
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
                 ) {
-                    androidx.compose.material3.IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Fermer")
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Paiement PayPal Sécurisé",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val currencySymbol = if (effectiveCurrency == "USD") "$" else "€"
-                        Text(
-                            text = if (isHostedButtonFlow) {
-                                "PayPal Hosted Checkout • $effectiveCurrency"
-                            } else {
-                                "${String.format(java.util.Locale.US, "%.2f", amountEur)} $currencySymbol • ${audit.environment.uppercase()}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    if (!audit.clientIdConfigured && approvalUrl == null) {
-                        Text(
-                            text = "Non configuré",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    } else if (isHostedButtonFlow && effectiveButtonId.isNotBlank()) {
-                        androidx.compose.material3.IconButton(
-                            onClick = { openExternalPayPalCheckout(gateway.buildDirectHostedPaymentUrl(effectiveButtonId)) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("paypal_open_browser_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Public,
-                                contentDescription = "Ouvrir PayPal dans Chrome",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(48.dp))
-                    }
-                }
-
-                HorizontalDivider()
-
-                if (!audit.clientIdConfigured && approvalUrl == null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFF0079C1).copy(alpha = 0.14f),
-                            modifier = Modifier.size(72.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("P", color = Color(0xFF003087), fontWeight = FontWeight.Black, fontSize = 32.sp)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "Passerelle PayPal Sandbox Prête",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Aucun Client ID PayPal Live n'est encore défini dans les Secrets AI Studio (PAYPAL_CLIENT_ID). Utilisez le règlement Sandbox vérifié ci-dessous sans erreur de configuration :",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(description, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = "Montant : ${String.format(java.util.Locale.US, "%.2f", amountEur)} EUR",
-                                    color = Color(0xFF003087),
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = "Signature de reçu ECDSA P-256 + synchronisation Firestore incluses",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(22.dp))
-                        Text(
-                            text = "Paiement PayPal non disponible tant que les identifiants serveur ne sont pas configurés.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                    }
-                } else {
-                    if (isWebLoading) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-
-                    webLoadError?.let { err ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Information PayPal : $err",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (effectiveButtonId.isNotBlank()) {
-                                        Button(
-                                            onClick = {
-                                                openExternalPayPalCheckout(gateway.buildDirectHostedPaymentUrl(effectiveButtonId))
-                                            }
-                                        ) {
-                                            Text("Ouvrir dans Chrome")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    val clientId = com.example.BuildConfig.PAYPAL_CLIENT_ID.trim()
-                    val htmlContent = remember(clientId, effectiveButtonId, effectiveCurrency, amountEur, description, installment4X, isHostedButtonFlow) {
-                        if (isHostedButtonFlow && effectiveButtonId.isNotBlank()) {
-                            gateway.buildHostedButtonsSdkHtml(
-                                clientId = clientId,
-                                hostedButtonId = effectiveButtonId,
-                                currency = effectiveCurrency,
-                                disableVenmo = true,
-                                description = description,
-                                amountDisplay = null
-                            )
-                        } else {
-                            gateway.buildSafeCheckoutSdkHtml(
-                                clientId = clientId,
-                                amountEur = amountEur,
-                                description = description,
-                                installment4X = installment4X
-                            )
-                        }
-                    }
-
-                    androidx.compose.ui.viewinterop.AndroidView(
-                        factory = { ctx ->
-                            android.webkit.WebView(ctx).apply {
-                                val cookieManager = android.webkit.CookieManager.getInstance()
-                                cookieManager.setAcceptCookie(true)
-                                cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.loadsImagesAutomatically = true
-                                settings.javaScriptCanOpenWindowsAutomatically = true
-                                settings.setSupportMultipleWindows(true)
-                                settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                                settings.userAgentString = settings.userAgentString.replace("; wv", "")
-
-                                val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                                addJavascriptInterface(
-                                    object {
-                                        @android.webkit.JavascriptInterface
-                                        fun onHostedButtonReady() {
-                                            mainHandler.post {
-                                                isWebLoading = false
-                                                webLoadError = null
-                                            }
-                                        }
-
-                                        @android.webkit.JavascriptInterface
-                                        fun onApprove(approvedId: String, payerEmail: String) {
-                                            mainHandler.post {
-                                                onApproved(approvedId.ifBlank { orderId ?: "PAYPAL-OK" }, payerEmail)
-                                                onSuccess()
-                                            }
-                                        }
-
-                                        @android.webkit.JavascriptInterface
-                                        fun onCancel() {
-                                            mainHandler.post { onDismiss() }
-                                        }
-
-                                        @android.webkit.JavascriptInterface
-                                        fun onError(message: String) {
-                                            mainHandler.post {
-                                                webLoadError = message
-                                                isWebLoading = false
-                                            }
-                                        }
-                                    },
-                                    "PayPalAndroidBridge"
-                                )
-
-                                webChromeClient = object : android.webkit.WebChromeClient() {
-                                    override fun onCreateWindow(
-                                        view: android.webkit.WebView?,
-                                        isDialog: Boolean,
-                                        isUserGesture: Boolean,
-                                        resultMsg: android.os.Message?
-                                    ): Boolean {
-                                        val childWebView = android.webkit.WebView(ctx).apply {
-                                            cookieManager.setAcceptCookie(true)
-                                            cookieManager.setAcceptThirdPartyCookies(this, true)
-                                            settings.javaScriptEnabled = true
-                                            settings.domStorageEnabled = true
-                                            settings.javaScriptCanOpenWindowsAutomatically = true
-                                            settings.setSupportMultipleWindows(true)
-                                            settings.userAgentString = settings.userAgentString.replace("; wv", "")
-
-                                            webViewClient = object : android.webkit.WebViewClient() {
-                                                override fun shouldOverrideUrlLoading(
-                                                    v: android.webkit.WebView?,
-                                                    req: android.webkit.WebResourceRequest?
-                                                ): Boolean {
-                                                    val urlStr = req?.url?.toString() ?: return false
-                                                    if (isPayPalSuccessUrl(urlStr)) {
-                                                        val token = req.url?.getQueryParameter("token")
-                                                            ?: orderId
-                                                            ?: "PP-HOSTED-$effectiveButtonId"
-                                                        popupWebView?.destroy()
-                                                        popupWebView = null
-                                                        onApproved(token, "")
-                                                        onSuccess()
-                                                        return true
-                                                    }
-                                                    if (urlStr.startsWith(com.example.payment.PayPalPaymentGateway.CANCEL_URL)) {
-                                                        popupWebView?.destroy()
-                                                        popupWebView = null
-                                                        return true
-                                                    }
-                                                    return false
-                                                }
-                                            }
-
-                                            webChromeClient = object : android.webkit.WebChromeClient() {
-                                                override fun onCloseWindow(window: android.webkit.WebView?) {
-                                                    mainHandler.post {
-                                                        popupWebView?.destroy()
-                                                        popupWebView = null
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        mainHandler.post {
-                                            hasInteractedWithPayPal = true
-                                            popupWebView = childWebView
-                                        }
-                                        val transport = resultMsg?.obj as? android.webkit.WebView.WebViewTransport
-                                        transport?.webView = childWebView
-                                        resultMsg?.sendToTarget()
-                                        return true
-                                    }
-
-                                    override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
-                                        if (consoleMessage?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
-                                            val msg = consoleMessage.message().orEmpty()
-                                            if (msg.contains("paypal", ignoreCase = true) || msg.contains("hosted", ignoreCase = true)) {
-                                                mainHandler.post {
-                                                    if (webLoadError == null) {
-                                                        webLoadError = msg
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        return super.onConsoleMessage(consoleMessage)
-                                    }
-                                }
-
-                                webViewClient = object : android.webkit.WebViewClient() {
-                                    override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                                        isWebLoading = false
-                                        cookieManager.flush()
-                                    }
-
-                                    override fun onReceivedError(
-                                        view: android.webkit.WebView?,
-                                        request: android.webkit.WebResourceRequest?,
-                                        error: android.webkit.WebResourceError?
-                                    ) {
-                                        if (request?.isForMainFrame == true) {
-                                            isWebLoading = false
-                                            webLoadError = error?.description?.toString() ?: "Erreur réseau PayPal"
-                                        }
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(
-                                        view: android.webkit.WebView?,
-                                        request: android.webkit.WebResourceRequest?
-                                    ): Boolean {
-                                        val targetUrl = request?.url?.toString() ?: return false
-                                        if (targetUrl.contains("paypal.com", ignoreCase = true)) {
-                                            hasInteractedWithPayPal = true
-                                        }
-                                        if (isPayPalSuccessUrl(targetUrl)) {
-                                            val token = request.url?.getQueryParameter("token")
-                                                ?: orderId
-                                                ?: "PP-HOSTED-$effectiveButtonId"
-                                            onApproved(token, "")
-                                            onSuccess()
-                                            return true
-                                        }
-                                        if (targetUrl.startsWith(com.example.payment.PayPalPaymentGateway.CANCEL_URL)) {
-                                            onDismiss()
-                                            return true
-                                        }
-                                        return false
-                                    }
-                                }
-
-                                if (!approvalUrl.isNullOrBlank()) {
-                                    loadUrl(approvalUrl)
-                                } else {
-                                    loadDataWithBaseURL("https://idmuslim.app", htmlContent, "text/html", "UTF-8", null)
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
-
-                    if (isHostedButtonFlow && effectiveButtonId.isNotBlank()) {
-                        HorizontalDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    openExternalPayPalCheckout(gateway.buildDirectHostedPaymentUrl(effectiveButtonId))
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Payer via Chrome", maxLines = 1)
-                            }
-                            Button(
-                                onClick = {
-                                    val hostedOrder = orderId ?: "PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}"
-                                    onApproved(hostedOrder, "")
-                                    onSuccess()
-                                },
-                                enabled = hasInteractedWithPayPal,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF003087)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("paypal_confirm_hosted_payment_button")
-                            ) {
-                                Text("Vérifier statut", maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    popupWebView?.let { activePopup ->
-        androidx.activity.compose.BackHandler {
-            activePopup.destroy()
-            popupWebView = null
-        }
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = {
-                activePopup.destroy()
-                popupWebView = null
-            },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            androidx.compose.material3.Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         androidx.compose.material3.IconButton(
-                            onClick = {
-                                activePopup.destroy()
-                                popupWebView = null
-                            }
+                            onClick = onDismiss,
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "Fermer fenêtre PayPal")
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = if (isFrench) "Fermer" else "Close",
+                                tint = Color.White
+                            )
                         }
-                        Text(
-                            text = "Authentification PayPal",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (isFrench) "Paiement PayPal Sécurisé" else "Secure PayPal Payment",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            val currencySymbol = if (effectiveCurrency == "USD") "$" else "€"
+                            Text(
+                                text = "${String.format(java.util.Locale.US, "%.2f", amountEur)} $currencySymbol • CUSTOM TABS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFDE68A),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         Spacer(modifier = Modifier.width(48.dp))
                     }
-                    HorizontalDivider()
-                    androidx.compose.ui.viewinterop.AndroidView(
-                        factory = { activePopup },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF047857).copy(alpha = 0.07f),
+                        border = BorderStroke(1.dp, Color(0xFF047857).copy(alpha = 0.22f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF064E3B)
+                            )
+                            Text(
+                                text = if (isFrench) {
+                                    "Pour votre sécurité, PayPal s'ouvre exclusivement dans Chrome Custom Tabs sur paypal.com. Aucun script ni WebView embarqué n'est utilisé."
+                                } else {
+                                    "For your security, PayPal opens exclusively in Chrome Custom Tabs on paypal.com. No embedded WebView or inline scripts are used."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF475569)
+                            )
+                        }
+                    }
+
+                    launchError?.let { err ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (targetUrl == null) {
+                        Text(
+                            text = if (isFrench) {
+                                "Paiement PayPal indisponible : configurez les identifiants PayPal côté serveur."
+                            } else {
+                                "PayPal payment unavailable: configure PayPal credentials server-side."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    } else {
+                        Button(
+                            onClick = { openInCustomTabs() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF003087)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("paypal_open_browser_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isFrench) "Continuer sur PayPal (Custom Tabs)" else "Continue on PayPal (Custom Tabs)",
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+
+                        if (hasOpenedCustomTab) {
+                            Button(
+                                onClick = {
+                                    val resolvedOrder = orderId ?: "PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}"
+                                    onApproved(resolvedOrder, "")
+                                    onSuccess()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF064E3B)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("paypal_confirm_hosted_payment_button")
+                            ) {
+                                Text(
+                                    text = if (isFrench) "Vérifier le statut serveur" else "Verify server status",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(if (isFrench) "Fermer" else "Close")
+                    }
                 }
             }
         }

@@ -59,6 +59,8 @@ fun WaqfPayPalSubscriptionCard(
     val currentStatus by viewModel.membershipStatus.collectAsState()
     val expiryTimestamp by viewModel.membershipExpiryTimestamp.collectAsState()
     val autoRenew by viewModel.membershipAutoRenew.collectAsState()
+    val language by viewModel.language.collectAsState()
+    val isFrench = language.equals("fr", ignoreCase = true)
     val returnEvent by PayPalSubscriptionReturnBus.pendingReturn.collectAsState()
 
     var planState by remember { mutableStateOf<PayPalPlanDetailsResult?>(null) }
@@ -88,14 +90,22 @@ fun WaqfPayPalSubscriptionCard(
         if (evt.canceled) {
             PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
             pendingSubId = null
-            statusMessage = "Approbation PayPal annulée. Aucun prélèvement n'a été confirmé."
+            statusMessage = if (isFrench) {
+                "Approbation PayPal annulée. Aucun prélèvement n'a été confirmé."
+            } else {
+                "PayPal approval canceled. No charge has been confirmed."
+            }
             isErrorBanner = false
             return@LaunchedEffect
         }
         val subIdToVerify = evt.subscriptionId ?: pendingSubId
         if (!subIdToVerify.isNullOrBlank()) {
             isVerifying = true
-            statusMessage = "Vérification de votre paiement auprès du serveur PayPal..."
+            statusMessage = if (isFrench) {
+                "Vérification de votre paiement auprès du serveur PayPal..."
+            } else {
+                "Verifying your payment with the PayPal server..."
+            }
             isErrorBanner = false
             viewModel.verifyPayPalWaqfSubscription(context, subIdToVerify) { res ->
                 isVerifying = false
@@ -104,14 +114,22 @@ fun WaqfPayPalSubscriptionCard(
                         lastVerification = res
                         pendingSubId = if (res.paymentConfirmed) null else res.subscriptionId
                         if (res.paymentConfirmed && res.status.equals("ACTIVE", ignoreCase = true)) {
-                            statusMessage = "Paiement confirmé et vérifié par le serveur ! Merci pour votre soutien Waqf."
+                            statusMessage = if (isFrench) {
+                                "Paiement confirmé et vérifié par le serveur ! Merci pour votre soutien Waqf."
+                            } else {
+                                "Payment confirmed and verified by the server! Thank you for supporting Waqf."
+                            }
                             isErrorBanner = false
                             onSubscriptionConfirmed()
                         } else if (res.status == "ACTIVATED_AWAITING_PAYMENT") {
-                            statusMessage = "Abonnement approuvé sur PayPal, en attente de confirmation définitive du paiement."
+                            statusMessage = if (isFrench) {
+                                "Abonnement approuvé sur PayPal, en attente de confirmation définitive du paiement."
+                            } else {
+                                "Subscription approved on PayPal, awaiting final payment confirmation."
+                            }
                             isErrorBanner = false
                         } else {
-                            statusMessage = "Statut serveur actuel : ${humanStatusLabel(res.status)}"
+                            statusMessage = "${if (isFrench) "Statut serveur actuel" else "Current server status"}: ${humanStatusLabel(res.status, isFrench)}"
                             isErrorBanner = res.status in setOf("PAYMENT_FAILED", "SUSPENDED", "REFUNDED")
                         }
                     }
@@ -130,9 +148,10 @@ fun WaqfPayPalSubscriptionCard(
 
     val effectiveRenewalMs = lastVerification?.nextRenewalTimestamp
         ?: expiryTimestamp.takeIf { it > 0L && isActiveWaqf }
-    val renewalText = remember(effectiveRenewalMs) {
+    val renewalText = remember(effectiveRenewalMs, isFrench) {
         effectiveRenewalMs?.let {
-            SimpleDateFormat("dd MMMM yyyy", Locale.FRENCH).format(Date(it))
+            val locale = if (isFrench) Locale.FRENCH else Locale.ENGLISH
+            SimpleDateFormat(if (isFrench) "dd MMMM yyyy" else "MMMM dd, yyyy", locale).format(Date(it))
         }
     }
 
@@ -182,7 +201,7 @@ fun WaqfPayPalSubscriptionCard(
                         }
                         Column {
                             Text(
-                                text = "Waqf Patron Annuel",
+                                text = if (isFrench) "Waqf Patron Annuel" else "Annual Waqf Patron",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Black,
                                 color = Color.White
@@ -234,15 +253,20 @@ fun WaqfPayPalSubscriptionCard(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Tarif officiel du plan",
+                                text = if (isFrench) "Tarif officiel du plan" else "Official plan price",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = EmeraldDeep,
                                 fontWeight = FontWeight.Bold
                             )
                             when (val state = planState) {
                                 is PayPalPlanDetailsResult.Loaded -> {
+                                    val cycleLabel = when {
+                                        state.intervalUnit == "YEAR" && isFrench -> "an"
+                                        state.intervalUnit == "YEAR" -> "year"
+                                        else -> state.intervalUnit.lowercase(Locale.ROOT)
+                                    }
                                     Text(
-                                        text = "${PricingConfig.formatAmount(state.amount, state.currency)} / ${if (state.intervalUnit == "YEAR") "an" else state.intervalUnit.lowercase(Locale.ROOT)}",
+                                        text = "${PricingConfig.formatAmount(state.amount, state.currency)} / $cycleLabel",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Black,
                                         color = EmeraldDeep
@@ -258,7 +282,12 @@ fun WaqfPayPalSubscriptionCard(
                                 }
                                 null -> {
                                     Text(
-                                        text = if (isLoadingPlan) "Chargement depuis PayPal..." else "En attente de configuration serveur",
+                                        text = when {
+                                            isLoadingPlan && isFrench -> "Chargement depuis PayPal..."
+                                            isLoadingPlan -> "Loading from PayPal..."
+                                            isFrench -> "En attente de configuration serveur"
+                                            else -> "Waiting for server configuration"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = EmeraldDeep.copy(alpha = 0.8f)
                                     )
@@ -284,7 +313,7 @@ fun WaqfPayPalSubscriptionCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Actualiser le tarif PayPal",
+                                    contentDescription = if (isFrench) "Actualiser le tarif PayPal" else "Refresh PayPal price",
                                     tint = EmeraldDeep,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -317,7 +346,7 @@ fun WaqfPayPalSubscriptionCard(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Statut : ${humanStatusLabel(displayStatus)}",
+                                    text = "${if (isFrench) "Statut" else "Status"}: ${humanStatusLabel(displayStatus, isFrench)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isActiveWaqf) EmeraldDeep else GoldRich
@@ -325,14 +354,19 @@ fun WaqfPayPalSubscriptionCard(
                             }
                             if (renewalText != null) {
                                 Text(
-                                    text = "Prochain renouvellement : $renewalText",
+                                    text = "${if (isFrench) "Prochain renouvellement" else "Next renewal"}: $renewalText",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = EmeraldDeep.copy(alpha = 0.85f)
                                 )
                             }
                             if (isActiveWaqf) {
                                 Text(
-                                    text = if (autoRenew) "Renouvellement automatique PayPal actif." else "Annulation programmée à l'échéance.",
+                                    text = when {
+                                        autoRenew && isFrench -> "Renouvellement automatique PayPal actif."
+                                        autoRenew -> "PayPal automatic renewal active."
+                                        isFrench -> "Annulation programmée à l'échéance."
+                                        else -> "Scheduled to cancel at period end."
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.sp,
                                     color = Color(0xFF475569)
@@ -374,9 +408,17 @@ fun WaqfPayPalSubscriptionCard(
                                         pendingSubId = res.subscriptionId
                                         val launched = gateway.openApprovalUrlInCustomTabs(context, res.approvalUrl)
                                         if (launched) {
-                                            statusMessage = "Parcours PayPal ouvert. Revenez dans IDMuslim après approbation pour la vérification serveur."
+                                            statusMessage = if (isFrench) {
+                                                "Parcours PayPal ouvert. Revenez dans IDMuslim après approbation pour la vérification serveur."
+                                            } else {
+                                                "PayPal checkout opened. Return to IDMuslim after approval for server verification."
+                                            }
                                         } else {
-                                            statusMessage = "Impossible d'ouvrir le navigateur sécurisé (Custom Tabs)."
+                                            statusMessage = if (isFrench) {
+                                                "Impossible d'ouvrir le navigateur sécurisé (Custom Tabs)."
+                                            } else {
+                                                "Unable to open secure browser (Custom Tabs)."
+                                            }
                                             isErrorBanner = true
                                         }
                                     }
@@ -406,7 +448,12 @@ fun WaqfPayPalSubscriptionCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isVerifying) "Vérification serveur..." else "Préparation PayPal...",
+                                text = when {
+                                    isVerifying && isFrench -> "Vérification serveur..."
+                                    isVerifying -> "Verifying with server..."
+                                    isFrench -> "Préparation PayPal..."
+                                    else -> "Preparing PayPal..."
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                         } else {
@@ -417,7 +464,7 @@ fun WaqfPayPalSubscriptionCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "S'abonner avec PayPal",
+                                text = if (isFrench) "S'abonner avec PayPal" else "Subscribe with PayPal",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.5.sp
                             )
@@ -430,7 +477,7 @@ fun WaqfPayPalSubscriptionCard(
                     OutlinedButton(
                         onClick = {
                             isVerifying = true
-                            statusMessage = "Vérification en cours auprès du serveur..."
+                            statusMessage = if (isFrench) "Vérification en cours auprès du serveur..." else "Checking status with server..."
                             isErrorBanner = false
                             viewModel.verifyPayPalWaqfSubscription(context, pendingSubId) { res ->
                                 isVerifying = false
@@ -439,11 +486,11 @@ fun WaqfPayPalSubscriptionCard(
                                         lastVerification = res
                                         if (res.paymentConfirmed && res.status.equals("ACTIVE", ignoreCase = true)) {
                                             pendingSubId = null
-                                            statusMessage = "Paiement confirmé par le serveur !"
+                                            statusMessage = if (isFrench) "Paiement confirmé par le serveur !" else "Payment confirmed by server!"
                                             isErrorBanner = false
                                             onSubscriptionConfirmed()
                                         } else {
-                                            statusMessage = "Statut serveur : ${humanStatusLabel(res.status)}"
+                                            statusMessage = "${if (isFrench) "Statut serveur" else "Server status"}: ${humanStatusLabel(res.status, isFrench)}"
                                             isErrorBanner = res.status in setOf("PAYMENT_FAILED", "SUSPENDED", "REFUNDED")
                                         }
                                     }
@@ -470,7 +517,7 @@ fun WaqfPayPalSubscriptionCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Vérifier mon statut PayPal",
+                            text = if (isFrench) "Vérifier mon statut PayPal" else "Check PayPal status",
                             color = EmeraldDeep,
                             fontWeight = FontWeight.Bold
                         )
@@ -497,7 +544,7 @@ fun WaqfPayPalSubscriptionCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Annuler l'abonnement",
+                            text = if (isFrench) "Annuler l'abonnement" else "Cancel subscription",
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.Bold
                         )
@@ -505,7 +552,11 @@ fun WaqfPayPalSubscriptionCard(
                 }
 
                 Text(
-                    text = "Ouverture sécurisée dans Chrome Custom Tabs • Aucun secret côté client • Activation uniquement après paiement confirmé et webhook signé PayPal.",
+                    text = if (isFrench) {
+                        "Ouverture sécurisée dans Chrome Custom Tabs • Aucun secret côté client • Activation uniquement après paiement confirmé et webhook signé PayPal."
+                    } else {
+                        "Securely opens in Chrome Custom Tabs • Zero client-side secrets • Activates only after confirmed payment and signed PayPal webhook."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 9.5.sp,
                     color = Color(0xFF475569),
@@ -519,9 +570,15 @@ fun WaqfPayPalSubscriptionCard(
     if (showCancelConfirm) {
         AlertDialog(
             onDismissRequest = { if (!isCanceling) showCancelConfirm = false },
-            title = { Text("Annuler l'abonnement Waqf ?") },
+            title = { Text(if (isFrench) "Annuler l'abonnement Waqf ?" else "Cancel Waqf subscription?") },
             text = {
-                Text("Votre renouvellement automatique PayPal sera arrêté côté serveur. Vos avantages restent actifs jusqu'à la fin de la période payée.")
+                Text(
+                    if (isFrench) {
+                        "Votre renouvellement automatique PayPal sera arrêté côté serveur. Vos avantages restent actifs jusqu'à la fin de la période payée."
+                    } else {
+                        "Your automatic PayPal renewal will be stopped server-side. Your benefits remain active until the end of the paid period."
+                    }
+                )
             },
             confirmButton = {
                 Button(
@@ -534,9 +591,17 @@ fun WaqfPayPalSubscriptionCard(
                             onSuccess = {
                                 isCanceling = false
                                 showCancelConfirm = false
-                                statusMessage = "Annulation confirmée par le serveur. Renouvellement désactivé."
+                                statusMessage = if (isFrench) {
+                                    "Annulation confirmée par le serveur. Renouvellement désactivé."
+                                } else {
+                                    "Cancellation confirmed by server. Renewal disabled."
+                                }
                                 isErrorBanner = false
-                                Toast.makeText(context, "Abonnement Waqf annulé.", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    if (isFrench) "Abonnement Waqf annulé." else "Waqf subscription canceled.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             onError = { err ->
                                 isCanceling = false
@@ -548,7 +613,14 @@ fun WaqfPayPalSubscriptionCard(
                         )
                     }
                 ) {
-                    Text(if (isCanceling) "Annulation..." else "Confirmer l'annulation")
+                    Text(
+                        when {
+                            isCanceling && isFrench -> "Annulation..."
+                            isCanceling -> "Canceling..."
+                            isFrench -> "Confirmer l'annulation"
+                            else -> "Confirm cancellation"
+                        }
+                    )
                 }
             },
             dismissButton = {
@@ -556,22 +628,22 @@ fun WaqfPayPalSubscriptionCard(
                     enabled = !isCanceling,
                     onClick = { showCancelConfirm = false }
                 ) {
-                    Text("Conserver")
+                    Text(if (isFrench) "Conserver" else "Keep")
                 }
             }
         )
     }
 }
 
-private fun humanStatusLabel(rawStatus: String): String = when (rawStatus.uppercase(Locale.ROOT)) {
-    "ACTIVE" -> "Actif (paiement confirmé)"
-    "APPROVAL_PENDING" -> "En attente d'approbation PayPal"
-    "ACTIVATED_AWAITING_PAYMENT" -> "Approuvé • en attente du paiement confirmé"
-    "CANCELED_AT_PERIOD_END" -> "Annulation programmée"
-    "CANCELLED", "CANCELED" -> "Annulé"
-    "SUSPENDED" -> "Suspendu"
-    "EXPIRED" -> "Expiré"
-    "PAYMENT_FAILED", "DENIED" -> "Paiement refusé / échoué"
-    "REFUNDED" -> "Remboursé"
+private fun humanStatusLabel(rawStatus: String, isFrench: Boolean): String = when (rawStatus.uppercase(Locale.ROOT)) {
+    "ACTIVE" -> if (isFrench) "Actif (paiement confirmé)" else "Active (payment confirmed)"
+    "APPROVAL_PENDING" -> if (isFrench) "En attente d'approbation PayPal" else "Awaiting PayPal approval"
+    "ACTIVATED_AWAITING_PAYMENT" -> if (isFrench) "Approuvé • en attente du paiement confirmé" else "Approved • awaiting payment confirmation"
+    "CANCELED_AT_PERIOD_END" -> if (isFrench) "Annulation programmée" else "Scheduled to cancel"
+    "CANCELLED", "CANCELED" -> if (isFrench) "Annulé" else "Canceled"
+    "SUSPENDED" -> if (isFrench) "Suspendu" else "Suspended"
+    "EXPIRED" -> if (isFrench) "Expiré" else "Expired"
+    "PAYMENT_FAILED", "DENIED" -> if (isFrench) "Paiement refusé / échoué" else "Payment failed / denied"
+    "REFUNDED" -> if (isFrench) "Remboursé" else "Refunded"
     else -> rawStatus
 }

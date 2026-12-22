@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,6 +26,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,20 +75,115 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
     var showMfaDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val textToolbar = LocalTextToolbar.current
+    val isFrench = language.equals("fr", ignoreCase = true)
+
+    fun dismissInputOverlays() {
+        runCatching { textToolbar.hide() }
+        keyboardController?.hide()
+        focusManager.clearFocus(force = false)
+    }
+
+    fun formatAuthError(exception: Exception?, fallback: String): String {
+        val raw = exception?.localizedMessage.orEmpty()
+        if (raw.contains("API key not valid", ignoreCase = true) ||
+            raw.contains("API_KEY_INVALID", ignoreCase = true)
+        ) {
+            return if (isFrench) {
+                "Clé API Firebase invalide. Vérifiez FIREBASE_API_KEY (commence par AIza...) et FIREBASE_APP_ID (1:<numéro>:android:<hash>) dans le panneau Secrets d'AI Studio."
+            } else {
+                "Invalid Firebase API key. Verify FIREBASE_API_KEY (starts with AIza...) and FIREBASE_APP_ID (1:<number>:android:<hash>) in AI Studio's Secrets panel."
+            }
+        }
+        return raw.ifBlank { fallback }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { textToolbar.hide() }
+        }
+    }
+
     val isFirebaseInitialized = remember(context) {
         com.google.firebase.FirebaseApp.getApps(context).isNotEmpty()
     }
     if (!isFirebaseInitialized) {
+        val configIssues = remember(language) {
+            com.example.utils.FirebaseHelper.getConfigurationIssues(language)
+        }
         Box(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF064E3B), Color(0xFF047857), MaterialTheme.colorScheme.background)
+                    )
+                )
+                .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "Configuration Firebase absente. Veuillez renseigner google-services.json ou les clés Firebase dans .env avant d'utiliser l'authentification.",
-                color = MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyLarge
-            )
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.25.dp, Color(0xFFD97706)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .testTag("firebase_config_error_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = Color(0xFFD97706),
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = if (isFrench) "Configuration Firebase requise" else "Firebase configuration required",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF064E3B),
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = if (isFrench) {
+                            "Mettez à jour ces variables dans le panneau Secrets d'AI Studio (ou ajoutez app/google-services.json) puis relancez l'application :"
+                        } else {
+                            "Update these values in AI Studio's Secrets panel (or add app/google-services.json) and restart the app:"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    if (configIssues.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                configIssues.forEach { issue ->
+                                    Text(
+                                        text = "• $issue",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         return
     }
@@ -379,10 +479,13 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                             label = { Text(Translations.get(language, "password")) },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                             trailingIcon = {
-                                IconButton(onClick = { isPasswordVisible = !isPasswordVisible }) {
+                                IconButton(onClick = {
+                                    runCatching { textToolbar.hide() }
+                                    isPasswordVisible = !isPasswordVisible
+                                }) {
                                     Icon(
                                         imageVector = if (isPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = "Afficher mot de passe"
+                                        contentDescription = if (isFrench) "Afficher mot de passe" else "Show password"
                                     )
                                 }
                             },
@@ -417,10 +520,13 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                     label = { Text(Translations.get(language, "confirm_password")) },
                                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                     trailingIcon = {
-                                        IconButton(onClick = { isConfirmPasswordVisible = !isConfirmPasswordVisible }) {
+                                        IconButton(onClick = {
+                                            runCatching { textToolbar.hide() }
+                                            isConfirmPasswordVisible = !isConfirmPasswordVisible
+                                        }) {
                                             Icon(
                                                 imageVector = if (isConfirmPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                contentDescription = "Afficher mot de passe"
+                                                contentDescription = if (isFrench) "Afficher mot de passe" else "Show password"
                                             )
                                         }
                                     },
@@ -453,6 +559,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                         isEmailError = true
                                         errorMessage = Translations.get(language, "auth_enter_email_for_reset")
                                     } else {
+                                        dismissInputOverlays()
                                         isLoading = true
                                         errorMessage = null
                                         successMessage = null
@@ -462,7 +569,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                                 if (task.isSuccessful) {
                                                     successMessage = String.format(Translations.get(language, "auth_reset_email_sent"), email)
                                                 } else {
-                                                    errorMessage = task.exception?.localizedMessage ?: Translations.get(language, "auth_reset_email_failed")
+                                                    errorMessage = formatAuthError(task.exception, Translations.get(language, "auth_reset_email_failed"))
                                                 }
                                             }
                                     }
@@ -484,6 +591,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                         Button(
                             onClick = {
                                 if (validateFields()) {
+                                    dismissInputOverlays()
                                     isLoading = true
                                     errorMessage = null
                                     successMessage = null
@@ -525,7 +633,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                                     isSignUp = false
                                                     auth.signOut() 
                                                 } else {
-                                                    errorMessage = task.exception?.localizedMessage ?: "L'inscription a échoué. Vérifiez la configuration Firebase."
+                                                    errorMessage = formatAuthError(task.exception, "L'inscription a échoué. Vérifiez la configuration Firebase.")
                                                     HapticHelper.performAuthError(context)
                                                 }
                                             }
@@ -545,6 +653,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                                         ApiClient.getSessionManager().saveUserEmail(email)
                                                         successMessage = "Connexion réussie!"
                                                         HapticHelper.performAuthSuccess(context)
+                                                        dismissInputOverlays()
                                                         onAuthSuccess()
                                                     } else {
                                                         errorMessage = "Veuillez vérifier votre email (cliquez sur le lien envoyé) avant de vous connecter."
@@ -557,7 +666,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                                         mfaResolver = exception.resolver
                                                         showMfaDialog = true
                                                     } else {
-                                                        errorMessage = exception?.localizedMessage ?: "Connexion échouée. Vérifiez vos identifiants et la configuration Firebase."
+                                                        errorMessage = formatAuthError(exception, "Connexion échouée. Vérifiez vos identifiants et la configuration Firebase.")
                                                         HapticHelper.performAuthError(context)
                                                     }
                                                 }
@@ -649,6 +758,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                         // Switch signup <-> login triggers
                         TextButton(
                             onClick = {
+                                dismissInputOverlays()
                                 isSignUp = !isSignUp
                                 errorMessage = null
                                 successMessage = null

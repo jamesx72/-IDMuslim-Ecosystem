@@ -1,11 +1,11 @@
 package com.example.utils
 
 import android.util.Log
+import com.example.security.EccCryptoEngine
 import com.example.security.KeystoreManager
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.util.Base64
 import java.util.UUID
 
 /**
@@ -134,7 +134,7 @@ object VerificationPortalHelper {
             put("v", "3.0")
         }
 
-        val base64Token = Base64.getUrlEncoder().withoutPadding().encodeToString(
+        val base64Token = encodeBase64UrlNoPadding(
             tokenJson.toString().toByteArray(StandardCharsets.UTF_8)
         )
 
@@ -264,11 +264,7 @@ object VerificationPortalHelper {
                 tokenStr = input
             }
 
-            val decodedBytes = try {
-                Base64.getUrlDecoder().decode(tokenStr)
-            } catch (_: Exception) {
-                Base64.getDecoder().decode(tokenStr)
-            }
+            val decodedBytes = decodeBase64Flexible(tokenStr)
             val json = JSONObject(String(decodedBytes, StandardCharsets.UTF_8))
             return parseJsonToResult(json)
         } catch (e: Exception) {
@@ -355,4 +351,20 @@ object VerificationPortalHelper {
         val signature: String,
         val rawToken: String
     )
+
+    private fun encodeBase64UrlNoPadding(bytes: ByteArray): String {
+        return EccCryptoEngine.Base64Codec.encode(bytes)
+            .replace('+', '-')
+            .replace('/', '_')
+            .trimEnd('=')
+    }
+
+    private fun decodeBase64Flexible(raw: String): ByteArray {
+        val cleaned = raw.filterNot { it.isWhitespace() }
+            .replace('-', '+')
+            .replace('_', '/')
+        val padLen = (4 - (cleaned.length % 4)) % 4
+        val padded = cleaned + "=".repeat(padLen)
+        return EccCryptoEngine.Base64Codec.decode(padded)
+    }
 }
