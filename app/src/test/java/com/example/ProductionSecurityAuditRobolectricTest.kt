@@ -258,11 +258,33 @@ class ProductionSecurityAuditRobolectricTest {
         assertFalse(gw.isTrustedPayPalApprovalUrl("https://paypal.com.evil.example/approve"))
         assertFalse(gw.isTrustedPayPalApprovalUrl("javascript:alert(1)"))
 
+        com.example.payment.PayPalSubscriptionReturnBus.clearAwaiting()
+        com.example.payment.PayPalSubscriptionReturnBus.consume()
         com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = "I-WAQF-TEST-1"
-        com.example.payment.PayPalSubscriptionReturnBus.notifyReturn(null, canceled = false)
+        com.example.payment.PayPalSubscriptionReturnBus.awaitingTrackingId = "WAQF-TRK-OK"
+        assertFalse(
+            com.example.payment.PayPalSubscriptionReturnBus.notifyReturn(
+                subscriptionId = "I-WAQF-SPOOF",
+                canceled = false,
+                trackingId = "WAQF-TRK-WRONG"
+            )
+        )
+        assertFalse(com.example.payment.PayPalSubscriptionReturnBus.hasPendingReturn())
+        assertTrue(com.example.payment.PayPalSubscriptionReturnBus.notifyReturn(null, canceled = false))
+        assertTrue(com.example.payment.PayPalSubscriptionReturnBus.hasPendingReturn())
         assertEquals("I-WAQF-TEST-1", com.example.payment.PayPalSubscriptionReturnBus.pendingReturn.value?.subscriptionId)
+        assertEquals("WAQF-TRK-OK", com.example.payment.PayPalSubscriptionReturnBus.pendingReturn.value?.trackingId)
         com.example.payment.PayPalSubscriptionReturnBus.consume()
         assertNull(com.example.payment.PayPalSubscriptionReturnBus.pendingReturn.value)
-        com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
+        assertTrue(
+            com.example.payment.PayPalSubscriptionReturnBus.notifyReturn(
+                subscriptionId = "I-WAQF-TEST-1",
+                canceled = true,
+                trackingId = "WAQF-TRK-OK"
+            )
+        )
+        assertNull(com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId)
+        assertNull(com.example.payment.PayPalSubscriptionReturnBus.awaitingTrackingId)
+        com.example.payment.PayPalSubscriptionReturnBus.consume()
     }
 }

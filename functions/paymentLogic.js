@@ -585,6 +585,210 @@ function classifyPayPalWebhookEvent(
   return { valid: true, action: "IGNORE_UNHANDLED", eventType };
 }
 
+/**
+ * Pure server-side verifier for PayPal `/v1/billing/subscriptions/{id}` responses.
+ * Guarantees:
+ * - Strict authenticated UID ownership (against custom_id AND stored Firestore record).
+ * - Strict plan ID match (including expectedPlanId when verifying WAQF_ANNUAL).
+ * - Strict custom_id tier/cycle/paymentKind consistency with the mapped plan.
+ * - Optional trackingId replay check against custom_id / stored record.
+ * - Status ACTIVE is NEVER proof of payment; requires a non-synthetic COMPLETED transaction
+ *   whose currency & gross amount match live PayPal plan pricing, with no newer REFUNDED tx.
+ * - Handles EXPIRED, CANCELLED (preserving paid period only when membershipExpiry > now),
+ *   SUSPENDED, PAYMENT_FAILED, and REFUNDED deterministically.
+ */
+function evaluatePayPalSubscriptionVerification({
+  subscription,
+  transactions = [],
+  transactionsUnavailable = false,
+  planDetails,
+  mappedPlan,
+  authenticatedUid,
+  storedRecord = null,
+  expectedPlanId = "",
+  expectedTrackingId = "",
+  existingPaymentsById = {},
+  currentMembershipExpiryMs = 0,
+  nowMs = Date.now(),
+}) {
+  const uid = String(authenticatedUid || "").trim();
+  if (!uid) {
+    return { ok: false, errorCode: "unauthenticated", reason: "MISSING_AUTH_UID" };
+  }
+  if (!subscription || typeof subscription !== "object") {
+    return { ok: false, errorCode: "invalid-argument", reason: "INVALID_SUBSCRIPTION" };
+  }
+
+  const subscriptionId = String(subscription.id || "").trim();
+  if (!subscriptionId || isSyntheticPaymentReference(subscriptionId)) {
+    return { ok: false, errorCode: "invalid-argument", reason: "INVALID_SUBSCRIPTION_ID" };
+  }
+
+  const parsedCustom = parsePayPalCustomId(subscription.custom_id);
+  if (!parsedCustom.userId || parsedCustom.userId !== uid) {
+    return { ok: false, errorCode: "permission-denied", reason: "OWNER_MISMATCH" };
+  }
+
+  const storedUid = String(storedRecord?.uid || "").trim();
+  if (storedUid && storedUid !== uid) {
+    return { ok: false, errorCode: "permission-denied", reason: "STORED_OWNER_MISMATCH" };
+  }
+
+  const planId = String(subscription.plan_id || "").trim();
+  const storedPlanId = String(storedRecord?.planId || "").trim();
+  if (!planId || !mappedPlan) {
+    return { ok: false, errorCode: "failed-precondition", reason: "UNRECOGNIZED_PLAN_ID" };
+  }
+  if (storedPlanId && storedPlanId !== planId) {
+    return { ok: false, errorCode: "failed-precondition", reason: "STORED_PLAN_MISMATCH" };
+  }
+  const cleanExpectedPlanId = String(expectedPlanId || "").trim();
+  if (cleanExpectedPlanId && planId !== cleanExpectedPlanId) {
+    return { ok: false, errorCode: "failed-precondition", reason: "EXPECTED_PLAN_MISMATCH" };
+  }
+
+  if (parsedCustom.tierRaw && normalizeTier(parsedCustom.tierRaw) !== mappedPlan.tier) {
+    return { ok: false, errorCode: "failed-precondition", reason: "PLAN_TIER_MISMATCH" };
+  }
+  if (parsedCustom.cycleRaw && normalizeCycle(parsedCustom.cycleRaw) !== mappedPlan.billingCycle) {
+    return { ok: false, errorCode: "failed-precondition", reason: "PLAN_CYCLE_MISMATCH" };
+  }
+  if (parsedCustom.paymentKindRaw && normalizePaymentKind(parsedCustom.paymentKindRaw) !== "SUBSCRIPTION_PERIOD") {
+    return { ok: false, errorCode: "failed-precondition", reason: "PAYMENT_KIND_MISMATCH" };
+  }
+
+  const cleanExpectedTracking = String(expectedTrackingId || "").trim();
+  const effectiveTrackingId = parsedCustom.trackingId || String(storedRecord?.trackingId || "").trim();
+  if (cleanExpectedTracking && effectiveTrackingId && cleanExpectedTracking !== effectiveTrackingId) {
+    return { ok: false, errorCode: "permission-denied", reason: "TRACKING_ID_MISMATCH" };
+  }
+
+  if (!planDetails || planDetails.status !== "ACTIVE" || !planDetails.currency || !Number.isFinite(planDetails.amountNum) || planDetails.amountNum <= 0) {
+    return { ok: false, errorCode: "failed-precondition", reason: "LIVE_PLAN_UNAVAILABLE" };
+  }
+  if (planDetails.planId && planDetails.planId !== planId) {
+    return { ok: false, errorCode: "failed-precondition", reason: "LIVE_PLAN_ID_MISMATCH" };
+  }
+
+  const ppStatus = String(subscription.status || "UNKNOWN").toUpperCase();
+  const nextBillingIso = subscription.billing_info?.next_billing_time || null;
+  const nextBillingMs = nextBillingIso ? Date.parse(nextBillingIso) : NaN;
+  const expiryTimestamp = Number.isFinite(nextBillingMs) ? nextBillingMs : null;
+
+  const txList = Array.isArray(transactions) ? transactions : [];
+  const completedTxs = txList
+    .filter((t) => String(t?.status || "").toUpperCase() === "COMPLETED" && !isSyntheticPaymentReference(t?.id))
+    .sort((a, b) => Date.parse(b.time || 0) - Date.parse(a.time || 0));
+  const refundedTxs = txList
+    .filter((t) => {
+      const st = String(t?.status || "").toUpperCase();
+      return st === "REFUNDED" || st === "PARTIALLY_REFUNDED";
+    })
+    .sort((a, b) => Date.parse(b.time || 0) - Date.parse(a.time || 0));
+
+  const latestCompleted = completedTxs[0] || null;
+  const latestRefund = refundedTxs[0] || null;
+
+  let paymentConfirmed = false;
+  let candidateTx = null;
+  let txAmount = null;
+  let txCurrency = null;
+  let priceMismatch = false;
+  let refunded = false;
+  let effectiveStatus = ppStatus === "ACTIVE" ? "ACTIVATED_AWAITING_PAYMENT" : ppStatus;
+
+  if (latestCompleted) {
+    const completedId = String(latestCompleted.id).trim();
+    const completedTimeMs = Date.parse(latestCompleted.time || 0);
+    const refundTimeMs = latestRefund ? Date.parse(latestRefund.time || 0) : NaN;
+    const ledgerStatus = String(existingPaymentsById[completedId]?.status || "").toUpperCase();
+
+    const hasNewerOrSameRefund = Boolean(
+      ledgerStatus === "REFUNDED" ||
+      (latestRefund && (
+        String(latestRefund.id || "").trim() === completedId ||
+        (Number.isFinite(refundTimeMs) && (!Number.isFinite(completedTimeMs) || refundTimeMs >= completedTimeMs))
+      ))
+    );
+
+    if (hasNewerOrSameRefund) {
+      refunded = true;
+      paymentConfirmed = false;
+      effectiveStatus = "REFUNDED";
+      candidateTx = latestCompleted;
+    } else {
+      const parsedAmount = Number(latestCompleted.amount_with_breakdown?.gross_amount?.value || 0);
+      const parsedCurrency = normalizeCurrency(latestCompleted.amount_with_breakdown?.gross_amount?.currency_code);
+      if (
+        parsedCurrency &&
+        parsedAmount > 0 &&
+        parsedCurrency === planDetails.currency &&
+        isValidAmountMatch(parsedAmount, planDetails.amountNum)
+      ) {
+        paymentConfirmed = true;
+        candidateTx = latestCompleted;
+        txAmount = parsedAmount;
+        txCurrency = parsedCurrency;
+        if (ppStatus === "ACTIVE") {
+          effectiveStatus = "ACTIVE";
+        }
+      } else {
+        priceMismatch = true;
+        effectiveStatus = "PAYMENT_MISMATCH";
+      }
+    }
+  } else if (latestRefund) {
+    refunded = true;
+    effectiveStatus = "REFUNDED";
+  }
+
+  // Normalize lifecycle state when PayPal subscription is no longer ACTIVE
+  let userAction = "KEEP_PENDING";
+  if (ppStatus === "EXPIRED") {
+    effectiveStatus = "EXPIRED";
+    userAction = "EXPIRE";
+  } else if (ppStatus === "CANCELLED") {
+    const keepPaidPeriod = Number(currentMembershipExpiryMs || 0) > nowMs && paymentConfirmed && !refunded;
+    effectiveStatus = keepPaidPeriod ? "CANCELED_AT_PERIOD_END" : "EXPIRED";
+    userAction = keepPaidPeriod ? "CANCEL_AT_PERIOD_END" : "EXPIRE";
+  } else if (ppStatus === "SUSPENDED") {
+    effectiveStatus = "SUSPENDED";
+    userAction = "SUSPEND";
+  } else if (refunded) {
+    effectiveStatus = "REFUNDED";
+    userAction = "REFUND";
+  } else if (paymentConfirmed && ppStatus === "ACTIVE") {
+    effectiveStatus = "ACTIVE";
+    userAction = "APPLY_PAYMENT";
+  } else if (priceMismatch) {
+    userAction = "REJECT_AMOUNT_OR_CURRENCY";
+  }
+
+  return {
+    ok: true,
+    subscriptionId,
+    planId,
+    subscriptionType: mappedPlan.type || "WAQF_ANNUAL",
+    tier: mappedPlan.tier,
+    billingCycle: mappedPlan.billingCycle,
+    trackingId: effectiveTrackingId || null,
+    paypalStatus: ppStatus,
+    effectiveStatus,
+    userAction,
+    paymentConfirmed,
+    refunded,
+    priceMismatch,
+    transactionsUnavailable: Boolean(transactionsUnavailable),
+    transactionId: candidateTx ? String(candidateTx.id).trim() : null,
+    txAmount,
+    txCurrency,
+    planAmount: planDetails.amountNum,
+    planCurrency: planDetails.currency,
+    expiryTimestamp,
+    autoRenew: ppStatus === "ACTIVE" && paymentConfirmed && !refunded,
+  };
+}
+
 module.exports = {
   DEFAULT_PROCESSING_TIMEOUT_MS,
   DEFAULT_MAX_WEBHOOK_RETRIES,
@@ -598,4 +802,5 @@ module.exports = {
   parsePayPalCustomId,
   extractPayPalPlanPricing,
   classifyPayPalWebhookEvent,
+  evaluatePayPalSubscriptionVerification,
 };

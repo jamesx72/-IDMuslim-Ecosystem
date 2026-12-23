@@ -126,7 +126,16 @@ sealed class PayPalSubscriptionVerificationResult {
         val currency: String?,
         val amount: Double?,
         val nextRenewalTimestamp: Long?,
-        val autoRenew: Boolean
+        val autoRenew: Boolean,
+        val lastTransactionId: String? = null,
+        val lastPaymentAmount: Double? = null,
+        val lastPaymentCurrency: String? = null,
+        val lastVerifiedAt: Long? = null,
+        val trackingId: String? = null,
+        val refunded: Boolean = false,
+        val priceMismatch: Boolean = false,
+        val transactionsUnavailable: Boolean = false,
+        val verificationMessage: String? = null
     ) : PayPalSubscriptionVerificationResult()
 
     data class Failed(val errorMessage: String) : PayPalSubscriptionVerificationResult()
@@ -654,6 +663,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             val approvalUrl = map["approvalUrl"]?.toString()?.takeIf { isTrustedPayPalApprovalUrl(it) }
                 ?: return@withContext PayPalSubscriptionCreationResult.Failed("Lien d'approbation PayPal invalide ou non sécurisé.")
 
+            sessionManager.savePaypalSubscriptionId(subscriptionId)
             PayPalSubscriptionCreationResult.ReadyForApproval(
                 subscriptionId = subscriptionId,
                 approvalUrl = approvalUrl,
@@ -671,11 +681,17 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         }
     }
 
+    fun getStoredPendingSubscriptionId(): String? =
+        sessionManager.getPaypalSubscriptionId().trim().takeIf { isValidPayPalReferenceFormat(it) }
+
     /**
      * Asks the Cloud Function `verifyPayPalSubscription` to check the subscription status and
      * require a verified COMPLETED payment transaction directly from PayPal API.
      */
-    suspend fun verifySubscriptionWithServer(subscriptionId: String? = null): PayPalSubscriptionVerificationResult = withContext(Dispatchers.IO) {
+    suspend fun verifySubscriptionWithServer(
+        subscriptionId: String? = null,
+        trackingId: String? = null
+    ): PayPalSubscriptionVerificationResult = withContext(Dispatchers.IO) {
         val cleanSubId = subscriptionId?.trim().orEmpty()
         if (cleanSubId.isNotEmpty() && !isValidPayPalReferenceFormat(cleanSubId)) {
             return@withContext PayPalSubscriptionVerificationResult.Failed(
@@ -686,9 +702,16 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             return@withContext PayPalSubscriptionVerificationResult.Failed("Utilisateur non authentifié.")
         }
         return@withContext try {
-            val payload = hashMapOf<String, Any>()
+            val payload = hashMapOf<String, Any>(
+                "expectedType" to "WAQF_ANNUAL",
+                "expectedPlanId" to WAQF_ANNUAL_PLAN_ID
+            )
             if (cleanSubId.isNotEmpty()) {
                 payload["subscriptionId"] = cleanSubId
+            }
+            val cleanTracking = trackingId?.trim().orEmpty()
+            if (cleanTracking.isNotEmpty()) {
+                payload["trackingId"] = cleanTracking.take(128)
             }
             val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
                 FirebaseFunctions.getInstance()
@@ -704,21 +727,56 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
             val planId = map["planId"]?.toString().orEmpty()
             val type = map["type"]?.toString() ?: "WAQF_ANNUAL"
-            val status = map["status"]?.toString() ?: "UNKNOWN"
+            val status = map["status"]?.toString()?.uppercase(Locale.ROOT) ?: "UNKNOWN"
             val paymentConfirmed = map["paymentConfirmed"] as? Boolean ?: false
+            val currency = PricingConfig.normalizeCurrency(map["currency"]?.toString())
+            val amount = (map["amount"] as? Number)?.toDouble()
             val nextRenewal = (map["nextRenewalTimestamp"] as? Number)?.toLong()
             val autoRenew = map["autoRenew"] as? Boolean ?: false
+            val lastTransactionId = map["lastTransactionId"]?.toString()?.trim()?.takeIf { it.isNotEmpty() && !isSyntheticPaymentReference(it) }
+            val lastPaymentAmount = (map["lastPaymentAmount"] as? Number)?.toDouble()
+            val lastPaymentCurrency = PricingConfig.normalizeCurrency(map["lastPaymentCurrency"]?.toString())
+            val lastVerifiedAt = (map["lastVerifiedAt"] as? Number)?.toLong()
+            val serverTrackingId = map["trackingId"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val refunded = map["refunded"] as? Boolean ?: false
+            val priceMismatch = map["priceMismatch"] as? Boolean ?: false
+            val transactionsUnavailable = map["transactionsUnavailable"] as? Boolean ?: false
+            val verificationMessage = map["verificationMessage"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 
             val validWaqfPlan = !type.equals("WAQF_ANNUAL", ignoreCase = true) || planId == WAQF_ANNUAL_PLAN_ID
-            if (paymentConfirmed && status.equals("ACTIVE", ignoreCase = true) && validWaqfPlan) {
+            val validPriceInfo = currency != null && amount != null && amount > 0.0
+            val canActivate = paymentConfirmed && !refunded && !priceMismatch &&
+                status == "ACTIVE" && validWaqfPlan && validPriceInfo
+
+            if (canActivate) {
                 sessionManager.saveMembershipTier("WAQF_PATRON")
                 sessionManager.saveMembershipBillingCycle("ANNUAL")
                 sessionManager.saveMembershipStatus("ACTIVE")
                 sessionManager.saveMembershipAutoRenew(autoRenew)
                 sessionManager.savePaypalSubscriptionId(verifiedSubId)
                 sessionManager.saveLastPaymentMethod("PAYPAL")
+                if (lastTransactionId != null) {
+                    sessionManager.saveLastTransactionRef(lastTransactionId)
+                }
                 if (nextRenewal != null && nextRenewal > 0L) {
                     sessionManager.saveMembershipExpiryTimestamp(nextRenewal)
+                }
+            } else {
+                sessionManager.savePaypalSubscriptionId(verifiedSubId)
+                when (status) {
+                    "EXPIRED", "REFUNDED" -> {
+                        sessionManager.saveMembershipTier("STANDARD")
+                        sessionManager.saveMembershipStatus(status)
+                        sessionManager.saveMembershipAutoRenew(false)
+                    }
+                    "SUSPENDED", "PAYMENT_FAILED" -> {
+                        sessionManager.saveMembershipStatus(status)
+                        sessionManager.saveMembershipAutoRenew(false)
+                    }
+                    "CANCELLED", "CANCELED_AT_PERIOD_END" -> {
+                        sessionManager.saveMembershipStatus(status)
+                        sessionManager.saveMembershipAutoRenew(false)
+                    }
                 }
             }
 
@@ -726,13 +784,22 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 subscriptionId = verifiedSubId,
                 planId = planId,
                 type = type,
-                status = status,
-                paypalStatus = map["paypalStatus"]?.toString() ?: status,
-                paymentConfirmed = paymentConfirmed,
-                currency = PricingConfig.normalizeCurrency(map["currency"]?.toString()),
-                amount = (map["amount"] as? Number)?.toDouble(),
+                status = if (status == "ACTIVE" && !canActivate) "ACTIVATED_AWAITING_PAYMENT" else status,
+                paypalStatus = map["paypalStatus"]?.toString()?.uppercase(Locale.ROOT) ?: status,
+                paymentConfirmed = canActivate,
+                currency = currency,
+                amount = amount,
                 nextRenewalTimestamp = nextRenewal,
-                autoRenew = autoRenew
+                autoRenew = canActivate && autoRenew,
+                lastTransactionId = lastTransactionId,
+                lastPaymentAmount = lastPaymentAmount,
+                lastPaymentCurrency = lastPaymentCurrency,
+                lastVerifiedAt = lastVerifiedAt,
+                trackingId = serverTrackingId,
+                refunded = refunded,
+                priceMismatch = priceMismatch,
+                transactionsUnavailable = transactionsUnavailable,
+                verificationMessage = verificationMessage
             )
         } catch (e: Throwable) {
             Log.w(TAG, "verifyPayPalSubscription failed (${e.javaClass.simpleName}).")
@@ -758,8 +825,14 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             val map = result.data as? Map<*, *>
             val canceled = map?.get("canceled") as? Boolean ?: false
             if (canceled) {
+                val newStatus = map?.get("membershipStatus")?.toString()?.uppercase(Locale.ROOT)
+                    ?.takeIf { it == "EXPIRED" || it == "CANCELED_AT_PERIOD_END" }
+                    ?: "CANCELED_AT_PERIOD_END"
                 sessionManager.saveMembershipAutoRenew(false)
-                sessionManager.saveMembershipStatus("CANCELED_AT_PERIOD_END")
+                sessionManager.saveMembershipStatus(newStatus)
+                if (newStatus == "EXPIRED") {
+                    sessionManager.saveMembershipTier("STANDARD")
+                }
             }
             Result.success(canceled)
         } catch (e: Throwable) {

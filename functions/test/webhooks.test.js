@@ -715,3 +715,272 @@ test("V3 Negative Security: rejects synthetic payment references, missing status
   assert.equal(subFailed.valid, true);
   assert.equal(subFailed.action, "MARK_PAYMENT_DENIED");
 });
+
+// 7. Server-side verifyPayPalSubscription evaluation tests (P-9AV87381RR863301RNMVOINA)
+test("evaluatePayPalSubscriptionVerification enforces ownership, plan, tracking, amount, currency, refunds, and lifecycle", () => {
+  const { evaluatePayPalSubscriptionVerification } = require("../paymentLogic");
+  const { WAQF_ANNUAL_PLAN_ID } = require("../pricingConfig");
+  const nowMs = Date.parse("2026-12-23T12:00:00Z");
+  const futureExpiryMs = Date.parse("2027-12-23T12:00:00Z");
+  const basePlanDetails = {
+    planId: WAQF_ANNUAL_PLAN_ID,
+    status: "ACTIVE",
+    currency: "EUR",
+    amountNum: 120,
+  };
+  const baseMappedPlan = {
+    type: "WAQF_ANNUAL",
+    tier: "WAQF_PATRON",
+    billingCycle: "ANNUAL",
+  };
+  const baseSubscription = {
+    id: "I-WAQF-LIVE-001",
+    plan_id: WAQF_ANNUAL_PLAN_ID,
+    status: "ACTIVE",
+    custom_id: "uid_owner|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-TRK-1",
+    billing_info: { next_billing_time: "2027-12-23T12:00:00Z" },
+  };
+  const validTx = {
+    id: "80M-REAL-TX-100",
+    status: "COMPLETED",
+    time: "2026-12-23T11:55:00Z",
+    amount_with_breakdown: { gross_amount: { currency_code: "EUR", value: "120.00" } },
+  };
+
+  // Valid ACTIVE + matching COMPLETED tx
+  const ok = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    expectedPlanId: WAQF_ANNUAL_PLAN_ID,
+    expectedTrackingId: "WAQF-TRK-1",
+    nowMs,
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.userAction, "APPLY_PAYMENT");
+  assert.equal(ok.effectiveStatus, "ACTIVE");
+  assert.equal(ok.paymentConfirmed, true);
+  assert.equal(ok.autoRenew, true);
+  assert.equal(ok.transactionId, "80M-REAL-TX-100");
+
+  // ACTIVE without COMPLETED transaction must NEVER grant paid membership
+  const activeNoPayment = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    expectedPlanId: WAQF_ANNUAL_PLAN_ID,
+    nowMs,
+  });
+  assert.equal(activeNoPayment.ok, true);
+  assert.equal(activeNoPayment.effectiveStatus, "ACTIVATED_AWAITING_PAYMENT");
+  assert.equal(activeNoPayment.paymentConfirmed, false);
+  assert.equal(activeNoPayment.autoRenew, false);
+  assert.equal(activeNoPayment.userAction, "KEEP_PENDING");
+
+  // Transactions API unavailable must fail closed
+  const txUnavailable = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [],
+    transactionsUnavailable: true,
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    expectedPlanId: WAQF_ANNUAL_PLAN_ID,
+    nowMs,
+  });
+  assert.equal(txUnavailable.ok, true);
+  assert.equal(txUnavailable.paymentConfirmed, false);
+  assert.equal(txUnavailable.transactionsUnavailable, true);
+  assert.equal(txUnavailable.userAction, "KEEP_PENDING");
+
+  // Wrong owner UID (custom_id)
+  const wrongOwner = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "attacker_uid",
+    nowMs,
+  });
+  assert.equal(wrongOwner.ok, false);
+  assert.equal(wrongOwner.errorCode, "permission-denied");
+  assert.equal(wrongOwner.reason, "OWNER_MISMATCH");
+
+  // Wrong owner UID (stored Firestore record)
+  const wrongStoredOwner = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    storedRecord: { uid: "other_owner", planId: WAQF_ANNUAL_PLAN_ID },
+    nowMs,
+  });
+  assert.equal(wrongStoredOwner.ok, false);
+  assert.equal(wrongStoredOwner.errorCode, "permission-denied");
+  assert.equal(wrongStoredOwner.reason, "STORED_OWNER_MISMATCH");
+
+  // Wrong expectedPlanId
+  const wrongPlan = evaluatePayPalSubscriptionVerification({
+    subscription: { ...baseSubscription, plan_id: "P-OTHER-PLAN" },
+    transactions: [validTx],
+    planDetails: { ...basePlanDetails, planId: "P-OTHER-PLAN" },
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    expectedPlanId: WAQF_ANNUAL_PLAN_ID,
+    nowMs,
+  });
+  assert.equal(wrongPlan.ok, false);
+  assert.equal(wrongPlan.errorCode, "failed-precondition");
+  assert.equal(wrongPlan.reason, "EXPECTED_PLAN_MISMATCH");
+
+  // Mismatched trackingId replay
+  const wrongTracking = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    expectedTrackingId: "WAQF-REPLAY-999",
+    nowMs,
+  });
+  assert.equal(wrongTracking.ok, false);
+  assert.equal(wrongTracking.errorCode, "permission-denied");
+  assert.equal(wrongTracking.reason, "TRACKING_ID_MISMATCH");
+
+  // Custom tier mismatch
+  const tierMismatch = evaluatePayPalSubscriptionVerification({
+    subscription: { ...baseSubscription, custom_id: "uid_owner|EMERALD|ANNUAL|SUBSCRIPTION_PERIOD|WAQF-TRK-1" },
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    nowMs,
+  });
+  assert.equal(tierMismatch.ok, false);
+  assert.equal(tierMismatch.reason, "PLAN_TIER_MISMATCH");
+
+  // Wrong amount
+  const badAmount = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [{ ...validTx, amount_with_breakdown: { gross_amount: { currency_code: "EUR", value: "10.00" } } }],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    nowMs,
+  });
+  assert.equal(badAmount.ok, true);
+  assert.equal(badAmount.paymentConfirmed, false);
+  assert.equal(badAmount.priceMismatch, true);
+  assert.equal(badAmount.effectiveStatus, "PAYMENT_MISMATCH");
+  assert.equal(badAmount.userAction, "REJECT_AMOUNT_OR_CURRENCY");
+
+  // Wrong currency
+  const badCurrency = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [{ ...validTx, amount_with_breakdown: { gross_amount: { currency_code: "USD", value: "120.00" } } }],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    nowMs,
+  });
+  assert.equal(badCurrency.ok, true);
+  assert.equal(badCurrency.paymentConfirmed, false);
+  assert.equal(badCurrency.priceMismatch, true);
+  assert.equal(badCurrency.effectiveStatus, "PAYMENT_MISMATCH");
+
+  // Refunded via PayPal /transactions API
+  const refundedApi = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [
+      validTx,
+      { id: "REF-100", status: "REFUNDED", time: "2026-12-23T11:59:00Z" },
+    ],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    nowMs,
+  });
+  assert.equal(refundedApi.ok, true);
+  assert.equal(refundedApi.refunded, true);
+  assert.equal(refundedApi.paymentConfirmed, false);
+  assert.equal(refundedApi.effectiveStatus, "REFUNDED");
+  assert.equal(refundedApi.userAction, "REFUND");
+
+  // Refunded via Firestore ledger
+  const refundedLedger = evaluatePayPalSubscriptionVerification({
+    subscription: baseSubscription,
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    existingPaymentsById: { "80M-REAL-TX-100": { status: "REFUNDED" } },
+    nowMs,
+  });
+  assert.equal(refundedLedger.ok, true);
+  assert.equal(refundedLedger.refunded, true);
+  assert.equal(refundedLedger.paymentConfirmed, false);
+  assert.equal(refundedLedger.userAction, "REFUND");
+
+  // CANCELLED with future paid expiry preserves period end
+  const canceledKeep = evaluatePayPalSubscriptionVerification({
+    subscription: { ...baseSubscription, status: "CANCELLED" },
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    currentMembershipExpiryMs: futureExpiryMs,
+    nowMs,
+  });
+  assert.equal(canceledKeep.effectiveStatus, "CANCELED_AT_PERIOD_END");
+  assert.equal(canceledKeep.userAction, "CANCEL_AT_PERIOD_END");
+  assert.equal(canceledKeep.autoRenew, false);
+
+  // CANCELLED without future expiry expires immediately
+  const canceledExpire = evaluatePayPalSubscriptionVerification({
+    subscription: { ...baseSubscription, status: "CANCELLED" },
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    currentMembershipExpiryMs: 0,
+    nowMs,
+  });
+  assert.equal(canceledExpire.effectiveStatus, "EXPIRED");
+  assert.equal(canceledExpire.userAction, "EXPIRE");
+  assert.equal(canceledExpire.autoRenew, false);
+
+  // EXPIRED & SUSPENDED
+  const expired = evaluatePayPalSubscriptionVerification({
+    subscription: { ...baseSubscription, status: "EXPIRED" },
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    nowMs,
+  });
+  assert.equal(expired.userAction, "EXPIRE");
+  assert.equal(expired.autoRenew, false);
+
+  const suspended = evaluatePayPalSubscriptionVerification({
+    subscription: { ...baseSubscription, status: "SUSPENDED" },
+    transactions: [validTx],
+    planDetails: basePlanDetails,
+    mappedPlan: baseMappedPlan,
+    authenticatedUid: "uid_owner",
+    nowMs,
+  });
+  assert.equal(suspended.userAction, "SUSPEND");
+  assert.equal(suspended.autoRenew, false);
+});
+
+test("functions/index.js uses membershipExpiry (not membershipExpiryTimestamp) and wires evaluatePayPalSubscriptionVerification", () => {
+  const indexJs = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  assert.equal(indexJs.includes("membershipExpiryTimestamp"), false);
+  assert.ok(indexJs.includes("evaluatePayPalSubscriptionVerification"));
+});
+

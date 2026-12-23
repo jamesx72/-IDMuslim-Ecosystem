@@ -3061,6 +3061,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             val result = gateway.createWaqfAnnualSubscription()
             if (result is com.example.payment.PayPalSubscriptionCreationResult.ReadyForApproval) {
                 com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = result.subscriptionId
+                com.example.payment.PayPalSubscriptionReturnBus.awaitingTrackingId = result.trackingId.takeIf { it.isNotBlank() }
                 logActivity(
                     "PAYPAL_SUBSCRIPTION_CREATED",
                     "Abonnement Waqf annuel initié (${result.planId}) en attente d'approbation PayPal."
@@ -3075,14 +3076,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun verifyPayPalWaqfSubscription(
         context: Context,
         subscriptionId: String? = null,
+        trackingId: String? = null,
         onResult: (com.example.payment.PayPalSubscriptionVerificationResult) -> Unit
     ) {
         viewModelScope.launch {
             val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
-            val result = gateway.verifySubscriptionWithServer(subscriptionId)
+            val result = gateway.verifySubscriptionWithServer(subscriptionId, trackingId)
             if (result is com.example.payment.PayPalSubscriptionVerificationResult.Verified) {
                 if (result.paymentConfirmed && result.status.equals("ACTIVE", ignoreCase = true)) {
-                    com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
+                    com.example.payment.PayPalSubscriptionReturnBus.clearAwaiting()
                     _membershipTier.value = "WAQF_PATRON"
                     _membershipBillingCycle.value = "ANNUAL"
                     _membershipStatus.value = "ACTIVE"
@@ -3096,8 +3098,13 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else {
                     _membershipStatus.value = result.status
-                    if (result.status in setOf("CANCELLED", "EXPIRED", "SUSPENDED", "REFUNDED", "PAYMENT_FAILED")) {
-                        com.example.payment.PayPalSubscriptionReturnBus.awaitingSubscriptionId = null
+                    if (result.status in setOf("EXPIRED", "REFUNDED")) {
+                        _membershipTier.value = "STANDARD"
+                        _membershipAutoRenew.value = false
+                        com.example.payment.PayPalSubscriptionReturnBus.clearAwaiting()
+                    } else if (result.status in setOf("CANCELLED", "CANCELED_AT_PERIOD_END", "SUSPENDED", "PAYMENT_FAILED")) {
+                        _membershipAutoRenew.value = false
+                        com.example.payment.PayPalSubscriptionReturnBus.clearAwaiting()
                     }
                 }
             }
@@ -3144,9 +3151,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .cancelSubscriptionWithServer()
                 res.onSuccess { canceled ->
                     if (canceled) {
+                        val sessionManager = com.example.network.ApiClient.getSessionManager()
+                        val syncedStatus = sessionManager.getMembershipStatus()
                         _membershipAutoRenew.value = false
-                        _membershipStatus.value = "CANCELED_AT_PERIOD_END"
-                        logActivity("MEMBERSHIP_CANCEL", "Annulation serveur demandée (fin de période).")
+                        _membershipStatus.value = syncedStatus
+                        if (syncedStatus.equals("EXPIRED", ignoreCase = true)) {
+                            _membershipTier.value = "STANDARD"
+                        }
+                        com.example.payment.PayPalSubscriptionReturnBus.clearAwaiting()
+                        logActivity("MEMBERSHIP_CANCEL", "Annulation serveur confirmée ($syncedStatus).")
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                             onSuccess()
                         }

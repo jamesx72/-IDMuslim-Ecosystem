@@ -66,8 +66,14 @@ class MainActivity : FragmentActivity() {
     super.onResume()
     applyScreenSecurityFlag()
     checkTimeoutAndAuthenticate()
-    PayPalSubscriptionReturnBus.awaitingSubscriptionId?.let { subId ->
-      PayPalSubscriptionReturnBus.notifyReturn(subscriptionId = subId, canceled = false)
+    if (!PayPalSubscriptionReturnBus.hasPendingReturn()) {
+      PayPalSubscriptionReturnBus.awaitingSubscriptionId?.let { subId ->
+        PayPalSubscriptionReturnBus.notifyReturn(
+          subscriptionId = subId,
+          canceled = false,
+          trackingId = PayPalSubscriptionReturnBus.awaitingTrackingId
+        )
+      }
     }
   }
 
