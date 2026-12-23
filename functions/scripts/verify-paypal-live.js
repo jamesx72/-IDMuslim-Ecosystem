@@ -15,7 +15,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { extractPayPalPlanPricing } = require("../paymentLogic");
-const { WAQF_ANNUAL_PLAN_ID, resolvePayPalPlanIdForType } = require("../pricingConfig");
+const { resolvePayPalPlanIdForType } = require("../pricingConfig");
 
 const REQUIRED_WEBHOOK_EVENTS = [
   "BILLING.SUBSCRIPTION.ACTIVATED",
@@ -61,7 +61,7 @@ async function main() {
   const clientId = String(process.env.PAYPAL_CLIENT_ID || "").trim();
   const clientSecret = String(process.env.PAYPAL_CLIENT_SECRET || "").trim();
   const webhookId = String(process.env.PAYPAL_WEBHOOK_ID || "").trim();
-  const planId = resolvePayPalPlanIdForType("WAQF_ANNUAL", process.env) || WAQF_ANNUAL_PLAN_ID;
+  const planId = resolvePayPalPlanIdForType("WAQF_ANNUAL", process.env);
 
   const missing = [];
   if (envName !== "live" && envName !== "production") {
@@ -70,6 +70,7 @@ async function main() {
   if (isPlaceholder(clientId)) missing.push("PAYPAL_CLIENT_ID");
   if (isPlaceholder(clientSecret)) missing.push("PAYPAL_CLIENT_SECRET");
   if (isPlaceholder(webhookId)) missing.push("PAYPAL_WEBHOOK_ID");
+  if (isPlaceholder(planId)) missing.push("PAYPAL_PLAN_WAQF_ANNUAL");
 
   if (missing.length > 0) {
     console.error("[FAIL] Missing or non-Live PayPal configuration:");

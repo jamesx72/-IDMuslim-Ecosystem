@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,15 +21,18 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +45,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.payment.PayPalOrderVerificationResult
 import com.example.payment.PayPalPaymentGateway
+import com.example.payment.PayPalSubscriptionVerificationResult
+import kotlinx.coroutines.launch
 
 private val HostedEmeraldDeep = Color(0xFF064E3B)
 private val HostedEmeraldMid = Color(0xFF047857)
@@ -52,38 +57,62 @@ private val HostedPayPalNavy = Color(0xFF003087)
 
 /**
  * Native Jetpack Compose PayPal Hosted Checkout card powered exclusively by Chrome Custom Tabs.
- * Zero WebView, zero JavascriptInterface, zero inline JavaScript inside Kotlin.
+ * Zero WebView, zero JavascriptInterface, zero inline JavaScript, zero synthetic payment IDs.
  *
- * Security rule: clicking "Verify status" only hands off a pending reference to the server
- * verification pipeline and never activates paid membership locally.
+ * Security rule: clicking "Vérifier statut" ALWAYS calls a real server verification endpoint
+ * (`verifyPayPalOrder` or `verifyPayPalSubscription`) with a genuine PayPal Order/Subscription ID
+ * and Firebase Auth UID. It NEVER invents a reference and displays "Paiement non confirmé"
+ * whenever no real confirmed transaction exists.
  */
 @Composable
 fun PayPalHostedCheckoutCard(
     description: String = "Adhésion IDMuslim",
     hostedButtonId: String = BuildConfig.PAYPAL_HOSTED_BUTTON_ID.trim(),
-    currency: String = BuildConfig.PAYPAL_CURRENCY.trim().ifBlank { "USD" },
+    currency: String = BuildConfig.PAYPAL_CURRENCY.trim(),
+    expectedOrderId: String? = null,
     language: String = "fr",
     onApproved: (approvedOrderId: String, payerEmail: String) -> Unit,
     onCancel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val gateway = remember(context) { PayPalPaymentGateway.getInstance(context) }
     val audit = remember(gateway) { gateway.auditConfiguration() }
     val isFrench = language.equals("fr", ignoreCase = true)
 
     val effectiveButtonId = remember(hostedButtonId, audit.hostedButtonId) {
-        hostedButtonId.takeIf { it.isNotBlank() } ?: audit.hostedButtonId.ifBlank { "WDB6DJYF7QW6E" }
+        hostedButtonId.trim().takeIf { it.isNotBlank() } ?: audit.hostedButtonId.trim()
     }
     val effectiveCurrency = remember(currency, audit.currency) {
-        currency.takeIf { it.isNotBlank() } ?: audit.currency.ifBlank { "USD" }
+        currency.trim().takeIf { it.isNotBlank() } ?: audit.currency.trim()
     }
+    val hasValidConfig = effectiveButtonId.isNotBlank() && effectiveCurrency.isNotBlank()
 
     var launchError by remember { mutableStateOf<String?>(null) }
+    var verificationError by remember { mutableStateOf<String?>(null) }
+    var verificationSuccess by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
     var hasOpenedCustomTab by remember { mutableStateOf(false) }
+    var referenceInput by remember(expectedOrderId) {
+        mutableStateOf(
+            expectedOrderId?.trim()
+                ?.takeUnless { PayPalPaymentGateway.isSyntheticPaymentReference(it) }
+                .orEmpty()
+        )
+    }
 
     fun launchInCustomTabs() {
         launchError = null
+        verificationError = null
+        if (!hasValidConfig) {
+            launchError = if (isFrench) {
+                "Configuration PayPal incomplète (PAYPAL_HOSTED_BUTTON_ID ou devise manquant)."
+            } else {
+                "Incomplete PayPal configuration (missing PAYPAL_HOSTED_BUTTON_ID or currency)."
+            }
+            return
+        }
         val opened = gateway.openHostedButtonInCustomTabs(context, effectiveButtonId)
         if (opened) {
             hasOpenedCustomTab = true
@@ -92,6 +121,59 @@ fun PayPalHostedCheckoutCard(
                 "Aucun navigateur sécurisé (Chrome Custom Tabs) n'est disponible sur cet appareil."
             } else {
                 "No secure browser (Chrome Custom Tabs) is available on this device."
+            }
+        }
+    }
+
+    fun verifyRealStatusOnServer() {
+        val cleanRef = referenceInput.trim()
+        verificationError = null
+        verificationSuccess = null
+        val notConfirmedLabel = if (isFrench) "Paiement non confirmé" else "Payment not confirmed"
+
+        if (!PayPalPaymentGateway.isValidPayPalReferenceFormat(cleanRef)) {
+            verificationError = notConfirmedLabel
+            return
+        }
+
+        isVerifying = true
+        coroutineScope.launch {
+            if (cleanRef.startsWith("I-", ignoreCase = true)) {
+                when (val subRes = gateway.verifySubscriptionWithServer(cleanRef)) {
+                    is PayPalSubscriptionVerificationResult.Verified -> {
+                        isVerifying = false
+                        if (subRes.paymentConfirmed && subRes.status.equals("ACTIVE", ignoreCase = true)) {
+                            verificationSuccess = if (isFrench) {
+                                "Paiement confirmé par le serveur."
+                            } else {
+                                "Payment confirmed by server."
+                            }
+                            onApproved(subRes.subscriptionId, "")
+                        } else {
+                            verificationError = notConfirmedLabel
+                        }
+                    }
+                    is PayPalSubscriptionVerificationResult.Failed -> {
+                        isVerifying = false
+                        verificationError = notConfirmedLabel
+                    }
+                }
+            } else {
+                when (val orderRes = gateway.verifyOrderWithServer(cleanRef)) {
+                    is PayPalOrderVerificationResult.Confirmed -> {
+                        isVerifying = false
+                        verificationSuccess = if (isFrench) {
+                            "Paiement confirmé par le serveur."
+                        } else {
+                            "Payment confirmed by server."
+                        }
+                        onApproved(orderRes.orderId, "")
+                    }
+                    is PayPalOrderVerificationResult.NotConfirmed -> {
+                        isVerifying = false
+                        verificationError = notConfirmedLabel
+                    }
+                }
             }
         }
     }
@@ -143,7 +225,11 @@ fun PayPalHostedCheckoutCard(
                                 color = Color.White
                             )
                             Text(
-                                text = "${if (isFrench) "Bouton" else "Button"} $effectiveButtonId • $effectiveCurrency",
+                                text = if (hasValidConfig) {
+                                    "${if (isFrench) "Bouton" else "Button"} $effectiveButtonId • $effectiveCurrency"
+                                } else {
+                                    if (isFrench) "Configuration manquante" else "Missing configuration"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 color = HostedGoldSoft
@@ -201,9 +287,9 @@ fun PayPalHostedCheckoutCard(
                         )
                         Text(
                             text = if (isFrench) {
-                                "Ouverture sécurisée sur paypal.com dans Chrome Custom Tabs. Aucune donnée bancaire ni script n'est exécuté dans l'application."
+                                "Ouverture sécurisée sur paypal.com dans Chrome Custom Tabs. Aucune référence artificielle n'est générée : la validation exige une confirmation réelle du serveur PayPal."
                             } else {
-                                "Opens securely on paypal.com inside Chrome Custom Tabs. No banking credentials or inline scripts run inside the app."
+                                "Opens securely on paypal.com inside Chrome Custom Tabs. No synthetic reference is ever generated: activation requires real PayPal server confirmation."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             fontSize = 11.sp,
@@ -227,8 +313,44 @@ fun PayPalHostedCheckoutCard(
                     }
                 }
 
+                verificationError?.let { err ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paypal_hosted_status_error")
+                    ) {
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                verificationSuccess?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = HostedEmeraldMid.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, HostedEmeraldMid.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            color = HostedEmeraldDeep,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 Button(
                     onClick = { launchInCustomTabs() },
+                    enabled = hasValidConfig && !isVerifying,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HostedPayPalNavy,
@@ -252,7 +374,33 @@ fun PayPalHostedCheckoutCard(
                     )
                 }
 
-                if (hasOpenedCustomTab) {
+                if (hasOpenedCustomTab || referenceInput.isNotBlank()) {
+                    OutlinedTextField(
+                        value = referenceInput,
+                        onValueChange = {
+                            referenceInput = it.trim()
+                            verificationError = null
+                        },
+                        label = {
+                            Text(
+                                if (isFrench) "Order ID / Subscription ID PayPal" else "PayPal Order ID / Subscription ID",
+                                fontSize = 12.sp
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                if (isFrench) "Ex: 5O190127TN364715T ou I-..." else "e.g. 5O190127TN364715T or I-...",
+                                fontSize = 11.sp
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !isVerifying,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paypal_hosted_order_id_input"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -261,8 +409,10 @@ fun PayPalHostedCheckoutCard(
                         OutlinedButton(
                             onClick = {
                                 hasOpenedCustomTab = false
+                                verificationError = null
                                 onCancel()
                             },
+                            enabled = !isVerifying,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -279,9 +429,8 @@ fun PayPalHostedCheckoutCard(
                         }
 
                         Button(
-                            onClick = {
-                                onApproved("PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}", "")
-                            },
+                            onClick = { verifyRealStatusOnServer() },
+                            enabled = !isVerifying,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = HostedEmeraldDeep),
                             modifier = Modifier
@@ -289,11 +438,19 @@ fun PayPalHostedCheckoutCard(
                                 .heightIn(min = 48.dp)
                                 .testTag("paypal_hosted_confirm_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.VerifiedUser,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (isVerifying) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (isFrench) "Vérifier statut" else "Verify status",
@@ -306,9 +463,9 @@ fun PayPalHostedCheckoutCard(
 
                 Text(
                     text = if (isFrench) {
-                        "Validation finale exclusivement côté serveur via webhook signé PayPal."
+                        "Validation finale exclusivement côté serveur via API PayPal et webhook signé."
                     } else {
-                        "Final activation happens strictly server-side via signed PayPal webhook."
+                        "Final activation happens strictly server-side via PayPal API and signed webhook."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 9.5.sp,

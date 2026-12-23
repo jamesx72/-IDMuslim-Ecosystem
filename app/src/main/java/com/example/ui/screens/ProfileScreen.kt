@@ -89,7 +89,8 @@ fun ProfileScreen(
     onNavigateToEditProfile: () -> Unit = {},
     onNavigateToDocumentScanner: () -> Unit = {},
     onNavigateToQibla: () -> Unit = {},
-    onNavigateToDigitalWallet: () -> Unit = {}
+    onNavigateToDigitalWallet: () -> Unit = {},
+    onNavigateToDigitalIdQr: () -> Unit = {}
 ) {
     val firebaseUser = remember { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }
     val cachedUserProfile by viewModel.cachedUserProfile.collectAsStateWithLifecycle()
@@ -1074,6 +1075,31 @@ fun ProfileScreen(
                             )
                         }
                         
+                        DashboardActionCard(
+                            icon = Icons.Default.QrCode2,
+                            title = if (language.equals("fr", true)) "Carte ID QR Hors-Ligne" else "Offline QR ID Card",
+                            subtitle = if (language.equals("fr", true)) {
+                                "Identité signée ECDSA P-256 & vérificateur sans Internet"
+                            } else {
+                                "ECDSA P-256 signed identity & offline verifier"
+                            },
+                            onClick = {
+                                val session = com.example.network.ApiClient.getSessionManager()
+                                if (session.isBiometricLockEnabled() && com.example.security.BiometricHelper.canAuthenticate(context)) {
+                                    actionScope.launch {
+                                        val auth = com.example.utils.BiometricHelper.authenticate(context)
+                                        if (auth) onNavigateToDigitalIdQr()
+                                    }
+                                } else {
+                                    onNavigateToDigitalIdQr()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .testTag("profile_digital_id_qr_card")
+                        )
+
                         DashboardActionCard(
                             icon = Icons.Default.UploadFile,
                             title = "Coffre Documents Chiffrés (PDF & Photos)",
@@ -4959,22 +4985,18 @@ fun PaymentDialog(
                                     if (com.example.BuildConfig.PAYPAL_HOSTED_BUTTON_ID.isNotBlank()) {
                                         com.example.ui.components.PayPalHostedCheckoutCard(
                                             description = "Export PDF Certifié IDMuslim",
-                                            onApproved = { approvedOrderId, payerEmail ->
+                                            onApproved = { approvedOrderId, _ ->
                                                 coroutineScope.launch {
                                                     val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
-                                                    val res = gateway.finalizeAndPersistPayPalPayment(
-                                                        orderOrSubId = approvedOrderId,
-                                                        payerEmail = payerEmail,
-                                                        tier = "EMERALD",
-                                                        billingCycle = "MONTHLY",
-                                                        amountEur = 4.99,
-                                                        isRenewal = false,
-                                                        installment4X = false
-                                                    )
-                                                    if (res is com.example.payment.PayPalPaymentResult.Success) {
+                                                    val verified = gateway.verifyOrderWithServer(approvedOrderId)
+                                                    if (verified is com.example.payment.PayPalOrderVerificationResult.Confirmed) {
                                                         onPaymentSuccess()
-                                                    } else if (res is com.example.payment.PayPalPaymentResult.Failed) {
-                                                        android.widget.Toast.makeText(context, res.errorMessage, android.widget.Toast.LENGTH_LONG).show()
+                                                    } else {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            "Paiement non confirmé",
+                                                            android.widget.Toast.LENGTH_LONG
+                                                        ).show()
                                                     }
                                                 }
                                             }
@@ -5126,8 +5148,18 @@ fun PayPalWebView(
         }
     }
 
+    val coroutineScope = rememberCoroutineScope()
     var launchError by remember { mutableStateOf<String?>(null) }
+    var verificationError by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
     var hasOpenedCustomTab by remember { mutableStateOf(false) }
+    var referenceInput by remember(orderId) {
+        mutableStateOf(
+            orderId?.trim()
+                ?.takeUnless { com.example.payment.PayPalPaymentGateway.isSyntheticPaymentReference(it) }
+                .orEmpty()
+        )
+    }
 
     fun openInCustomTabs() {
         val url = targetUrl ?: return
@@ -5292,13 +5324,88 @@ fun PayPalWebView(
                             )
                         }
 
-                        if (hasOpenedCustomTab) {
+                        if (hasOpenedCustomTab || referenceInput.isNotBlank()) {
+                            OutlinedTextField(
+                                value = referenceInput,
+                                onValueChange = {
+                                    referenceInput = it.trim()
+                                    verificationError = null
+                                },
+                                label = {
+                                    Text(
+                                        if (isFrench) "Order ID / Subscription ID PayPal" else "PayPal Order ID / Subscription ID",
+                                        fontSize = 12.sp
+                                    )
+                                },
+                                singleLine = true,
+                                enabled = !isVerifying,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("paypal_reference_input"),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            verificationError?.let { err ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("paypal_verification_error")
+                                ) {
+                                    Text(
+                                        text = err,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
                             Button(
                                 onClick = {
-                                    val resolvedOrder = orderId ?: "PP-HOSTED-$effectiveButtonId-${System.currentTimeMillis()}"
-                                    onApproved(resolvedOrder, "")
-                                    onSuccess()
+                                    val cleanRef = referenceInput.trim()
+                                    val notConfirmed = if (isFrench) "Paiement non confirmé" else "Payment not confirmed"
+                                    verificationError = null
+                                    if (!com.example.payment.PayPalPaymentGateway.isValidPayPalReferenceFormat(cleanRef)) {
+                                        verificationError = notConfirmed
+                                        return@Button
+                                    }
+                                    isVerifying = true
+                                    coroutineScope.launch {
+                                        if (cleanRef.startsWith("I-", ignoreCase = true)) {
+                                            when (val subRes = gateway.verifySubscriptionWithServer(cleanRef)) {
+                                                is com.example.payment.PayPalSubscriptionVerificationResult.Verified -> {
+                                                    isVerifying = false
+                                                    if (subRes.paymentConfirmed && subRes.status.equals("ACTIVE", ignoreCase = true)) {
+                                                        onApproved(subRes.subscriptionId, "")
+                                                        onSuccess()
+                                                    } else {
+                                                        verificationError = notConfirmed
+                                                    }
+                                                }
+                                                is com.example.payment.PayPalSubscriptionVerificationResult.Failed -> {
+                                                    isVerifying = false
+                                                    verificationError = notConfirmed
+                                                }
+                                            }
+                                        } else {
+                                            when (val orderRes = gateway.verifyOrderWithServer(cleanRef)) {
+                                                is com.example.payment.PayPalOrderVerificationResult.Confirmed -> {
+                                                    isVerifying = false
+                                                    onApproved(orderRes.orderId, "")
+                                                    onSuccess()
+                                                }
+                                                is com.example.payment.PayPalOrderVerificationResult.NotConfirmed -> {
+                                                    isVerifying = false
+                                                    verificationError = notConfirmed
+                                                }
+                                            }
+                                        }
+                                    }
                                 },
+                                enabled = !isVerifying,
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF064E3B)),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier

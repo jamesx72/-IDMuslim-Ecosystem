@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.wallet.EncryptedVaultFileEntity
 import com.example.data.wallet.SecureWalletDatabase
@@ -96,7 +97,7 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         )
         assertTrue(invalid is PayPalOrderPreparationResult.Failed)
 
-        // Valid Hosted Button preparation returns ReadyForWebCheckout with WDB6DJYF7QW6E and USD
+        // Valid Hosted Button preparation MUST NOT invent any fake PP-HOSTED-* order ID.
         val prepared = gateway.prepareSubscriptionPayment(
             payerEmail = "member@idmuslim.app",
             tier = "EMERALD",
@@ -109,23 +110,29 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         val checkout = prepared as PayPalOrderPreparationResult.ReadyForWebCheckout
         assertEquals("WDB6DJYF7QW6E", checkout.hostedButtonId)
         assertEquals("USD", checkout.currency)
-        assertTrue(checkout.orderId.startsWith("PP-HOSTED-WDB6DJYF7QW6E-"))
+        assertEquals("", checkout.orderId)
+        assertEquals("https://www.paypal.com/ncp/payment/WDB6DJYF7QW6E", checkout.approvalUrl)
 
-        // Security rule: unverified client-side Hosted Button refs must NOT activate membership locally.
+        // Security rule: empty and synthetic payment references MUST be rejected without local activation.
         val session = ApiClient.getSessionManager()
         session.saveMembershipTier("STANDARD")
         session.saveMembershipStatus("INACTIVE")
 
-        val finalized = gateway.finalizeAndPersistPayPalPayment(
-            orderOrSubId = checkout.orderId,
-            payerEmail = "member@idmuslim.app",
-            tier = "EMERALD",
-            billingCycle = "ANNUAL",
-            amountEur = 29.90,
-            isRenewal = false,
-            installment4X = false
-        )
-        assertTrue(finalized is PayPalPaymentResult.Failed)
+        for (badRef in listOf("", "PP-HOSTED-WDB6DJYF7QW6E-12345", "PP-SDK-123456", "PP-JS-123456", "FAKE-ORDER-1")) {
+            assertTrue(PayPalPaymentGateway.isSyntheticPaymentReference(badRef))
+            val finalized = gateway.finalizeAndPersistPayPalPayment(
+                orderOrSubId = badRef,
+                payerEmail = "member@idmuslim.app",
+                tier = "EMERALD",
+                billingCycle = "ANNUAL",
+                amountEur = 29.90,
+                isRenewal = false,
+                installment4X = false
+            )
+            assertTrue(finalized is PayPalPaymentResult.Failed)
+            val verified = gateway.verifyOrderWithServer(badRef)
+            assertTrue(verified is com.example.payment.PayPalOrderVerificationResult.NotConfirmed)
+        }
         assertEquals("STANDARD", session.getMembershipTier())
         assertEquals("INACTIVE", session.getMembershipStatus())
     }
@@ -283,13 +290,14 @@ class SecurityPayPalAndDocVaultRobolectricTest {
 
     @Test
     fun `refreshed emerald cards switch labels between french and english`() {
+        var approvedCalled = false
         composeTestRule.setContent {
             IDMuslimTheme {
                 androidx.compose.foundation.layout.Column {
                     com.example.ui.components.IslamicDateHeader(language = "en")
                     com.example.ui.components.PayPalHostedCheckoutCard(
                         language = "en",
-                        onApproved = { _, _ -> }
+                        onApproved = { _, _ -> approvedCalled = true }
                     )
                 }
             }
@@ -299,6 +307,32 @@ class SecurityPayPalAndDocVaultRobolectricTest {
         composeTestRule.onNodeWithText("HIJRI DATE").assertExists()
         composeTestRule.onNodeWithText("Adjust").assertExists()
         composeTestRule.onNodeWithTag("paypal_hosted_checkout_card").assertExists()
+        assertFalse(approvedCalled)
+    }
+
+    @Test
+    fun `paypal hosted checkout shows paiement non confirme for synthetic reference without calling onApproved`() {
+        var approvedCalled = false
+        composeTestRule.setContent {
+            IDMuslimTheme {
+                com.example.ui.components.PayPalHostedCheckoutCard(
+                    hostedButtonId = "WDB6DJYF7QW6E",
+                    currency = "USD",
+                    expectedOrderId = "5O190127TN364715T",
+                    language = "fr",
+                    onApproved = { _, _ -> approvedCalled = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("paypal_hosted_order_id_input").assertExists()
+        composeTestRule.onNodeWithTag("paypal_hosted_confirm_btn").assertExists()
+        // Clicking Verify status without a signed-in user / real server confirmation must fail closed.
+        composeTestRule.onNodeWithTag("paypal_hosted_confirm_btn").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("paypal_hosted_status_error").assertExists()
+        composeTestRule.onNodeWithText("Paiement non confirmé").assertExists()
+        assertFalse("onApproved must never be called without real server verification", approvedCalled)
     }
 
     @Test

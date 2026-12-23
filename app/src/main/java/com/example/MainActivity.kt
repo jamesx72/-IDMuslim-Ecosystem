@@ -81,10 +81,13 @@ class MainActivity : FragmentActivity() {
     if (!isPayPalScheme && !isPayPalHttps) return
 
     val canceled = data.path?.contains("cancel", ignoreCase = true) == true
-    val subscriptionId = data.getQueryParameter("subscription_id")
-    val trackingId = data.getQueryParameter("tracking")
+    val rawSubscriptionId = data.getQueryParameter("subscription_id")
+      ?: data.getQueryParameter("subscriptionID")
+    val safeSubscriptionId = rawSubscriptionId?.trim()
+      ?.takeIf { com.example.payment.PayPalPaymentGateway.isValidPayPalReferenceFormat(it) }
+    val trackingId = data.getQueryParameter("tracking")?.trim()?.takeIf { it.length <= 128 }
     PayPalSubscriptionReturnBus.notifyReturn(
-      subscriptionId = subscriptionId,
+      subscriptionId = safeSubscriptionId,
       canceled = canceled,
       trackingId = trackingId
     )

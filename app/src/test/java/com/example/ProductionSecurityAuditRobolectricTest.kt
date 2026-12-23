@@ -215,10 +215,13 @@ class ProductionSecurityAuditRobolectricTest {
             amountEur = 99.0,
             isRenewal = false,
             installment4X = false,
-            attemptRestCapture = false
+            attemptRestCapture = true
         )
-
         assertTrue(result is com.example.payment.PayPalPaymentResult.Failed)
+        assertTrue((result as com.example.payment.PayPalPaymentResult.Failed).errorMessage.contains("Paiement non confirmé"))
+
+        val orderCheck = gateway.verifyOrderWithServer("PP-HOSTED-WDB6DJYF7QW6E-123456")
+        assertTrue(orderCheck is com.example.payment.PayPalOrderVerificationResult.NotConfirmed)
         assertEquals("STANDARD", session.getMembershipTier())
         assertEquals("INACTIVE", session.getMembershipStatus())
         assertFalse(session.hasPaidForPdf())

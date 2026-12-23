@@ -131,13 +131,29 @@ sealed class PayPalSubscriptionVerificationResult {
     data class Failed(val errorMessage: String) : PayPalSubscriptionVerificationResult()
 }
 
+sealed class PayPalOrderVerificationResult {
+    data class Confirmed(
+        val orderId: String,
+        val captureId: String,
+        val tier: String,
+        val billingCycle: String,
+        val paymentKind: String,
+        val currency: String,
+        val amount: Double,
+        val expiryTimestamp: Long?,
+        val autoRenew: Boolean
+    ) : PayPalOrderVerificationResult()
+
+    data class NotConfirmed(val errorMessage: String) : PayPalOrderVerificationResult()
+}
+
 /**
  * PayPal Payment & Subscription Gateway for IDMuslim.
  *
  * Security & Configuration Architecture:
- * - Zero client secrets stored in APK/BuildConfig: only public `PAYPAL_CLIENT_ID`, `PAYPAL_ENVIRONMENT`,
- *   and `PAYPAL_WAQF_ANNUAL_PLAN_ID` exist on device, while `PAYPAL_CLIENT_SECRET` & `PAYPAL_WEBHOOK_ID`
- *   remain strictly server-side in Firebase Cloud Functions.
+ * - Zero client secrets stored in APK/BuildConfig: `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`,
+ *   and authoritative `PAYPAL_PLAN_WAQF_ANNUAL` remain strictly server-side in Firebase Cloud Functions.
+ * - Zero synthetic/invented payment references (`PP-HOSTED-`, `PP-SDK-`, `PP-JS-`) are generated or accepted.
  * - Recurring Waqf Annual subscriptions (`P-9AV87381RR863301RNMVOINA`) open PayPal Live approval strictly
  *   in Chrome Custom Tabs (never inline JS inside Kotlin) and activate ONLY after server-verified payment.
  * - Uses EUR/USD explicitly and signs receipts with hardware-backed ECDSA P-256 (`SHA256withECDSA`).
@@ -150,6 +166,28 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         const val WAQF_ANNUAL_PLAN_ID = "P-9AV87381RR863301RNMVOINA"
         const val RETURN_URL = "https://idmuslim.app/paypal/subscription/return"
         const val CANCEL_URL = "https://idmuslim.app/paypal/subscription/cancel"
+
+        private val SYNTHETIC_REF_PREFIXES = listOf(
+            "PP-HOSTED-",
+            "PP-SDK-",
+            "PP-JS-",
+            "PAYPAL-NCP-",
+            "PAYPAL-SBX-",
+            "MOCK-",
+            "FAKE-",
+            "TEST-"
+        )
+
+        fun isSyntheticPaymentReference(rawRef: String?): Boolean {
+            val ref = rawRef?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            if (ref.isBlank()) return true
+            return SYNTHETIC_REF_PREFIXES.any { ref.startsWith(it) }
+        }
+
+        fun isValidPayPalReferenceFormat(rawRef: String?): Boolean {
+            val ref = rawRef?.trim().orEmpty()
+            return ref.matches("^[A-Za-z0-9_-]{6,64}$".toRegex()) && !isSyntheticPaymentReference(ref)
+        }
 
         fun isTrustedPayPalApprovalUrl(rawUrl: String): Boolean {
             return try {
@@ -279,8 +317,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
         if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) {
             return@withContext PayPalOrderPreparationResult.ReadyForWebCheckout(
-                orderId = "PP-HOSTED-${audit.hostedButtonId}-" + UUID.randomUUID().toString().replace("-", "").take(10).uppercase(Locale.ROOT),
-                approvalUrl = null,
+                orderId = "", // Never generate synthetic/invented payment references on client.
+                approvalUrl = buildDirectHostedPaymentUrl(audit.hostedButtonId),
                 clientId = rawClientId,
                 environment = audit.environment,
                 amountEur = amountEur,
@@ -294,7 +332,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
         if (audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API) {
             val cloudCreated = createOrderViaCloudFunctions(tier, billingCycle, amountEur)
-            if (cloudCreated != null) {
+            if (cloudCreated != null && !isSyntheticPaymentReference(cloudCreated.first)) {
                 return@withContext PayPalOrderPreparationResult.ReadyForWebCheckout(
                     orderId = cloudCreated.first,
                     approvalUrl = cloudCreated.second,
@@ -307,29 +345,14 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     currency = "EUR"
                 )
             }
-            return@withContext PayPalOrderPreparationResult.ReadyForWebCheckout(
-                orderId = "PP-SDK-" + UUID.randomUUID().toString().replace("-", "").take(16).uppercase(Locale.ROOT),
-                approvalUrl = null,
-                clientId = rawClientId,
-                environment = audit.environment,
-                amountEur = amountEur,
-                tier = tier,
-                billingCycle = billingCycle,
-                installment4X = installment4X,
-                currency = "EUR"
+            return@withContext PayPalOrderPreparationResult.Failed(
+                "Paiement non confirmé : impossible de créer une commande PayPal réelle côté serveur."
             )
         }
 
         if (audit.mode == PayPalConfigurationMode.JS_CHECKOUT_ONLY) {
-            return@withContext PayPalOrderPreparationResult.ReadyForWebCheckout(
-                orderId = "PP-JS-" + UUID.randomUUID().toString().replace("-", "").take(16).uppercase(Locale.ROOT),
-                approvalUrl = null,
-                clientId = rawClientId,
-                environment = audit.environment,
-                amountEur = amountEur,
-                tier = tier,
-                billingCycle = billingCycle,
-                installment4X = installment4X
+            return@withContext PayPalOrderPreparationResult.Failed(
+                "Connexion Firebase requise pour créer et vérifier une commande PayPal réelle côté serveur."
             )
         }
 
@@ -352,22 +375,28 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         installment4X: Boolean,
         attemptRestCapture: Boolean = true
     ): PayPalPaymentResult = withContext(Dispatchers.IO) {
+        val cleanRef = orderOrSubId.trim()
+        if (!isValidPayPalReferenceFormat(cleanRef)) {
+            return@withContext PayPalPaymentResult.Failed(
+                "Paiement non confirmé : référence PayPal invalide ou artificielle refusée."
+            )
+        }
+
         val audit = auditConfiguration()
         val currencyCode = if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) audit.currency else "EUR"
-        if (attemptRestCapture &&
-            audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API &&
-            !orderOrSubId.startsWith("PP-HOSTED-") &&
-            !orderOrSubId.startsWith("PAYPAL-NCP-") &&
-            !orderOrSubId.startsWith("PP-SDK-") &&
-            !orderOrSubId.startsWith("PP-JS-") &&
-            !orderOrSubId.startsWith("PAYPAL-SBX-")
-        ) {
-            val captured = captureOrderViaCloudFunctions(orderOrSubId, tier, billingCycle, isRenewal)
-            if (captured != true) {
-                return@withContext PayPalPaymentResult.Failed(
-                    "La capture PayPal n'a pas été confirmée par le serveur. Veuillez réessayer."
-                )
-            }
+        val canCaptureOnServer = attemptRestCapture && audit.cloudBackendCapable && safeCurrentUser() != null
+        if (!canCaptureOnServer) {
+            Log.i(TAG, "PayPal checkout rejected: no server capture session available.")
+            return@withContext PayPalPaymentResult.Failed(
+                "Paiement non confirmé : vérification serveur authentifiée requise."
+            )
+        }
+
+        val captured = captureOrderViaCloudFunctions(cleanRef, tier, billingCycle, isRenewal)
+        if (captured != true) {
+            return@withContext PayPalPaymentResult.Failed(
+                "Paiement non confirmé : la capture PayPal n'a pas été confirmée par le serveur."
+            )
         }
 
         val now = System.currentTimeMillis()
@@ -378,34 +407,19 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         val newExpiryTimestamp = baseTime + durationMillis
         val normalizedEmail = payerEmail.trim()
 
-        val serverCaptureConfirmed = attemptRestCapture &&
-            audit.mode == PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API &&
-            !orderOrSubId.startsWith("PP-HOSTED-") &&
-            !orderOrSubId.startsWith("PAYPAL-NCP-") &&
-            !orderOrSubId.startsWith("PP-SDK-") &&
-            !orderOrSubId.startsWith("PP-JS-") &&
-            !orderOrSubId.startsWith("PAYPAL-SBX-")
-
         val authUser = safeCurrentUser()
         if (authUser != null) {
             safeFirestore()?.let { db ->
                 val userDocRef = db.collection("users").document(authUser.uid)
                 val auditLog = hashMapOf<String, Any>(
-                    "action" to if (isRenewal) "MEMBERSHIP_RENEWAL_SUBMITTED_PAYPAL" else "MEMBERSHIP_CHECKOUT_SUBMITTED_PAYPAL",
-                    "status" to if (serverCaptureConfirmed) "SERVER_CAPTURED" else "PENDING_SERVER_VERIFICATION",
-                    "details" to "Référence PayPal transmise pour vérification serveur ($tier • $billingCycle • $currencyCode).",
+                    "action" to if (isRenewal) "MEMBERSHIP_RENEWAL_VERIFIED_PAYPAL" else "MEMBERSHIP_CHECKOUT_VERIFIED_PAYPAL",
+                    "status" to "SERVER_CAPTURED",
+                    "details" to "Paiement PayPal capturé et vérifié côté serveur ($tier • $billingCycle • $currencyCode).",
                     "timestamp" to now,
-                    "source" to if (audit.mode == PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT) "PAYPAL_HOSTED_BUTTON" else "PAYPAL_CHECKOUT_GATEWAY"
+                    "source" to "PAYPAL_CHECKOUT_GATEWAY"
                 )
                 userDocRef.collection("activity_logs").add(auditLog)
             }
-        }
-
-        if (!serverCaptureConfirmed) {
-            Log.i(TAG, "PayPal checkout recorded as pending server webhook verification.")
-            return@withContext PayPalPaymentResult.Failed(
-                "Paiement transmis. L'activation de l'abonnement dépend de la confirmation du serveur PayPal (webhook signé)."
-            )
         }
 
         val receiptPayload = "$orderOrSubId|$normalizedEmail|$tier|$billingCycle|$amountEur|$currencyCode|$newExpiryTimestamp|$now"
@@ -488,10 +502,90 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             } ?: return null
 
             val dataMap = result.data as? Map<*, *> ?: return null
-            dataMap["status"]?.toString().equals("COMPLETED", ignoreCase = true)
+            val status = dataMap["status"]?.toString().orEmpty()
+            status.equals("COMPLETED", ignoreCase = true) || status.equals("ALREADY_CAPTURED", ignoreCase = true)
         } catch (e: Throwable) {
             Log.w(TAG, "Cloud Function capturePayPalOrder skipped (${e.javaClass.simpleName})")
             null
+        }
+    }
+
+    /**
+     * Asks the Cloud Function `verifyPayPalOrder` to verify a real PayPal Order ID directly
+     * against the PayPal REST API, validating owner UID, exact amount/currency, and COMPLETED status.
+     * Never accepts synthetic/invented IDs and never activates membership locally if unconfirmed.
+     */
+    suspend fun verifyOrderWithServer(orderId: String): PayPalOrderVerificationResult = withContext(Dispatchers.IO) {
+        val cleanOrderId = orderId.trim()
+        if (!isValidPayPalReferenceFormat(cleanOrderId)) {
+            return@withContext PayPalOrderVerificationResult.NotConfirmed("Paiement non confirmé")
+        }
+        if (safeCurrentUser() == null) {
+            return@withContext PayPalOrderVerificationResult.NotConfirmed(
+                "Paiement non confirmé : connexion requise pour la vérification serveur."
+            )
+        }
+        return@withContext try {
+            val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
+                FirebaseFunctions.getInstance()
+                    .getHttpsCallable("verifyPayPalOrder")
+                    .call(hashMapOf("orderId" to cleanOrderId))
+                    .awaitTask()
+            } ?: return@withContext PayPalOrderVerificationResult.NotConfirmed("Paiement non confirmé")
+
+            val map = result.data as? Map<*, *>
+                ?: return@withContext PayPalOrderVerificationResult.NotConfirmed("Paiement non confirmé")
+            val confirmed = map["confirmed"] as? Boolean ?: false
+            val status = map["status"]?.toString().orEmpty()
+            if (!confirmed || !status.equals("COMPLETED", ignoreCase = true)) {
+                return@withContext PayPalOrderVerificationResult.NotConfirmed(
+                    map["message"]?.toString()?.takeIf { it.isNotBlank() } ?: "Paiement non confirmé"
+                )
+            }
+
+            val tier = map["tier"]?.toString().orEmpty()
+            val billingCycle = map["billingCycle"]?.toString().orEmpty()
+            val paymentKind = map["paymentKind"]?.toString().orEmpty()
+            val currency = PricingConfig.normalizeCurrency(map["currency"]?.toString())
+                ?: return@withContext PayPalOrderVerificationResult.NotConfirmed("Paiement non confirmé")
+            val amount = (map["amount"] as? Number)?.toDouble()
+                ?: return@withContext PayPalOrderVerificationResult.NotConfirmed("Paiement non confirmé")
+            val captureId = map["captureId"]?.toString().orEmpty().ifBlank { cleanOrderId }
+            val expiryTimestamp = (map["expiryTimestamp"] as? Number)?.toLong()
+            val autoRenew = map["autoRenew"] as? Boolean ?: false
+
+            if (paymentKind.equals("SUBSCRIPTION_PERIOD", ignoreCase = true) &&
+                (tier.equals("EMERALD", ignoreCase = true) || tier.equals("WAQF_PATRON", ignoreCase = true))
+            ) {
+                sessionManager.saveMembershipTier(tier)
+                sessionManager.saveMembershipBillingCycle(billingCycle)
+                sessionManager.saveMembershipStatus("ACTIVE")
+                sessionManager.saveMembershipAutoRenew(autoRenew)
+                sessionManager.saveLastPaymentMethod("PAYPAL")
+                sessionManager.saveLastTransactionRef(captureId)
+                if (expiryTimestamp != null && expiryTimestamp > 0L) {
+                    sessionManager.saveMembershipExpiryTimestamp(expiryTimestamp)
+                }
+                sessionManager.saveHasPaidForPdf(true)
+            } else if (paymentKind.equals("PDF_UNLOCK", ignoreCase = true)) {
+                sessionManager.saveHasPaidForPdf(true)
+                sessionManager.saveLastTransactionRef(captureId)
+            }
+
+            PayPalOrderVerificationResult.Confirmed(
+                orderId = cleanOrderId,
+                captureId = captureId,
+                tier = tier,
+                billingCycle = billingCycle,
+                paymentKind = paymentKind,
+                currency = currency,
+                amount = amount,
+                expiryTimestamp = expiryTimestamp,
+                autoRenew = autoRenew
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "verifyPayPalOrder failed (${e.javaClass.simpleName}).")
+            PayPalOrderVerificationResult.NotConfirmed("Paiement non confirmé")
         }
     }
 
@@ -581,13 +675,19 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
      * require a verified COMPLETED payment transaction directly from PayPal API.
      */
     suspend fun verifySubscriptionWithServer(subscriptionId: String? = null): PayPalSubscriptionVerificationResult = withContext(Dispatchers.IO) {
+        val cleanSubId = subscriptionId?.trim().orEmpty()
+        if (cleanSubId.isNotEmpty() && !isValidPayPalReferenceFormat(cleanSubId)) {
+            return@withContext PayPalSubscriptionVerificationResult.Failed(
+                "Paiement non confirmé : identifiant d'abonnement PayPal invalide."
+            )
+        }
         if (safeCurrentUser() == null) {
             return@withContext PayPalSubscriptionVerificationResult.Failed("Utilisateur non authentifié.")
         }
         return@withContext try {
             val payload = hashMapOf<String, Any>()
-            if (!subscriptionId.isNullOrBlank()) {
-                payload["subscriptionId"] = subscriptionId.trim()
+            if (cleanSubId.isNotEmpty()) {
+                payload["subscriptionId"] = cleanSubId
             }
             val result = withTimeoutOrNull(CLOUD_CALL_TIMEOUT_MS) {
                 FirebaseFunctions.getInstance()
@@ -598,15 +698,18 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
             val map = result.data as? Map<*, *>
                 ?: return@withContext PayPalSubscriptionVerificationResult.Failed("Réponse invalide lors de la vérification PayPal.")
-            val verifiedSubId = map["subscriptionId"]?.toString()?.takeIf { it.isNotBlank() }
-                ?: return@withContext PayPalSubscriptionVerificationResult.Failed("Identifiant d'abonnement introuvable.")
+            val verifiedSubId = map["subscriptionId"]?.toString()?.takeIf { isValidPayPalReferenceFormat(it) }
+                ?: return@withContext PayPalSubscriptionVerificationResult.Failed("Paiement non confirmé : identifiant d'abonnement introuvable.")
 
+            val planId = map["planId"]?.toString().orEmpty()
+            val type = map["type"]?.toString() ?: "WAQF_ANNUAL"
             val status = map["status"]?.toString() ?: "UNKNOWN"
             val paymentConfirmed = map["paymentConfirmed"] as? Boolean ?: false
             val nextRenewal = (map["nextRenewalTimestamp"] as? Number)?.toLong()
             val autoRenew = map["autoRenew"] as? Boolean ?: false
 
-            if (paymentConfirmed && status.equals("ACTIVE", ignoreCase = true)) {
+            val validWaqfPlan = !type.equals("WAQF_ANNUAL", ignoreCase = true) || planId == WAQF_ANNUAL_PLAN_ID
+            if (paymentConfirmed && status.equals("ACTIVE", ignoreCase = true) && validWaqfPlan) {
                 sessionManager.saveMembershipTier("WAQF_PATRON")
                 sessionManager.saveMembershipBillingCycle("ANNUAL")
                 sessionManager.saveMembershipStatus("ACTIVE")
@@ -620,8 +723,8 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
             PayPalSubscriptionVerificationResult.Verified(
                 subscriptionId = verifiedSubId,
-                planId = map["planId"]?.toString() ?: WAQF_ANNUAL_PLAN_ID,
-                type = map["type"]?.toString() ?: "WAQF_ANNUAL",
+                planId = planId,
+                type = type,
                 status = status,
                 paypalStatus = map["paypalStatus"]?.toString() ?: status,
                 paymentConfirmed = paymentConfirmed,

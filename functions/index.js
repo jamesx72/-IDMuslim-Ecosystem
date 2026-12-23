@@ -37,12 +37,12 @@ const {
   normalizeCurrency,
   normalizePaymentKind,
   resolvePayPalPlanIdForType,
-  WAQF_ANNUAL_PLAN_ID,
   buildPayPalPlanIdMap,
 } = require("./pricingConfig");
 const {
   DEFAULT_PROCESSING_TIMEOUT_MS,
   DEFAULT_MAX_WEBHOOK_RETRIES,
+  isSyntheticPaymentReference,
   evaluateWebhookClaim,
   computeIdempotentExtension,
   validateStripePaymentIntent,
@@ -818,7 +818,7 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
   const orderId = String(data?.orderId || "").trim();
-  if (!orderId || !/^[A-Za-z0-9_-]{6,64}$/.test(orderId)) {
+  if (!orderId || isSyntheticPaymentReference(orderId) || !/^[A-Za-z0-9_-]{6,64}$/.test(orderId)) {
     throw new functions.https.HttpsError("invalid-argument", "Invalid or missing PayPal orderId.");
   }
 
@@ -918,6 +918,136 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
     if (err instanceof functions.https.HttpsError) throw err;
     console.error("capturePayPalOrder failed:", err.message);
     throw new functions.https.HttpsError("internal", "Unable to capture PayPal order.");
+  }
+});
+
+/**
+ * 2b-bis. HTTPS Callable: Verify a real PayPal Order v2 directly with PayPal API.
+ * Used by PayPal Hosted Checkout & return screens. Never accepts synthetic/invented IDs
+ * and never activates paid membership unless PayPal confirms status COMPLETED.
+ */
+exports.verifyPayPalOrder = functions.https.onCall(async (data, context) => {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+  }
+  const orderId = String(data?.orderId || "").trim();
+  if (!orderId || isSyntheticPaymentReference(orderId) || !/^[A-Za-z0-9_-]{6,64}$/.test(orderId)) {
+    return {
+      confirmed: false,
+      status: "INVALID_REFERENCE",
+      message: "Paiement non confirmé : référence PayPal invalide.",
+    };
+  }
+
+  try {
+    const token = await getPayPalAccessToken();
+    const orderResp = await axios.get(
+      `${paypalBaseUrl}/v2/checkout/orders/${encodeURIComponent(orderId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 12000,
+      }
+    );
+
+    const orderData = orderResp.data || {};
+    const status = String(orderData.status || "UNKNOWN").toUpperCase();
+    if (status !== "COMPLETED") {
+      return {
+        confirmed: false,
+        orderId,
+        status,
+        message: "Paiement non confirmé",
+      };
+    }
+
+    const purchaseUnit = orderData.purchase_units?.[0] || {};
+    const capture = purchaseUnit.payments?.captures?.[0] || {};
+    const captureStatus = String(capture.status || "").toUpperCase();
+    if (captureStatus !== "COMPLETED") {
+      return {
+        confirmed: false,
+        orderId,
+        status: captureStatus || status,
+        message: "Paiement non confirmé",
+      };
+    }
+
+    const customId = String(purchaseUnit.custom_id || capture.custom_id || "");
+    const parsedCustom = parsePayPalCustomId(customId);
+    if (!parsedCustom.userId || parsedCustom.userId !== context.auth.uid) {
+      throw new functions.https.HttpsError("permission-denied", "PayPal order does not belong to authenticated user.");
+    }
+
+    const capturedCurrency = normalizeCurrency(capture.amount?.currency_code);
+    if (!capturedCurrency) {
+      throw new functions.https.HttpsError("failed-precondition", "Unsupported captured currency.");
+    }
+
+    const price = resolveAuthoritativePrice(parsedCustom.tierRaw, parsedCustom.cycleRaw, capturedCurrency);
+    const defaultKind = price.tier === "PDF_UNLOCK" ? "PDF_UNLOCK" : "SUBSCRIPTION_PERIOD";
+    const paymentKind = normalizePaymentKind(parsedCustom.paymentKindRaw || defaultKind);
+    if (!paymentKind || !isCompatibleTierAndKind(price.tier, paymentKind)) {
+      throw new functions.https.HttpsError("failed-precondition", "Invalid order paymentKind.");
+    }
+
+    if (!isValidAmountMatch(capture.amount?.value, price.amountStr)) {
+      throw new functions.https.HttpsError("failed-precondition", "Captured amount mismatch.");
+    }
+
+    const captureTxId = String(capture.id || orderId).trim();
+    const resTx = await applyVerifiedPaymentTransaction({
+      userId: context.auth.uid,
+      paymentId: captureTxId,
+      provider: "PAYPAL",
+      paymentKind,
+      tier: price.tier,
+      billingCycle: price.billingCycle,
+      currency: price.currency,
+      amount: price.amountNum,
+      autoRenew: false,
+      isRenewal: false,
+      paymentMethod: "PAYPAL",
+      subscriptionId: orderId,
+    });
+
+    if (!resTx.applied && !resTx.duplicatePayment) {
+      return {
+        confirmed: false,
+        orderId,
+        status: resTx.reason || "NOT_APPLIED",
+        message: "Paiement non confirmé",
+      };
+    }
+
+    return {
+      confirmed: true,
+      status: "COMPLETED",
+      duplicate: Boolean(resTx.duplicatePayment),
+      orderId,
+      captureId: captureTxId,
+      tier: price.tier,
+      billingCycle: price.billingCycle,
+      paymentKind,
+      currency: price.currency,
+      amount: price.amountNum,
+      expiryTimestamp: resTx.expiryTimestamp || null,
+      autoRenew: false,
+    };
+  } catch (err) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    console.error("verifyPayPalOrder failed:", err.response?.data?.message || err.message);
+    if (err.response?.status === 404) {
+      return {
+        confirmed: false,
+        orderId,
+        status: "NOT_FOUND",
+        message: "Paiement non confirmé",
+      };
+    }
+    throw new functions.https.HttpsError("internal", "Unable to verify PayPal order.");
   }
 });
 
@@ -1083,7 +1213,13 @@ exports.createPayPalSubscription = functions.https.onCall(async (data, context) 
 
   try {
     const token = await getPayPalAccessToken();
-    const planDetails = await fetchLivePayPalPlanPricing(planId).catch(() => null);
+    const planDetails = await fetchLivePayPalPlanPricing(planId);
+    if (!planDetails || planDetails.status !== "ACTIVE") {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "PayPal Live plan pricing is unavailable or plan is not ACTIVE."
+      );
+    }
 
     const subResp = await axios.post(
       `${paypalBaseUrl}/v1/billing/subscriptions`,
@@ -1170,7 +1306,7 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
     const userSnap = await db.collection("users").doc(uid).get();
     subscriptionId = String(userSnap.data()?.paypalSubscriptionId || "").trim();
   }
-  if (!subscriptionId || !/^[A-Za-z0-9_-]{6,64}$/.test(subscriptionId)) {
+  if (!subscriptionId || isSyntheticPaymentReference(subscriptionId) || !/^[A-Za-z0-9_-]{6,64}$/.test(subscriptionId)) {
     throw new functions.https.HttpsError("invalid-argument", "Missing or invalid PayPal subscriptionId.");
   }
 
@@ -1226,48 +1362,73 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
         }
       );
       const txs = Array.isArray(txResp.data?.transactions) ? txResp.data.transactions : [];
-      verifiedTx = txs.find((t) => String(t.status || "").toUpperCase() === "COMPLETED") || null;
+      const completedTxs = txs
+        .filter((t) => String(t.status || "").toUpperCase() === "COMPLETED" && !isSyntheticPaymentReference(t.id))
+        .sort((a, b) => Date.parse(b.time || 0) - Date.parse(a.time || 0));
+      verifiedTx = completedTxs[0] || null;
     } catch (txErr) {
       console.warn("Unable to fetch PayPal subscription transactions:", txErr.message);
     }
 
-    const planDetails = await fetchLivePayPalPlanPricing(planId).catch(() => null);
+    const planDetails = await fetchLivePayPalPlanPricing(planId);
+    if (!planDetails || planDetails.status !== "ACTIVE") {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Unable to verify live PayPal plan pricing."
+      );
+    }
+
     let paymentConfirmed = false;
     let effectiveStatus = ppStatus === "ACTIVE" ? "ACTIVATED_AWAITING_PAYMENT" : ppStatus;
     let expiryTimestamp = (nextBillingMs && Number.isFinite(nextBillingMs)) ? nextBillingMs : null;
 
     if (verifiedTx) {
-      const txAmount = Number(verifiedTx.amount_with_breakdown?.gross_amount?.value || 0);
-      const txCurrency = normalizeCurrency(verifiedTx.amount_with_breakdown?.gross_amount?.currency_code);
-      const priceMatches = Boolean(
-        txCurrency &&
-        txAmount > 0 &&
-        (planDetails
-          ? (txCurrency === planDetails.currency && isValidAmountMatch(txAmount, planDetails.amountNum))
-          : isValidAmountMatch(txAmount, getAuthoritativePrice(mappedPlan.tier, mappedPlan.billingCycle, txCurrency)?.amountNum))
-      );
+      const txId = String(verifiedTx.id).trim();
+      const existingTxSnap = await db.collection("users").doc(uid).collection("payments").doc(txId).get();
+      const existingTxStatus = existingTxSnap.exists ? String(existingTxSnap.data()?.status || "").toUpperCase() : "";
 
-      if (priceMatches) {
-        const resTx = await applyVerifiedPaymentTransaction({
-          userId: uid,
-          paymentId: String(verifiedTx.id).trim(),
-          provider: "PAYPAL",
-          paymentKind: "SUBSCRIPTION_PERIOD",
-          tier: mappedPlan.tier,
-          billingCycle: mappedPlan.billingCycle,
-          currency: txCurrency,
-          amount: txAmount,
-          autoRenew: ppStatus === "ACTIVE",
-          isRenewal: true,
-          paymentMethod: "PAYPAL",
-          subscriptionId,
-          planId,
-          periodEndMs: expiryTimestamp,
-        });
-        paymentConfirmed = Boolean(resTx.applied || resTx.duplicatePayment);
-        if (paymentConfirmed) {
-          effectiveStatus = ppStatus === "ACTIVE" ? "ACTIVE" : effectiveStatus;
-          if (resTx.expiryTimestamp) expiryTimestamp = resTx.expiryTimestamp;
+      if (existingTxStatus === "REFUNDED") {
+        paymentConfirmed = false;
+        effectiveStatus = "REFUNDED";
+      } else {
+        const txAmount = Number(verifiedTx.amount_with_breakdown?.gross_amount?.value || 0);
+        const txCurrency = normalizeCurrency(verifiedTx.amount_with_breakdown?.gross_amount?.currency_code);
+        const priceMatches = Boolean(
+          txCurrency &&
+          txAmount > 0 &&
+          txCurrency === planDetails.currency &&
+          isValidAmountMatch(txAmount, planDetails.amountNum)
+        );
+
+        if (priceMatches) {
+          const priorPaymentsSnap = await db.collection("users").doc(uid).collection("payments")
+            .where("subscriptionId", "==", subscriptionId)
+            .where("status", "==", "COMPLETED")
+            .limit(2)
+            .get();
+          const hasDifferentPriorCompletedPayment = priorPaymentsSnap.docs.some((d) => d.id !== txId);
+
+          const resTx = await applyVerifiedPaymentTransaction({
+            userId: uid,
+            paymentId: txId,
+            provider: "PAYPAL",
+            paymentKind: "SUBSCRIPTION_PERIOD",
+            tier: mappedPlan.tier,
+            billingCycle: mappedPlan.billingCycle,
+            currency: txCurrency,
+            amount: txAmount,
+            autoRenew: ppStatus === "ACTIVE",
+            isRenewal: hasDifferentPriorCompletedPayment,
+            paymentMethod: "PAYPAL",
+            subscriptionId,
+            planId,
+            periodEndMs: expiryTimestamp,
+          });
+          paymentConfirmed = Boolean(resTx.applied || resTx.duplicatePayment);
+          if (paymentConfirmed) {
+            effectiveStatus = ppStatus === "ACTIVE" ? "ACTIVE" : effectiveStatus;
+            if (resTx.expiryTimestamp) expiryTimestamp = resTx.expiryTimestamp;
+          }
         }
       }
     }
@@ -1281,24 +1442,48 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
       status: effectiveStatus,
       paypalStatus: ppStatus,
       paymentConfirmed,
-      currency: planDetails?.currency || null,
-      amount: planDetails?.amountNum || null,
+      currency: planDetails.currency,
+      amount: planDetails.amountNum,
       nextRenewalTimestamp: expiryTimestamp,
       lastTransactionId: verifiedTx?.id ? String(verifiedTx.id) : null,
       lastVerifiedAt: Date.now(),
     });
 
-    if (ppStatus === "CANCELLED" || ppStatus === "EXPIRED") {
+    if (ppStatus === "EXPIRED") {
       await db.collection("users").doc(uid).set({
+        membershipTier: "STANDARD",
+        membershipStatus: "EXPIRED",
         membershipAutoRenew: false,
         paypalSubscriptionStatus: ppStatus,
         updatedAt: Date.now(),
       }, { merge: true });
+    } else if (ppStatus === "CANCELLED") {
+      const userSnap = await db.collection("users").doc(uid).get();
+      const currentExpiry = Number(userSnap.data()?.membershipExpiryTimestamp || 0);
+      const keepPaidPeriod = currentExpiry > Date.now() && paymentConfirmed;
+      const cancelPayload = {
+        membershipStatus: keepPaidPeriod ? "CANCELED_AT_PERIOD_END" : "EXPIRED",
+        membershipAutoRenew: false,
+        paypalSubscriptionStatus: ppStatus,
+        updatedAt: Date.now(),
+      };
+      if (!keepPaidPeriod) {
+        cancelPayload.membershipTier = "STANDARD";
+      }
+      await db.collection("users").doc(uid).set(cancelPayload, { merge: true });
     } else if (ppStatus === "SUSPENDED") {
       await db.collection("users").doc(uid).set({
         membershipStatus: "SUSPENDED",
         membershipAutoRenew: false,
         paypalSubscriptionStatus: ppStatus,
+        updatedAt: Date.now(),
+      }, { merge: true });
+    } else if (effectiveStatus === "REFUNDED") {
+      await db.collection("users").doc(uid).set({
+        membershipTier: "STANDARD",
+        membershipStatus: "REFUNDED",
+        membershipAutoRenew: false,
+        paypalSubscriptionStatus: "REFUNDED",
         updatedAt: Date.now(),
       }, { merge: true });
     } else if (!paymentConfirmed) {
@@ -1383,10 +1568,10 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
       effectivePlanId &&
       planIdMap[effectivePlanId]
     ) {
-      livePlanPricing = await fetchLivePayPalPlanPricing(effectivePlanId).catch((err) => {
-        console.warn("Could not fetch live PayPal plan pricing during webhook:", err.message);
-        return null;
-      });
+      livePlanPricing = await fetchLivePayPalPlanPricing(effectivePlanId);
+      if (!livePlanPricing || livePlanPricing.status !== "ACTIVE") {
+        throw new Error(`Live PayPal plan pricing unavailable for ${effectivePlanId}`);
+      }
     }
 
     const classified = classifyPayPalWebhookEvent(event, planIdMap, livePlanPricing, resolvedSubscription);
@@ -1412,7 +1597,7 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
             }, { merge: true });
             if (classified.subscriptionId) {
               await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
-                planId: classified.planId || WAQF_ANNUAL_PLAN_ID,
+                planId: classified.planId || null,
                 type: classified.subscriptionType || "WAQF_ANNUAL",
                 trackingId: classified.trackingId || null,
                 status: "ACTIVATED_AWAITING_PAYMENT",

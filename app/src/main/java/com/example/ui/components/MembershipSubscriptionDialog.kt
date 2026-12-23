@@ -619,28 +619,33 @@ fun MembershipSubscriptionDialog(
                                                     onEmailChange = { payPalEmail = it; payPalEmailError = null },
                                                     onToggleInstallment = { payPalInstallment4X = it },
                                                     language = language,
-                                                    onDirectHostedApproved = { approvedOrderId, returnedEmail ->
+                                                    onDirectHostedApproved = { approvedOrderId, _ ->
                                                         isProcessingPayment = true
-                                                        processingPhase = "Finalisation PayPal & signature ECC du reçu..."
-                                                        val cycleStr = if (isAnnualBilling) "ANNUAL" else "MONTHLY"
-                                                        val isRenewal = !currentTier.equals("STANDARD", ignoreCase = true)
-                                                        viewModel.finalizePayPalWebCheckout(
-                                                            context = context,
-                                                            orderOrSubId = approvedOrderId,
-                                                            payerEmail = returnedEmail.ifBlank { payPalEmail },
-                                                            tier = selectedPlan.id,
-                                                            billingCycle = cycleStr,
-                                                            amountEur = activePrice,
-                                                            isRenewal = isRenewal,
-                                                            installment4X = payPalInstallment4X
-                                                        ) { res ->
-                                                            isProcessingPayment = false
-                                                            when (res) {
-                                                                is com.example.payment.PayPalPaymentResult.Success -> showPaymentSuccess = true
-                                                                is com.example.payment.PayPalPaymentResult.Failed ->
-                                                                    Toast.makeText(context, res.errorMessage, Toast.LENGTH_LONG).show()
-                                                                is com.example.payment.PayPalPaymentResult.Canceled ->
-                                                                    Toast.makeText(context, "Paiement PayPal annulé.", Toast.LENGTH_SHORT).show()
+                                                        processingPhase = "Vérification PayPal auprès du serveur..."
+                                                        if (approvedOrderId.startsWith("I-", ignoreCase = true)) {
+                                                            viewModel.verifyPayPalWaqfSubscription(context, approvedOrderId) { res ->
+                                                                isProcessingPayment = false
+                                                                when (res) {
+                                                                    is com.example.payment.PayPalSubscriptionVerificationResult.Verified -> {
+                                                                        if (res.paymentConfirmed && res.status.equals("ACTIVE", ignoreCase = true)) {
+                                                                            showPaymentSuccess = true
+                                                                        } else {
+                                                                            Toast.makeText(context, "Paiement non confirmé", Toast.LENGTH_LONG).show()
+                                                                        }
+                                                                    }
+                                                                    is com.example.payment.PayPalSubscriptionVerificationResult.Failed ->
+                                                                        Toast.makeText(context, "Paiement non confirmé", Toast.LENGTH_LONG).show()
+                                                                }
+                                                            }
+                                                        } else {
+                                                            viewModel.verifyPayPalOrderAndSyncState(context, approvedOrderId) { res ->
+                                                                isProcessingPayment = false
+                                                                when (res) {
+                                                                    is com.example.payment.PayPalOrderVerificationResult.Confirmed ->
+                                                                        showPaymentSuccess = true
+                                                                    is com.example.payment.PayPalOrderVerificationResult.NotConfirmed ->
+                                                                        Toast.makeText(context, res.errorMessage, Toast.LENGTH_LONG).show()
+                                                                }
                                                             }
                                                         }
                                                     }

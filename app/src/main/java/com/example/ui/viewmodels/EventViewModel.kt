@@ -2982,6 +2982,40 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun verifyPayPalOrderAndSyncState(
+        context: Context,
+        orderId: String,
+        onResult: (com.example.payment.PayPalOrderVerificationResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val gateway = com.example.payment.PayPalPaymentGateway.getInstance(context)
+            val result = gateway.verifyOrderWithServer(orderId)
+            if (result is com.example.payment.PayPalOrderVerificationResult.Confirmed) {
+                if (result.paymentKind.equals("SUBSCRIPTION_PERIOD", ignoreCase = true) &&
+                    (result.tier.equals("EMERALD", ignoreCase = true) || result.tier.equals("WAQF_PATRON", ignoreCase = true))
+                ) {
+                    _membershipTier.value = result.tier
+                    _membershipBillingCycle.value = result.billingCycle
+                    _membershipStatus.value = "ACTIVE"
+                    _membershipAutoRenew.value = result.autoRenew
+                    if (result.expiryTimestamp != null && result.expiryTimestamp > 0L) {
+                        _membershipExpiryTimestamp.value = result.expiryTimestamp
+                    }
+                    _hasPaidForPdf.value = true
+                } else if (result.paymentKind.equals("PDF_UNLOCK", ignoreCase = true)) {
+                    _hasPaidForPdf.value = true
+                }
+                logActivity(
+                    "PAYPAL_ORDER_VERIFIED",
+                    "Commande PayPal vérifiée côté serveur (${result.orderId})."
+                )
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
     private fun applyPayPalSuccessToState(result: com.example.payment.PayPalPaymentResult.Success) {
         _membershipTier.value = result.tier
         _membershipBillingCycle.value = result.billingCycle

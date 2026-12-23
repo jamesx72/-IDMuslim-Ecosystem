@@ -81,6 +81,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object EditProfile : Screen("edit_profile", "Modifier le Profil", null)
     object DocumentScanner : Screen("document_scanner", "Scanner un document", null)
     object DigitalWallet : Screen("digital_wallet", "Portefeuille Chiffré", Icons.Default.EnhancedEncryption)
+    object DigitalIdQr : Screen("digital_id_qr", "Carte QR Sécurisée", Icons.Default.QrCode2)
     object EventDetail : Screen("event_detail/{eventId}", "Détails", null) {
         fun createRoute(eventId: Int) = "event_detail/$eventId"
     }
@@ -279,7 +280,17 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             },
                             onNavigateToDigitalWallet = {
                                 navController.navigate(Screen.DigitalWallet.route)
+                            },
+                            onNavigateToDigitalIdQr = {
+                                navController.navigate(Screen.DigitalIdQr.route)
                             }
+                        )
+                    }
+                    composable(Screen.DigitalIdQr.route) {
+                        com.example.ui.screens.DigitalIdQrScreen(
+                            viewModel = eventViewModel,
+                            onNavigateBack = { navController.popBackStack() },
+                            onOpenCameraScanner = { navController.navigate(Screen.Scanner.route) }
                         )
                     }
                     composable(Screen.DigitalWallet.route) {

@@ -12,6 +12,22 @@ const {
 
 const DEFAULT_PROCESSING_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_WEBHOOK_RETRIES = 5;
+const SYNTHETIC_REF_PREFIXES = Object.freeze([
+  "PP-HOSTED-",
+  "PP-SDK-",
+  "PP-JS-",
+  "PAYPAL-NCP-",
+  "PAYPAL-SBX-",
+  "MOCK-",
+  "FAKE-",
+  "TEST-",
+]);
+
+function isSyntheticPaymentReference(rawRef) {
+  const ref = String(rawRef || "").trim().toUpperCase();
+  if (!ref) return true;
+  return SYNTHETIC_REF_PREFIXES.some((prefix) => ref.startsWith(prefix));
+}
 
 /**
  * Pure state machine for webhook event idempotency with stale PROCESSING lock recovery.
@@ -448,14 +464,18 @@ function classifyPayPalWebhookEvent(
     };
   }
 
-  if (eventType === "PAYMENT.SALE.DENIED" || eventType === "PAYMENT.CAPTURE.DENIED") {
+  if (
+    eventType === "PAYMENT.SALE.DENIED" ||
+    eventType === "PAYMENT.CAPTURE.DENIED" ||
+    eventType === "BILLING.SUBSCRIPTION.PAYMENT.FAILED"
+  ) {
     return {
       valid: true,
       action: "MARK_PAYMENT_DENIED",
       eventType,
       userId: parsed.userId,
       transactionId: String(resource.id || resource.billing_agreement_id || "").trim() || null,
-      subscriptionId: String(resource.billing_agreement_id || "").trim() || null,
+      subscriptionId: String(resource.billing_agreement_id || resource.id || "").trim() || null,
     };
   }
 
@@ -473,13 +493,13 @@ function classifyPayPalWebhookEvent(
 
   if (eventType === "PAYMENT.SALE.COMPLETED" || eventType === "PAYMENT.CAPTURE.COMPLETED") {
     const paymentStatus = String(resource.status || resource.state || "").trim().toUpperCase();
-    if (paymentStatus && paymentStatus !== "COMPLETED") {
+    if (paymentStatus !== "COMPLETED") {
       return { valid: false, action: "REJECT", eventType, reason: "PAYMENT_NOT_COMPLETED" };
     }
 
     const transactionId = String(resource.id || "").trim();
-    if (!transactionId) {
-      return { valid: false, action: "REJECT", eventType, reason: "MISSING_TRANSACTION_ID" };
+    if (!transactionId || isSyntheticPaymentReference(transactionId)) {
+      return { valid: false, action: "REJECT", eventType, reason: "MISSING_OR_INVALID_TRANSACTION_ID" };
     }
 
     const tier = mappedPlan ? mappedPlan.tier : normalizeTier(parsed.tierRaw);
@@ -568,6 +588,8 @@ function classifyPayPalWebhookEvent(
 module.exports = {
   DEFAULT_PROCESSING_TIMEOUT_MS,
   DEFAULT_MAX_WEBHOOK_RETRIES,
+  SYNTHETIC_REF_PREFIXES,
+  isSyntheticPaymentReference,
   evaluateWebhookClaim,
   computeIdempotentExtension,
   validateStripePaymentIntent,

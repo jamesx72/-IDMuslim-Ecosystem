@@ -440,14 +440,20 @@ test("Firestore rules block client tampering of financial fields on create and u
 });
 
 // 6. PayPal Live Waqf Annual Subscription (P-9AV87381RR863301RNMVOINA)
-test("Waqf Annual plan ID resolves to P-9AV87381RR863301RNMVOINA and is recognized by default", () => {
+test("Waqf Annual plan ID requires explicit PAYPAL_PLAN_WAQF_ANNUAL with zero silent fallback", () => {
   const { WAQF_ANNUAL_PLAN_ID, resolvePayPalPlanIdForType } = require("../pricingConfig");
   assert.equal(WAQF_ANNUAL_PLAN_ID, "P-9AV87381RR863301RNMVOINA");
-  assert.equal(resolvePayPalPlanIdForType("WAQF_ANNUAL", {}), "P-9AV87381RR863301RNMVOINA");
-  const defaultMap = buildPayPalPlanIdMap({});
-  assert.equal(defaultMap["P-9AV87381RR863301RNMVOINA"].tier, "WAQF_PATRON");
-  assert.equal(defaultMap["P-9AV87381RR863301RNMVOINA"].billingCycle, "ANNUAL");
-  assert.equal(defaultMap["P-9AV87381RR863301RNMVOINA"].type, "WAQF_ANNUAL");
+  // Missing or placeholder env var must fail closed (return null / empty map).
+  assert.equal(resolvePayPalPlanIdForType("WAQF_ANNUAL", {}), null);
+  assert.equal(resolvePayPalPlanIdForType("WAQF_ANNUAL", { PAYPAL_PLAN_WAQF_ANNUAL: "YOUR_PAYPAL_PLAN_ID" }), null);
+  assert.equal(Object.keys(buildPayPalPlanIdMap({})).length, 0);
+
+  const explicitEnv = { PAYPAL_PLAN_WAQF_ANNUAL: "P-9AV87381RR863301RNMVOINA" };
+  assert.equal(resolvePayPalPlanIdForType("WAQF_ANNUAL", explicitEnv), "P-9AV87381RR863301RNMVOINA");
+  const explicitMap = buildPayPalPlanIdMap(explicitEnv);
+  assert.equal(explicitMap["P-9AV87381RR863301RNMVOINA"].tier, "WAQF_PATRON");
+  assert.equal(explicitMap["P-9AV87381RR863301RNMVOINA"].billingCycle, "ANNUAL");
+  assert.equal(explicitMap["P-9AV87381RR863301RNMVOINA"].type, "WAQF_ANNUAL");
 });
 
 test("extractPayPalPlanPricing parses live PayPal billing cycle cleanly", () => {
@@ -473,7 +479,7 @@ test("extractPayPalPlanPricing parses live PayPal billing cycle cleanly", () => 
 
 test("Waqf Annual webhook lifecycle validates against live plan pricing and rejects tampering", () => {
   const { extractPayPalPlanPricing } = require("../paymentLogic");
-  const planMap = buildPayPalPlanIdMap({});
+  const planMap = buildPayPalPlanIdMap({ PAYPAL_PLAN_WAQF_ANNUAL: "P-9AV87381RR863301RNMVOINA" });
   const livePricing = extractPayPalPlanPricing({
     id: "P-9AV87381RR863301RNMVOINA",
     status: "ACTIVE",
@@ -546,20 +552,22 @@ test("Waqf Annual webhook lifecycle validates against live plan pricing and reje
   assert.equal(expired.action, "CANCEL_MEMBERSHIP");
 });
 
-test("Cloud Functions expose secure Waqf subscription endpoints without exposing secrets", () => {
+test("Cloud Functions expose secure Waqf subscription and order verification endpoints without exposing secrets", () => {
   const indexJs = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
   assert.ok(indexJs.includes("exports.getPayPalPlanDetails"));
   assert.ok(indexJs.includes("exports.createPayPalSubscription"));
   assert.ok(indexJs.includes("exports.verifyPayPalSubscription"));
+  assert.ok(indexJs.includes("exports.verifyPayPalOrder"));
+  assert.ok(indexJs.includes("isSyntheticPaymentReference"));
   assert.ok(indexJs.includes("/v1/billing/subscriptions"));
   assert.ok(indexJs.includes("/cancel"));
   assert.ok(indexJs.includes("resolveSubscriptionContextFromBillingAgreement"));
-  assert.ok(indexJs.includes("P-9AV87381RR863301RNMVOINA") || indexJs.includes("WAQF_ANNUAL_PLAN_ID"));
+  assert.equal(indexJs.includes("WAQF_ANNUAL_PLAN_ID"), false);
 });
 
 test("Real PayPal Live v1 PAYMENT.SALE.COMPLETED parses resource.custom and resolves omitted plan_id", () => {
   const { extractPayPalPlanPricing } = require("../paymentLogic");
-  const planMap = buildPayPalPlanIdMap({});
+  const planMap = buildPayPalPlanIdMap({ PAYPAL_PLAN_WAQF_ANNUAL: "P-9AV87381RR863301RNMVOINA" });
   const livePricing = extractPayPalPlanPricing({
     id: "P-9AV87381RR863301RNMVOINA",
     status: "ACTIVE",
@@ -652,3 +660,58 @@ test("Real PayPal Live v1 PAYMENT.SALE.COMPLETED parses resource.custom and reso
   assert.equal(refund.originalSaleId, "80M-LIVE-SALE-1");
 });
 
+test("V3 Negative Security: rejects synthetic payment references, missing status, and failed subscription payments", () => {
+  const { isSyntheticPaymentReference } = require("../paymentLogic");
+  for (const badRef of [
+    "",
+    "PP-HOSTED-WDB6DJYF7QW6E-1234567890",
+    "PP-SDK-ABCDEF123456",
+    "PP-JS-ABCDEF123456",
+    "PAYPAL-NCP-123",
+    "PAYPAL-SBX-123",
+    "FAKE-999",
+    "TEST-999",
+  ]) {
+    assert.equal(isSyntheticPaymentReference(badRef), true, `Expected synthetic rejection for ${badRef}`);
+  }
+  assert.equal(isSyntheticPaymentReference("5O190127TN364715T"), false);
+  assert.equal(isSyntheticPaymentReference("I-BW452GLLEP1G"), false);
+
+  const syntheticSale = classifyPayPalWebhookEvent({
+    id: "WH-SYNTH",
+    event_type: "PAYMENT.SALE.COMPLETED",
+    resource: {
+      id: "PP-HOSTED-WDB6DJYF7QW6E-1234567890",
+      state: "COMPLETED",
+      plan_id: "P-WAQF-A",
+      custom_id: "uid_123|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD",
+      amount: { currency_code: "EUR", value: "99.00" },
+    },
+  }, testPlanMap);
+  assert.equal(syntheticSale.valid, false);
+  assert.equal(syntheticSale.reason, "MISSING_OR_INVALID_TRANSACTION_ID");
+
+  const missingStatus = classifyPayPalWebhookEvent({
+    id: "WH-NO-STATUS",
+    event_type: "PAYMENT.CAPTURE.COMPLETED",
+    resource: {
+      id: "CAP-NO-STATUS",
+      custom_id: "uid_123|EMERALD|ANNUAL|SUBSCRIPTION_PERIOD",
+      amount: { currency_code: "EUR", value: "29.90" },
+    },
+  }, testPlanMap);
+  assert.equal(missingStatus.valid, false);
+  assert.equal(missingStatus.reason, "PAYMENT_NOT_COMPLETED");
+
+  const subFailed = classifyPayPalWebhookEvent({
+    id: "WH-SUB-FAIL",
+    event_type: "BILLING.SUBSCRIPTION.PAYMENT.FAILED",
+    resource: {
+      id: "I-FAIL-SUB-1",
+      plan_id: "P-WAQF-A",
+      custom_id: "uid_123|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD",
+    },
+  }, testPlanMap);
+  assert.equal(subFailed.valid, true);
+  assert.equal(subFailed.action, "MARK_PAYMENT_DENIED");
+});

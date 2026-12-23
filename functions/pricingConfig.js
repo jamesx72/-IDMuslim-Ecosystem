@@ -120,14 +120,20 @@ function isValidAmountMatch(actualAmountRaw, expectedAmountRaw) {
 
 const WAQF_ANNUAL_PLAN_ID = "P-9AV87381RR863301RNMVOINA";
 
+function isValidConfiguredEnvValue(raw) {
+  const val = String(raw || "").trim();
+  return Boolean(
+    val &&
+    !val.startsWith("YOUR_PAYPAL") &&
+    !val.toLowerCase().includes("placeholder")
+  );
+}
+
 function resolvePayPalPlanIdForType(subscriptionTypeRaw, env = process.env) {
   const normalizedType = String(subscriptionTypeRaw || "").trim().toUpperCase();
   if (normalizedType === "WAQF_ANNUAL") {
-    const envOverride = String(env.PAYPAL_PLAN_WAQF_ANNUAL || "").trim();
-    if (envOverride && !envOverride.startsWith("YOUR_PAYPAL") && !envOverride.includes("placeholder")) {
-      return envOverride;
-    }
-    return WAQF_ANNUAL_PLAN_ID;
+    const envVal = String(env.PAYPAL_PLAN_WAQF_ANNUAL || "").trim();
+    return isValidConfiguredEnvValue(envVal) ? envVal : null;
   }
   return null;
 }
@@ -142,13 +148,9 @@ function buildPayPalPlanIdMap(env = process.env) {
   ];
   for (const [envKey, meta] of entries) {
     const val = String(env[envKey] || "").trim();
-    if (val && !val.startsWith("YOUR_PAYPAL") && !val.includes("placeholder")) {
+    if (isValidConfiguredEnvValue(val)) {
       map[val] = meta;
     }
-  }
-  // Always recognize the configured official Waqf Annual PayPal Live plan ID.
-  if (!map[WAQF_ANNUAL_PLAN_ID]) {
-    map[WAQF_ANNUAL_PLAN_ID] = { tier: "WAQF_PATRON", billingCycle: "ANNUAL", type: "WAQF_ANNUAL" };
   }
   return map;
 }

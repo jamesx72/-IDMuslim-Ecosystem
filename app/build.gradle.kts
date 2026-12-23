@@ -57,7 +57,7 @@ android {
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   lint {
-    abortOnError = false
+    abortOnError = true
     checkReleaseBuilds = true
   }
 }
@@ -141,3 +141,48 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+// Strictly fail release packaging/bundling builds if required signing credentials are missing or incomplete.
+// Leaves signingConfigs and buildTypes untouched for debug/platform build compatibility.
+gradle.taskGraph.whenReady {
+  val releaseArtifactTasks = setOf(
+    "assembleRelease",
+    "bundleRelease",
+    "packageRelease",
+    "packageReleaseBundle",
+    "signReleaseBundle",
+    "validateSigningRelease",
+    "publishRelease"
+  )
+  val requiresReleaseSigning = allTasks.any { task ->
+    task.project == project && (
+      task.name in releaseArtifactTasks ||
+        task.name == "packageReleaseApk" ||
+        task.name.startsWith("signRelease")
+      )
+  }
+
+  if (requiresReleaseSigning) {
+    val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
+    val storePassword = System.getenv("STORE_PASSWORD")?.trim().orEmpty()
+    val keyPassword = System.getenv("KEY_PASSWORD")?.trim().orEmpty()
+    val keyAlias = System.getenv("KEY_ALIAS")?.trim().orEmpty()
+
+    val missing = mutableListOf<String>()
+    when {
+      keystorePath.isEmpty() -> missing.add("KEYSTORE_PATH (not set or blank)")
+      !file(keystorePath).isFile -> missing.add("KEYSTORE_PATH (file not found or not a regular file: $keystorePath)")
+    }
+    if (storePassword.isEmpty()) missing.add("STORE_PASSWORD (not set or blank)")
+    if (keyPassword.isEmpty()) missing.add("KEY_PASSWORD (not set or blank)")
+    if (keyAlias.isEmpty()) missing.add("KEY_ALIAS (not set or blank)")
+
+    if (missing.isNotEmpty()) {
+      throw GradleException(
+        "Release build aborted: missing or incomplete signing configuration: ${missing.joinToString("; ")}. " +
+          "Set KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS before building a release artifact."
+      )
+    }
+  }
+}
+
