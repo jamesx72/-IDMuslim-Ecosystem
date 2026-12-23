@@ -9,6 +9,7 @@ import com.example.BuildConfig
 import com.example.network.ApiClient
 import com.example.network.SessionManager
 import com.example.security.KeystoreManager
+import com.example.utils.FirebaseHelper
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -802,7 +803,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
     }
 
     private fun safeFirestore(): FirebaseFirestore? = try {
-        FirebaseFirestore.getInstance()
+        FirebaseHelper.getFirestore(context)
     } catch (_: Throwable) {
         null
     }

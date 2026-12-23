@@ -3,8 +3,10 @@ package com.example.utils
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
+import com.example.R
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.firestore.FirebaseFirestore
 
 object FirebaseHelper {
     private const val TAG = "FirebaseHelper"
@@ -13,6 +15,9 @@ object FirebaseHelper {
     private val appIdRegex = Regex("^1:\\d+:(android|web|ios):[A-Za-z0-9]+$")
     private val projectIdRegex = Regex("^[a-z][a-z0-9-]{4,29}$")
     private val digitsOnlyRegex = Regex("^\\d+$")
+
+    @Volatile
+    private var cachedDatabaseId: String? = null
 
     fun isValidFirebaseApiKey(apiKey: String): Boolean =
         apiKey.isNotBlank() &&
@@ -28,6 +33,52 @@ object FirebaseHelper {
         projectId.isNotBlank() &&
             !projectId.contains("YOUR_FIREBASE", ignoreCase = true) &&
             projectIdRegex.matches(projectId.trim())
+
+    fun resolveResourceOptions(context: Context): FirebaseOptions? {
+        return try {
+            val opts = FirebaseOptions.fromResource(context.applicationContext) ?: return null
+            val key = opts.apiKey.trim()
+            val appId = opts.applicationId.trim()
+            val projectId = opts.projectId?.trim().orEmpty()
+            if (isValidFirebaseApiKey(key) && isValidFirebaseAppId(appId) && isValidFirebaseProjectId(projectId)) {
+                opts
+            } else {
+                null
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unable to read FirebaseOptions from resources: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    fun hasValidResourceConfiguration(context: Context): Boolean = resolveResourceOptions(context) != null
+
+    fun isConfigured(context: Context): Boolean =
+        FirebaseApp.getApps(context).isNotEmpty() || hasValidResourceConfiguration(context)
+
+    fun resolveDatabaseId(context: Context? = null): String {
+        context?.applicationContext?.let { appCtx ->
+            val fromRes = try {
+                appCtx.getString(R.string.firestore_database_id).trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (fromRes.isNotBlank()) {
+                cachedDatabaseId = fromRes
+                return fromRes
+            }
+        }
+        val cached = cachedDatabaseId?.trim().orEmpty()
+        if (cached.isNotBlank()) {
+            return cached
+        }
+        throw IllegalStateException("firestore_database_id resource is missing or FirebaseHelper was not initialized with a Context.")
+    }
+
+    fun getFirestore(context: Context? = null): FirebaseFirestore {
+        val dbId = resolveDatabaseId(context)
+        return FirebaseFirestore.getInstance(dbId)
+    }
 
     /**
      * Validates Firebase client configuration without ever printing or exposing secret values.
@@ -95,19 +146,45 @@ object FirebaseHelper {
         return issues
     }
 
-    fun getConfigurationIssues(language: String = "fr"): List<String> = diagnoseConfiguration(
-        apiKey = BuildConfig.FIREBASE_API_KEY,
-        appId = BuildConfig.FIREBASE_APP_ID,
-        projectId = BuildConfig.FIREBASE_PROJECT_ID,
-        language = language
-    )
+    fun getConfigurationIssues(context: Context? = null, language: String = "fr"): List<String> {
+        if (context != null && isConfigured(context)) {
+            return emptyList()
+        }
+        return diagnoseConfiguration(
+            apiKey = BuildConfig.FIREBASE_API_KEY,
+            appId = BuildConfig.FIREBASE_APP_ID,
+            projectId = BuildConfig.FIREBASE_PROJECT_ID,
+            language = language
+        )
+    }
 
     fun initialize(context: Context) {
-        if (FirebaseApp.getApps(context).isNotEmpty()) {
+        val appContext = context.applicationContext
+        runCatching {
+            val resDbId = appContext.getString(R.string.firestore_database_id).trim()
+            if (resDbId.isNotBlank()) {
+                cachedDatabaseId = resDbId
+            }
+        }
+
+        if (FirebaseApp.getApps(appContext).isNotEmpty()) {
             Log.d(TAG, "FirebaseApp already initialized.")
             return
         }
 
+        // Primary source of truth: resources generated from app/google-services.json
+        val resourceOptions = resolveResourceOptions(appContext)
+        if (resourceOptions != null) {
+            try {
+                FirebaseApp.initializeApp(appContext, resourceOptions)
+                Log.d(TAG, "FirebaseApp initialized successfully from google-services.json resources.")
+                return
+            } catch (e: Exception) {
+                Log.e(TAG, "Error initializing Firebase from resources: ${e.javaClass.simpleName}")
+            }
+        }
+
+        // Fallback only when google-services.json resources are unavailable
         val apiKey = BuildConfig.FIREBASE_API_KEY.trim()
         val appId = BuildConfig.FIREBASE_APP_ID.trim()
         val projectId = BuildConfig.FIREBASE_PROJECT_ID.trim()
@@ -128,8 +205,8 @@ object FirebaseHelper {
                 .setProjectId(projectId)
                 .setStorageBucket("$projectId.firebasestorage.app")
                 .build()
-            FirebaseApp.initializeApp(context, options)
-            Log.d(TAG, "FirebaseApp initialized successfully.")
+            FirebaseApp.initializeApp(appContext, options)
+            Log.d(TAG, "FirebaseApp initialized successfully from BuildConfig fallback.")
         } catch (e: Exception) {
             Log.e(TAG, "Error initializing Firebase: ${e.javaClass.simpleName}")
         }

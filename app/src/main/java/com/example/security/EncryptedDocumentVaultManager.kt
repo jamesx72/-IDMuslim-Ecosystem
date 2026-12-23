@@ -7,9 +7,9 @@ import android.util.Log
 import com.example.data.wallet.EncryptedVaultFileEntity
 import com.example.data.wallet.WalletDao
 import com.example.data.wallet.encryptedFields
+import com.example.utils.FirebaseHelper
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
@@ -256,7 +256,7 @@ object EncryptedDocumentVaultManager {
                 }
             } catch (_: Exception) {}
             try {
-                FirebaseFirestore.getInstance().collection("users").document(uid)
+                FirebaseHelper.getFirestore().collection("users").document(uid)
                     .collection("documents").document(entity.id).delete()
             } catch (_: Exception) {}
         }
@@ -382,7 +382,7 @@ object EncryptedDocumentVaultManager {
                 "status" to "SYNCED_CLOUD",
                 "uploadedAt" to now
             )
-            FirebaseFirestore.getInstance().collection("users").document(uid)
+            FirebaseHelper.getFirestore().collection("users").document(uid)
                 .collection("documents").document(entity.id)
                 .set(docPayload, SetOptions.merge())
 

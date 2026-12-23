@@ -361,17 +361,19 @@ class SecurityPayPalAndDocVaultRobolectricTest {
     }
 
     @Test
-    fun `auth screen renders configuration error card safely without firebase app`() {
+    fun `auth screen renders google sign in cleanly when firebase resources are configured`() {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-        assertTrue(com.google.firebase.FirebaseApp.getApps(app).isEmpty())
+        com.example.utils.FirebaseHelper.initialize(app)
+        assertTrue(com.example.utils.FirebaseHelper.isConfigured(app))
+        assertTrue(com.example.utils.FirebaseHelper.getConfigurationIssues(app, "en").isEmpty())
         composeTestRule.setContent {
             IDMuslimTheme {
                 com.example.ui.screens.AuthScreen(language = "en", onAuthSuccess = {})
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("firebase_config_error_card").assertExists()
-        composeTestRule.onNodeWithText("Firebase configuration required").assertExists()
+        composeTestRule.onNodeWithTag("firebase_config_error_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("google_signin_button").assertExists()
     }
 }
 

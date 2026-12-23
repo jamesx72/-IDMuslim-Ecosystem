@@ -265,6 +265,7 @@ fun ProfileScreen(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val logoutScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     
     LaunchedEffect(Unit) {
@@ -594,9 +595,14 @@ fun ProfileScreen(
                             text = { Text(Translations.get(language, "logout"), color = MaterialTheme.colorScheme.error) },
                             onClick = {
                                 showProfileMenu = false
-                                com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
-                                com.example.network.ApiClient.getSessionManager().logout()
-                                onLogout()
+                                signOutWithCredentialManager(
+                                    context = context,
+                                    scope = logoutScope,
+                                    onSignOutComplete = {
+                                        com.example.network.ApiClient.getSessionManager().logout()
+                                        onLogout()
+                                    }
+                                )
                             }
                         )
                     }

@@ -9,9 +9,9 @@ import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
+import com.example.utils.FirebaseHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -33,7 +33,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         }
         try {
             val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
-            FirebaseFirestore.getInstance()
+            FirebaseHelper.getFirestore(this)
                 .collection("users")
                 .document(uid)
                 .set(mapOf("fcmToken" to token, "updatedAt" to System.currentTimeMillis()), SetOptions.merge())

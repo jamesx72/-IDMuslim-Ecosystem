@@ -19,6 +19,7 @@ import java.util.UUID
 
 import android.net.Uri
 import android.content.Context
+import com.example.utils.FirebaseHelper
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
@@ -615,7 +616,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadUserActivityLogs() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("activity_logs")
             .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
             .get()
@@ -633,7 +634,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadAllUsers() {
-        FirebaseFirestore.getInstance().collection("users").get()
+        FirebaseHelper.getFirestore(getApplication()).collection("users").get()
             .addOnSuccessListener { snapshot ->
                 val users = snapshot.documents.mapNotNull { doc ->
                     val uid = doc.id
@@ -667,7 +668,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             "membershipStatus" to membershipStatus,
             "verificationStatus" to (if (newStatus) "VERIFIED" else "UNVERIFIED")
         )
-        FirebaseFirestore.getInstance().collection("users").document(uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .set(data, com.google.firebase.firestore.SetOptions.merge())
             .addOnSuccessListener {
                 loadAllUsers()
@@ -685,7 +686,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             "membershipStatus" to if (newSuspension) "SUSPENDED" else "UNVERIFIED",
             "isVerified" to false
         )
-        FirebaseFirestore.getInstance().collection("users").document(uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .set(data, com.google.firebase.firestore.SetOptions.merge())
             .addOnSuccessListener {
                 loadAllUsers()
@@ -708,7 +709,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val data = mapOf(
             "idNumber" to newIdNumber
         )
-        FirebaseFirestore.getInstance().collection("users").document(uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .set(data, com.google.firebase.firestore.SetOptions.merge())
             .addOnSuccessListener {
                 loadAllUsers()
@@ -736,7 +737,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "description" to description,
                     "location" to location
                 )
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("activity_logs").add(data)
                     .addOnSuccessListener {
                         loadUserActivityLogs()
@@ -766,7 +767,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) return
         val user = FirebaseAuth.getInstance().currentUser ?: return
         securityStatusListenerRegistration?.remove()
-        securityStatusListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        securityStatusListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
                 
@@ -839,7 +840,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         // 1. Listen to Public Profile (users/{uid})
         userDocListenerRegistration?.remove()
-        userDocListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        userDocListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
                 triggerCardSyncPulse()
@@ -994,7 +995,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         // 2. Listen to Private Identity (users/{uid}/private_profile/identity)
         privateIdentityListenerRegistration?.remove()
-        privateIdentityListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        privateIdentityListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("private_profile").document("identity")
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
@@ -1061,7 +1062,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         // 3. Listen to Privacy Settings (users/{uid}/settings/privacy)
         privacySettingsListenerRegistration?.remove()
-        privacySettingsListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        privacySettingsListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("settings").document("privacy")
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
@@ -1118,7 +1119,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         // 4. Listen to Documents (users/{uid}/documents)
         userDocsListenerRegistration?.remove()
-        userDocsListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        userDocsListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("documents")
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
@@ -1153,7 +1154,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         // 5. Listen to Family Members (users/{uid}/familyMembers)
         familyMembersListenerRegistration?.remove()
-        familyMembersListenerRegistration = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        familyMembersListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("familyMembers")
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
@@ -1273,7 +1274,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "shareLinkFullName" to _shareLinkFullName.value,
                     "shareLinkPhoto" to _shareLinkPhoto.value
                 )
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("settings").document("privacy")
                     .set(privacySettings, com.google.firebase.firestore.SetOptions.merge())
             } catch (e: Exception) {
@@ -1312,12 +1313,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         viewModelScope.launch {
             try {
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .update("verificationStatus", "UNVERIFIED")
             } catch (e: Exception) {
                 // Document might not exist yet, set it instead
                 val data = hashMapOf("verificationStatus" to "UNVERIFIED")
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .set(data, com.google.firebase.firestore.SetOptions.merge())
             }
         }
@@ -1325,7 +1326,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncVerificationStatusFromFirestore() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .addSnapshotListener { snapshot, e ->
                 if (e != null) {
                     println("Listen failed: $e")
@@ -1368,7 +1369,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadUserDocuments() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("documents").get()
             .addOnSuccessListener { snapshot ->
                 val docs = snapshot.documents.mapNotNull { doc ->
@@ -1432,7 +1433,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             "url" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
                             "uploadedAt" to timestamp
                         )
-                        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                             .collection("documents").document(docId).set(data)
                             .addOnSuccessListener {
                                 loadUserDocuments()
@@ -1456,7 +1457,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             onResult(true)
             return
         }
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("documents").document(docId).delete()
             .addOnSuccessListener {
                 loadUserDocuments()
@@ -1498,7 +1499,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             "documentUrl" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
                             "updatedAt" to timestamp
                         )
-                        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                             .set(data, com.google.firebase.firestore.SetOptions.merge())
                         _verificationStep.value = "Document envoyé. En attente de validation..."
                     }
@@ -1700,7 +1701,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
         viewModelScope.launch {
             try {
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .set(mapOf("hasPaidForPdf" to hasPaid), com.google.firebase.firestore.SetOptions.merge())
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1759,7 +1760,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     idNumber = newIdNumber,
                     updatedAt = System.currentTimeMillis()
                 )
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .set(publicProfile, com.google.firebase.firestore.SetOptions.merge())
 
                 // Private highly sensitive identity data stored securely in a subcollection
@@ -1774,7 +1775,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     expiryDate = expiryDate,
                     updatedAt = System.currentTimeMillis()
                 ).encrypted(cryptoManager)
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("private_profile").document("identity")
                     .set(privateIdentity, com.google.firebase.firestore.SetOptions.merge())
 
@@ -1832,7 +1833,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // Privacy Settings
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("settings").document("privacy").get()
                     .addOnCompleteListener { task ->
                         if (task.isSuccessful) {
@@ -1855,7 +1856,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                 // Public profile data
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid).get()
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid).get()
                     .addOnCompleteListener { task ->
                         if (task.isSuccessful) {
                             val document = task.result
@@ -1926,7 +1927,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                 // Private highly sensitive identity data stored securely in a subcollection
-                com.google.firebase.firestore.FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("private_profile").document("identity").get()
                     .addOnCompleteListener { task ->
                         if (task.isSuccessful) {
@@ -1973,7 +1974,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadFamilyMembers() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("familyMembers")
             .addSnapshotListener { snapshot, e ->
                 if (e != null || snapshot == null) return@addSnapshotListener
@@ -1993,7 +1994,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addFamilyMember(fullName: String, dateOfBirth: String, relation: String) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        val ref = FirebaseFirestore.getInstance().collection("users").document(user.uid).collection("familyMembers").document()
+        val ref = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid).collection("familyMembers").document()
         val member = com.example.data.FamilyMember(
             id = ref.id,
             fullName = cryptoManager.encrypt(fullName) ?: fullName,
@@ -2006,7 +2007,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeFamilyMember(memberId: String) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("familyMembers").document(memberId).delete()
     }
 
@@ -2159,7 +2160,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 _syncStatusMessage.value = "Vérification de la synchronisation Room <-> Firestore..."
-                val userDocRef = FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                val userDocRef = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
 
                 userDocRef.get().addOnSuccessListener { publicSnap ->
                     val publicProfile = publicSnap.toObject(com.example.data.PublicProfile::class.java)
@@ -2246,7 +2247,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             "isVerified" to local.isVerified,
                             "expiryDate" to local.expiryDate
                         )
-                        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                             .set(publicMap, com.google.firebase.firestore.SetOptions.merge())
 
                         val privateIdentityObj = com.example.data.PrivateIdentity(
@@ -2260,7 +2261,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             expiryDate = local.expiryDate
                         ).encrypted(cryptoManager)
 
-                        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                             .collection("private_profile").document("identity")
                             .set(privateIdentityObj, com.google.firebase.firestore.SetOptions.merge())
 
@@ -2379,7 +2380,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "appVersion" to "1.0.0"
                 )
 
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("room_backups").document("latest")
                     .set(backupDoc)
                     .addOnSuccessListener {
@@ -2407,7 +2408,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         _isBackingUp.value = true
         _backupStatusMessage.value = "Téléchargement de la sauvegarde chiffrée depuis Firestore..."
 
-        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("room_backups").document("latest")
             .get()
             .addOnSuccessListener { snap ->
@@ -2858,7 +2859,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "transactionRef" to transactionRef,
                     "updatedAt" to System.currentTimeMillis()
                 )
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .set(subData, com.google.firebase.firestore.SetOptions.merge())
             }
 
@@ -3121,7 +3122,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "timestamp" to System.currentTimeMillis(),
                     "category" to "WAQF_SOLIDARITY"
                 )
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("waqf_donations").add(donationData)
             }
 
@@ -3215,7 +3216,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "isConfigured" to true,
                     "updatedAt" to System.currentTimeMillis()
                 )
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("payout_settings").document("default")
                     .set(configMap, com.google.firebase.firestore.SetOptions.merge())
             }
@@ -3259,7 +3260,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "referenceCode" to payment.referenceCode,
                     "taxReceiptEligible" to payment.taxReceiptEligible
                 )
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("received_payments").document(payment.id)
                     .set(paymentMap)
             }
@@ -3285,7 +3286,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             }
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
-                FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("received_payments").document(paymentId).delete()
             }
         }
