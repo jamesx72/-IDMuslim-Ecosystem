@@ -133,7 +133,7 @@ service cloud.firestore {
         allow create: if isAdmin() || (
           isOwner(userId)
           && (!('source' in request.resource.data) ||
-              request.resource.data.source != 'CLOUD_FUNCTION_WEBHOOK_SYNC')
+              !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC']))
         );
         allow update, delete: if isAdmin();
       }

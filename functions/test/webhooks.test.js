@@ -984,3 +984,34 @@ test("functions/index.js uses membershipExpiry (not membershipExpiryTimestamp) a
   assert.ok(indexJs.includes("evaluatePayPalSubscriptionVerification"));
 });
 
+test("V4 Audit: strict release signing, no BAA prefix heuristic, out-of-order webhook guards, and deletion cascade", () => {
+  const gradlePath = path.join(__dirname, "..", "..", "app", "build.gradle.kts");
+  const gradle = fs.readFileSync(gradlePath, "utf8");
+  assert.equal(gradle.includes("my-upload-key.jks"), false);
+  assert.equal(gradle.includes('keyAlias = "upload"'), false);
+  assert.ok(gradle.includes('System.getenv("KEY_ALIAS")'));
+  assert.ok(gradle.includes('isKeyEntry(keyAlias)'));
+  assert.ok(gradle.includes("isMinifyEnabled = true"));
+  assert.ok(gradle.includes("abortOnError = true"));
+
+  const gwPath = path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "example", "payment", "PayPalPaymentGateway.kt");
+  const gw = fs.readFileSync(gwPath, "utf8");
+  assert.equal(gw.includes('startsWith("BAA")'), false);
+
+  const dlgPath = path.join(__dirname, "..", "..", "app", "src", "main", "java", "com", "example", "ui", "components", "MembershipSubscriptionDialog.kt");
+  const dlg = fs.readFileSync(dlgPath, "utf8");
+  assert.equal(dlg.includes('startsWith("BAA")'), false);
+
+  const indexJs = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  assert.ok(indexJs.includes("ALREADY_REFUNDED"));
+  assert.ok(indexJs.includes("SKIPPED_OUT_OF_ORDER_ACTIVATED"));
+  assert.ok(indexJs.includes("SKIPPED_OUT_OF_ORDER_DENIED"));
+  assert.ok(indexJs.includes('"subscriptions"'));
+  assert.ok(indexJs.includes('db.collection("paypal_subscriptions").where("uid", "==", uid)'));
+  assert.ok(indexJs.includes('(status === "active" || status === "trialing")'));
+
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  assert.ok(rules.includes("CLOUD_FUNCTION_SUBSCRIPTION_SYNC"));
+});
+
+

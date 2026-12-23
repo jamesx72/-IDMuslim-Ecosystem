@@ -1,3 +1,5 @@
+import java.security.KeyStore
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -23,11 +25,13 @@ android {
 
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
+      if (keystorePath.isNotEmpty()) {
+        storeFile = file(keystorePath)
+      }
+      storePassword = System.getenv("STORE_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+      keyAlias = System.getenv("KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+      keyPassword = System.getenv("KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -185,6 +189,52 @@ gradle.taskGraph.whenReady {
       throw GradleException(
         "Release build aborted: missing or incomplete signing configuration: ${missing.joinToString("; ")}. " +
           "Set KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS before building a release artifact."
+      )
+    }
+
+    // Verify that the keystore opens with STORE_PASSWORD, contains KEY_ALIAS as a private key entry,
+    // and unlocks with KEY_PASSWORD.
+    val ksFile = file(keystorePath)
+    val ksErrors = mutableListOf<String>()
+    val storeTypes = listOf("PKCS12", "JKS", KeyStore.getDefaultType()).distinct()
+    var openedKs: KeyStore? = null
+    for (type in storeTypes) {
+      try {
+        val ks = KeyStore.getInstance(type)
+        ksFile.inputStream().use { input ->
+          ks.load(input, storePassword.toCharArray())
+        }
+        openedKs = ks
+        break
+      } catch (_: Exception) {
+        // Try next standard keystore format
+      }
+    }
+    if (openedKs == null) {
+      ksErrors.add("Unable to open keystore '$keystorePath' with STORE_PASSWORD (invalid format or password)")
+    } else {
+      val aliasExists = try {
+        openedKs.containsAlias(keyAlias)
+      } catch (e: Exception) {
+        false
+      }
+      if (!aliasExists) {
+        ksErrors.add("KEY_ALIAS '$keyAlias' does not exist in keystore '$keystorePath'")
+      } else if (!openedKs.isKeyEntry(keyAlias)) {
+        ksErrors.add("KEY_ALIAS '$keyAlias' is not a private key entry in keystore '$keystorePath'")
+      } else {
+        try {
+          openedKs.getKey(keyAlias, keyPassword.toCharArray())
+            ?: ksErrors.add("KEY_PASSWORD returned null key for alias '$keyAlias'")
+        } catch (e: Exception) {
+          ksErrors.add("Invalid KEY_PASSWORD for alias '$keyAlias' (${e.javaClass.simpleName})")
+        }
+      }
+    }
+
+    if (ksErrors.isNotEmpty()) {
+      throw GradleException(
+        "Release build aborted: invalid signing keystore verification: ${ksErrors.joinToString("; ")}."
       )
     }
   }

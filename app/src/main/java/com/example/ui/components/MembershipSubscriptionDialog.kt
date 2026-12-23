@@ -295,8 +295,10 @@ fun MembershipSubscriptionDialog(
             PaymentMethod.PAYPAL -> {
                 val emailRegex = "^[A-Za-z0-9+_.-]+@(.+)\$".toRegex()
                 val trimmedEmail = payPalEmail.trim()
-                val hostedConfigured = com.example.BuildConfig.PAYPAL_HOSTED_BUTTON_ID.isNotBlank() ||
-                    com.example.BuildConfig.PAYPAL_CLIENT_ID.trim().startsWith("BAA")
+                val rawHostedBtn = com.example.BuildConfig.PAYPAL_HOSTED_BUTTON_ID.trim()
+                val hostedConfigured = rawHostedBtn.isNotBlank() &&
+                    !rawHostedBtn.startsWith("YOUR_PAYPAL", ignoreCase = true) &&
+                    !rawHostedBtn.contains("placeholder", ignoreCase = true)
                 if ((!hostedConfigured && trimmedEmail.isEmpty()) ||
                     (trimmedEmail.isNotEmpty() && !trimmedEmail.matches(emailRegex))
                 ) {

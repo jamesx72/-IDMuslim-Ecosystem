@@ -67,7 +67,8 @@ class SecurityPayPalAndDocVaultRobolectricTest {
     fun `paypal gateway validates hosted buttons configuration for custom tabs without inline js`() = runBlocking {
         val gateway = PayPalPaymentGateway.getInstance(context)
         val audit = gateway.auditConfiguration()
-        assertTrue(audit.isReadyWithoutError)
+        assertEquals(audit.cloudBackendCapable, audit.isReadyWithoutError)
+        assertFalse(audit.isReadyWithoutError)
         assertEquals(PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT, audit.mode)
         assertEquals("WDB6DJYF7QW6E", audit.hostedButtonId)
         assertEquals("USD", audit.currency)

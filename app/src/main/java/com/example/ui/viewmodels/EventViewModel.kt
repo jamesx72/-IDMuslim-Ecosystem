@@ -3115,25 +3115,21 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addWaqfContribution(amount: Float, onSuccess: () -> Unit = {}) {
+        // Fail closed: Waqf donations and waqfContributionTotal are credited exclusively
+        // by verified server-side payment webhooks (Stripe / PayPal), never by local client writes.
         viewModelScope.launch {
-            val sessionManager = com.example.network.ApiClient.getSessionManager()
-            val newTotal = sessionManager.getWaqfContributionTotal() + amount
-            sessionManager.saveWaqfContributionTotal(newTotal)
-            _waqfContributionTotal.value = newTotal
-            logActivity("WAQF_CONTRIBUTION", "Contribution Waqf de $amount € enregistrée")
-
-            val user = FirebaseAuth.getInstance().currentUser
-            if (user != null) {
-                val donationData = mapOf(
-                    "amount" to amount,
-                    "timestamp" to System.currentTimeMillis(),
-                    "category" to "WAQF_SOLIDARITY"
+            if (amount > 0f) {
+                logActivity(
+                    "WAQF_CONTRIBUTION_PENDING_SERVER",
+                    "Intention de don Waqf ($amount €) enregistrée localement : un paiement vérifié côté serveur est requis pour créditer le compteur."
                 )
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-                    .collection("waqf_donations").add(donationData)
             }
-
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "Le don Waqf doit être confirmé par un paiement vérifié côté serveur (Stripe/PayPal).",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
                 onSuccess()
             }
         }

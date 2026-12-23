@@ -226,63 +226,95 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         val rawClientId = BuildConfig.PAYPAL_CLIENT_ID.trim()
         val rawHostedButtonId = BuildConfig.PAYPAL_HOSTED_BUTTON_ID.trim()
         val rawCurrency = PricingConfig.normalizeCurrency(BuildConfig.PAYPAL_CURRENCY)
-            ?: PricingConfig.CURRENCY_USD
-        val env = BuildConfig.PAYPAL_ENVIRONMENT.trim().lowercase(Locale.ROOT)
-            .takeIf { it == "live" || it == "production" } ?: "sandbox"
+        val rawEnv = BuildConfig.PAYPAL_ENVIRONMENT.trim().lowercase(Locale.ROOT)
+        val env = when (rawEnv) {
+            "live", "production" -> "live"
+            "sandbox" -> "sandbox"
+            else -> "unconfigured"
+        }
 
         val hasClientId = rawClientId.isNotBlank() &&
             !rawClientId.startsWith("YOUR_PAYPAL", ignoreCase = true) &&
             !rawClientId.contains("placeholder", ignoreCase = true) &&
             rawClientId.length >= 16
 
-        val hasHostedButton = hasClientId && (
-            rawHostedButtonId.isNotBlank() &&
-                !rawHostedButtonId.startsWith("YOUR_PAYPAL", ignoreCase = true) ||
-                rawClientId.startsWith("BAA")
-            )
+        val hasHostedButtonId = rawHostedButtonId.isNotBlank() &&
+            !rawHostedButtonId.startsWith("YOUR_PAYPAL", ignoreCase = true) &&
+            !rawHostedButtonId.contains("placeholder", ignoreCase = true)
+
         val firebaseSignedIn = safeCurrentUser() != null
 
+        // Never infer Live readiness from a Client ID prefix (e.g. "BAA...").
+        // Client configuration is strictly informational; server credentials & webhooks
+        // (`PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, `PAYPAL_PLAN_WAQF_ANNUAL`) remain server-side.
         return when {
-            hasHostedButton -> {
-                val resolvedEnv = if (rawClientId.startsWith("BAA") || env == "live") "live" else env
+            env == "unconfigured" -> PayPalConfigAudit(
+                mode = PayPalConfigurationMode.SANDBOX_LOCAL_VERIFIED,
+                environment = "unconfigured",
+                clientIdConfigured = hasClientId,
+                cloudBackendCapable = false,
+                isReadyWithoutError = false,
+                statusBannerFr = "À configurer : PAYPAL_ENVIRONMENT doit être explicitement 'sandbox' ou 'live'.",
+                hostedButtonId = "",
+                currency = rawCurrency.orEmpty()
+            )
+            hasClientId && hasHostedButtonId && rawCurrency != null -> {
                 val safeButtonId = rawHostedButtonId.replace("[^A-Za-z0-9_-]".toRegex(), "")
                 PayPalConfigAudit(
                     mode = PayPalConfigurationMode.HOSTED_BUTTON_CHECKOUT,
-                    environment = resolvedEnv,
+                    environment = env,
                     clientIdConfigured = true,
                     cloudBackendCapable = firebaseSignedIn,
-                    isReadyWithoutError = true,
-                    statusBannerFr = "PayPal Hosted Checkout ($resolvedEnv • $rawCurrency • Bouton $safeButtonId) prêt",
+                    isReadyWithoutError = firebaseSignedIn,
+                    statusBannerFr = if (firebaseSignedIn) {
+                        "PayPal Hosted Checkout ($env • $rawCurrency • Bouton $safeButtonId) • vérification serveur requise"
+                    } else {
+                        "Connexion Firebase requise pour vérifier les paiements PayPal ($env • $rawCurrency)."
+                    },
                     hostedButtonId = safeButtonId,
                     currency = rawCurrency
                 )
             }
+            hasClientId && hasHostedButtonId && rawCurrency == null -> PayPalConfigAudit(
+                mode = PayPalConfigurationMode.SANDBOX_LOCAL_VERIFIED,
+                environment = env,
+                clientIdConfigured = true,
+                cloudBackendCapable = false,
+                isReadyWithoutError = false,
+                statusBannerFr = "À configurer : PAYPAL_CURRENCY invalide ou manquant (EUR ou USD requis).",
+                hostedButtonId = "",
+                currency = ""
+            )
             hasClientId && firebaseSignedIn -> PayPalConfigAudit(
                 mode = PayPalConfigurationMode.CLOUD_FUNCTIONS_REST_API,
                 environment = env,
                 clientIdConfigured = true,
                 cloudBackendCapable = true,
-                isReadyWithoutError = true,
-                statusBannerFr = "PayPal Checkout + API Serveur ($env • EUR) prêt",
-                currency = "EUR"
+                isReadyWithoutError = rawCurrency != null,
+                statusBannerFr = if (rawCurrency != null) {
+                    "PayPal API Serveur ($env • $rawCurrency) — validation serveur requise"
+                } else {
+                    "À configurer : PAYPAL_CURRENCY invalide ou manquant (EUR ou USD requis)."
+                },
+                currency = rawCurrency.orEmpty()
             )
             hasClientId -> PayPalConfigAudit(
                 mode = PayPalConfigurationMode.JS_CHECKOUT_ONLY,
                 environment = env,
                 clientIdConfigured = true,
                 cloudBackendCapable = false,
-                isReadyWithoutError = true,
-                statusBannerFr = "PayPal Checkout SDK v5 ($env • EUR) prêt",
-                currency = "EUR"
+                isReadyWithoutError = false,
+                statusBannerFr = "Connexion Firebase requise pour initier et vérifier un paiement PayPal côté serveur.",
+                currency = rawCurrency.orEmpty()
             )
             else -> PayPalConfigAudit(
                 mode = PayPalConfigurationMode.SANDBOX_LOCAL_VERIFIED,
-                environment = "sandbox",
+                environment = env,
                 clientIdConfigured = false,
                 cloudBackendCapable = false,
-                isReadyWithoutError = true,
-                statusBannerFr = "Mode Sandbox Vérifié actif • Ajoutez PAYPAL_CLIENT_ID dans Secrets pour le mode Live",
-                currency = "EUR"
+                isReadyWithoutError = false,
+                statusBannerFr = "À configurer : PAYPAL_CLIENT_ID et secrets serveur Cloud Functions manquants.",
+                currency = rawCurrency.orEmpty()
             )
         }
     }
@@ -402,19 +434,23 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             )
         }
 
-        val captured = captureOrderViaCloudFunctions(cleanRef, tier, billingCycle, isRenewal)
-        if (captured != true) {
-            return@withContext PayPalPaymentResult.Failed(
+        val serverCapture = captureOrderViaCloudFunctions(cleanRef, tier, billingCycle, isRenewal)
+            ?: return@withContext PayPalPaymentResult.Failed(
                 "Paiement non confirmé : la capture PayPal n'a pas été confirmée par le serveur."
             )
-        }
 
         val now = System.currentTimeMillis()
-        val durationDays = if (billingCycle.equals("ANNUAL", ignoreCase = true)) 365L else 30L
-        val durationMillis = durationDays * 24L * 60L * 60L * 1000L
-        val currentExpiry = sessionManager.getMembershipExpiryTimestamp()
-        val baseTime = if (isRenewal && currentExpiry > now) currentExpiry else now
-        val newExpiryTimestamp = baseTime + durationMillis
+        val serverTier = serverCapture["tier"]?.toString()?.takeIf { it.isNotBlank() } ?: tier
+        val serverCycle = serverCapture["billingCycle"]?.toString()?.takeIf { it.isNotBlank() } ?: billingCycle
+        val serverCurrency = PricingConfig.normalizeCurrency(serverCapture["currency"]?.toString()) ?: currencyCode
+        val serverCaptureId = serverCapture["captureId"]?.toString()?.takeIf { it.isNotBlank() && !isSyntheticPaymentReference(it) } ?: cleanRef
+        val serverExpiry = (serverCapture["expiryTimestamp"] as? Number)?.toLong()
+        if (serverExpiry == null || serverExpiry <= 0L) {
+            return@withContext PayPalPaymentResult.Failed(
+                "Paiement non confirmé : échéance serveur manquante."
+            )
+        }
+        val serverAmount = PricingConfig.getReferencePrice(serverTier, serverCycle, serverCurrency) ?: amountEur
         val normalizedEmail = payerEmail.trim()
 
         val authUser = safeCurrentUser()
@@ -424,7 +460,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 val auditLog = hashMapOf<String, Any>(
                     "action" to if (isRenewal) "MEMBERSHIP_RENEWAL_VERIFIED_PAYPAL" else "MEMBERSHIP_CHECKOUT_VERIFIED_PAYPAL",
                     "status" to "SERVER_CAPTURED",
-                    "details" to "Paiement PayPal capturé et vérifié côté serveur ($tier • $billingCycle • $currencyCode).",
+                    "details" to "Paiement PayPal capturé et vérifié côté serveur ($serverTier • $serverCycle • $serverCurrency).",
                     "timestamp" to now,
                     "source" to "PAYPAL_CHECKOUT_GATEWAY"
                 )
@@ -432,32 +468,32 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             }
         }
 
-        val receiptPayload = "$orderOrSubId|$normalizedEmail|$tier|$billingCycle|$amountEur|$currencyCode|$newExpiryTimestamp|$now"
+        val receiptPayload = "$serverCaptureId|$normalizedEmail|$serverTier|$serverCycle|$serverAmount|$serverCurrency|$serverExpiry|$now"
         val eccSignature = KeystoreManager.signData(receiptPayload)
 
-        sessionManager.saveMembershipTier(tier)
-        sessionManager.saveMembershipBillingCycle(billingCycle)
-        sessionManager.saveMembershipExpiryTimestamp(newExpiryTimestamp)
+        sessionManager.saveMembershipTier(serverTier)
+        sessionManager.saveMembershipBillingCycle(serverCycle)
+        sessionManager.saveMembershipExpiryTimestamp(serverExpiry)
         sessionManager.saveMembershipAutoRenew(false)
         sessionManager.saveMembershipStatus("ACTIVE")
         sessionManager.saveLastPaymentMethod("PAYPAL")
-        sessionManager.saveLastTransactionRef(orderOrSubId)
-        sessionManager.savePaypalSubscriptionId(orderOrSubId)
-        if (!tier.equals("STANDARD", ignoreCase = true)) {
+        sessionManager.saveLastTransactionRef(serverCaptureId)
+        sessionManager.savePaypalSubscriptionId(cleanRef)
+        if (!serverTier.equals("STANDARD", ignoreCase = true)) {
             sessionManager.saveHasPaidForPdf(true)
         }
 
-        Log.i(TAG, "PayPal server-captured payment synced ($tier / $billingCycle).")
+        Log.i(TAG, "PayPal server-captured payment synced ($serverTier / $serverCycle).")
 
         PayPalPaymentResult.Success(
-            orderOrSubscriptionId = orderOrSubId,
+            orderOrSubscriptionId = serverCaptureId,
             payerEmail = normalizedEmail,
-            amountEur = amountEur,
-            tier = tier,
-            billingCycle = billingCycle,
+            amountEur = serverAmount,
+            tier = serverTier,
+            billingCycle = serverCycle,
             isRenewal = isRenewal,
             installment4X = installment4X,
-            expiryTimestamp = newExpiryTimestamp,
+            expiryTimestamp = serverExpiry,
             eccReceiptSignature = eccSignature,
             transactionTimestamp = now
         )
@@ -496,7 +532,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
         tier: String,
         billingCycle: String,
         isRenewal: Boolean
-    ): Boolean? {
+    ): Map<*, *>? {
         return try {
             val payload = hashMapOf<String, Any>(
                 "orderId" to orderId,
@@ -513,7 +549,11 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
 
             val dataMap = result.data as? Map<*, *> ?: return null
             val status = dataMap["status"]?.toString().orEmpty()
-            status.equals("COMPLETED", ignoreCase = true) || status.equals("ALREADY_CAPTURED", ignoreCase = true)
+            if (status.equals("COMPLETED", ignoreCase = true) || status.equals("ALREADY_CAPTURED", ignoreCase = true)) {
+                dataMap
+            } else {
+                null
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "Cloud Function capturePayPalOrder skipped (${e.javaClass.simpleName})")
             null
@@ -623,8 +663,11 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 ?: map["amountStr"]?.toString()?.toDoubleOrNull()
                 ?: return@withContext PayPalPlanDetailsResult.Unavailable("Montant du plan PayPal introuvable.")
 
+            val planId = map["planId"]?.toString()?.trim()?.takeIf { it == WAQF_ANNUAL_PLAN_ID }
+                ?: return@withContext PayPalPlanDetailsResult.Unavailable("Plan PayPal retourné incohérent avec $WAQF_ANNUAL_PLAN_ID.")
+
             PayPalPlanDetailsResult.Loaded(
-                planId = map["planId"]?.toString() ?: WAQF_ANNUAL_PLAN_ID,
+                planId = planId,
                 type = map["type"]?.toString() ?: "WAQF_ANNUAL",
                 name = map["name"]?.toString() ?: "Waqf Patron Annuel",
                 currency = currency,
@@ -632,7 +675,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                 amountStr = map["amountStr"]?.toString() ?: String.format(Locale.US, "%.2f", amountNum),
                 intervalUnit = map["intervalUnit"]?.toString() ?: "YEAR",
                 status = map["status"]?.toString() ?: "UNKNOWN",
-                environment = map["environment"]?.toString() ?: "live"
+                environment = map["environment"]?.toString() ?: "unconfigured"
             )
         } catch (e: Throwable) {
             Log.w(TAG, "Unable to fetch PayPal plan details (${e.javaClass.simpleName}).")
@@ -663,17 +706,20 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
             val approvalUrl = map["approvalUrl"]?.toString()?.takeIf { isTrustedPayPalApprovalUrl(it) }
                 ?: return@withContext PayPalSubscriptionCreationResult.Failed("Lien d'approbation PayPal invalide ou non sécurisé.")
 
+            val returnedPlanId = map["planId"]?.toString()?.trim()?.takeIf { it == WAQF_ANNUAL_PLAN_ID }
+                ?: return@withContext PayPalSubscriptionCreationResult.Failed("Plan PayPal retourné invalide ou différent de $WAQF_ANNUAL_PLAN_ID.")
+
             sessionManager.savePaypalSubscriptionId(subscriptionId)
             PayPalSubscriptionCreationResult.ReadyForApproval(
                 subscriptionId = subscriptionId,
                 approvalUrl = approvalUrl,
                 status = map["status"]?.toString() ?: "APPROVAL_PENDING",
-                planId = map["planId"]?.toString() ?: WAQF_ANNUAL_PLAN_ID,
+                planId = returnedPlanId,
                 type = map["type"]?.toString() ?: "WAQF_ANNUAL",
                 trackingId = map["trackingId"]?.toString().orEmpty(),
                 currency = PricingConfig.normalizeCurrency(map["currency"]?.toString()),
                 amount = (map["amount"] as? Number)?.toDouble(),
-                environment = map["environment"]?.toString() ?: "live"
+                environment = map["environment"]?.toString() ?: "unconfigured"
             )
         } catch (e: Throwable) {
             Log.w(TAG, "createPayPalSubscription failed (${e.javaClass.simpleName}).")

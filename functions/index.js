@@ -235,6 +235,14 @@ async function applyVerifiedPaymentTransaction({
           expiryTimestamp: existingPayment.expiryTimestamp || null,
         };
       }
+      if (prevStatus === "REFUNDED") {
+        return {
+          applied: false,
+          alreadyRefunded: true,
+          reason: "ALREADY_REFUNDED",
+          expiryTimestamp: null,
+        };
+      }
     }
 
     const userData = userSnap.data() || {};
@@ -478,7 +486,10 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
           updatedAt: Date.now(),
         };
         if (subscription.customer) updateData.stripeCustomerId = String(subscription.customer);
-        if (expiryTimestamp > 0) updateData.membershipExpiry = expiryTimestamp;
+        // Only sync expiry for active/trialing subscriptions — never let incomplete/unpaid events extend membershipExpiry.
+        if (expiryTimestamp > 0 && (status === "active" || status === "trialing")) {
+          updateData.membershipExpiry = expiryTimestamp;
+        }
         if (isPastDue) {
           updateData.membershipStatus = "PAST_DUE";
         } else if (isTerminated) {
@@ -1644,7 +1655,22 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
         switch (classified.action) {
           case "MARK_ACTIVATED_AWAITING_PAYMENT": {
             // Do NOT activate paid membership on subscription activation alone — require verified payment proof.
+            // Out-of-order guard: if a confirmed payment or terminal state was already recorded, do not downgrade it.
             const nextMs = classified.nextBillingTime ? Date.parse(classified.nextBillingTime) : null;
+            let alreadyConfirmedOrTerminal = false;
+            if (classified.subscriptionId) {
+              const existingSubSnap = await db.collection("paypal_subscriptions").doc(classified.subscriptionId).get();
+              if (existingSubSnap.exists) {
+                const existingSub = existingSubSnap.data() || {};
+                const existingStatus = String(existingSub.status || "").toUpperCase();
+                alreadyConfirmedOrTerminal = Boolean(existingSub.paymentConfirmed) ||
+                  ["ACTIVE", "REFUNDED", "CANCELLED", "CANCELED_AT_PERIOD_END", "EXPIRED", "SUSPENDED"].includes(existingStatus);
+              }
+            }
+            if (alreadyConfirmedOrTerminal) {
+              outcome = "SKIPPED_OUT_OF_ORDER_ACTIVATED";
+              break;
+            }
             await userRecord.ref.set({
               paypalSubscriptionId: classified.subscriptionId || null,
               paypalSubscriptionStatus: "ACTIVATED_AWAITING_PAYMENT",
@@ -1729,20 +1755,28 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
           }
 
           case "MARK_PAYMENT_DENIED": {
-            await userRecord.ref.set({
-              membershipStatus: "PAYMENT_FAILED",
-              lastPaymentStatus: "DENIED",
-              membershipAutoRenew: false,
-              updatedAt: Date.now(),
-            }, { merge: true });
+            // Out-of-order guard: never overwrite an already COMPLETED/SUCCEEDED/REFUNDED payment record with DENIED.
             if (classified.transactionId) {
-              await userRecord.ref.collection("payments").doc(classified.transactionId).set({
+              const payRef = userRecord.ref.collection("payments").doc(classified.transactionId);
+              const paySnap = await payRef.get();
+              const prevPayStatus = paySnap.exists ? String(paySnap.data()?.status || "").toUpperCase() : "";
+              if (["COMPLETED", "SUCCEEDED", "REFUNDED"].includes(prevPayStatus)) {
+                outcome = "SKIPPED_OUT_OF_ORDER_DENIED";
+                break;
+              }
+              await payRef.set({
                 paymentId: classified.transactionId,
                 provider: "PAYPAL",
                 status: "DENIED",
                 timestamp: Date.now(),
               }, { merge: true });
             }
+            await userRecord.ref.set({
+              membershipStatus: "PAYMENT_FAILED",
+              lastPaymentStatus: "DENIED",
+              membershipAutoRenew: false,
+              updatedAt: Date.now(),
+            }, { merge: true });
             if (classified.subscriptionId) {
               await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
                 status: "PAYMENT_FAILED",
@@ -2440,7 +2474,7 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
   const uid = context.auth.uid;
   const userRef = db.collection("users").doc(uid);
 
-  const erasableSubcollections = ["documents", "family_members", "activity_logs", "room_backups", "private_profile"];
+  const erasableSubcollections = ["documents", "family_members", "activity_logs", "room_backups", "private_profile", "subscriptions"];
   for (const sub of erasableSubcollections) {
     await deleteCollectionBatch(userRef.collection(sub));
   }
@@ -2455,6 +2489,7 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
     console.warn("Storage cleanup during account deletion had warnings:", storageErr.message);
   }
 
+  await deleteQueryBatch(db.collection("paypal_subscriptions").where("uid", "==", uid));
   await deleteQueryBatch(db.collection("verification_tokens").where("uid", "==", uid));
   await deleteQueryBatch(db.collection("verification_history").where("subjectUid", "==", uid));
   await deleteQueryBatch(db.collection("verification_requests").where("userId", "==", uid));
