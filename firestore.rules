@@ -78,39 +78,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
-                    && !request.resource.data.keys().hasAny([
-                      'isRevoked',
-                      'cardRevokedAt',
-                      'revocationReason',
-                      'isSuspended',
-                      'suspensionReason',
-                      'adminAuditLog',
-                      'isAdmin',
-                      'role',
-                      'isVerified',
-                      'verificationStatus',
-                      'idmuslimVerificationState',
-                      'membershipState',
-                      'membershipCycle',
-                      'membershipAutoRenew',
-                      'hasPaidForPdf',
-                      'walletBalance',
-                      'balance',
-                      'membershipStatus',
-                      'membershipExpiry',
-                      'lastPaymentMethod',
-                      'lastPaymentStatus',
-                      'lastPaymentAmount',
-                      'lastPaymentCurrency',
-                      'lastTransactionRef',
-                      'stripeCustomerId',
-                      'stripeSubscriptionId',
-                      'stripePaymentIntentId',
-                      'paypalSubscriptionId',
-                      'paypalSubscriptionStatus',
-                      'paypalPlanId',
-                      'waqfContributionTotal'
-                    ])
+                    && !request.resource.data.keys().hasAny(protectedUserFields())
                     && (!('membershipTier' in request.resource.data) ||
                         request.resource.data.membershipTier == 'STANDARD');
 
@@ -134,30 +102,56 @@ service cloud.firestore {
           isOwner(userId)
           && (!('source' in request.resource.data) ||
               !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC']))
+          && (!('timestamp' in request.resource.data) || request.resource.data.timestamp is number)
+          && (!('actionType' in request.resource.data) ||
+              (request.resource.data.actionType is string && request.resource.data.actionType.size() <= 100))
+          && (!('description' in request.resource.data) ||
+              (request.resource.data.description is string && request.resource.data.description.size() <= 1000))
         );
         allow update, delete: if isAdmin();
       }
 
-      // Encrypted private identity fields (owner only)
+      // Encrypted private identity fields (strictly owner-only)
       match /private_profile/{docId} {
-        allow read, write: if isOwner(userId) || isAdmin();
+        allow read, write: if isOwner(userId);
       }
 
-      // User's Family Pack Sub-identities
+      // User privacy & app settings (strictly owner-only)
+      match /settings/{settingId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // User payout configuration (strictly owner-only)
+      match /payout_settings/{docId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // User-recorded received payment ledger entries (strictly owner-only)
+      match /received_payments/{paymentId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.amount is number
+                              && request.resource.data.amount > 0
+                              && request.resource.data.currency is string
+                              && request.resource.data.currency.size() <= 8
+                              && (!('status' in request.resource.data) ||
+                                  (request.resource.data.status is string && request.resource.data.status.size() <= 40));
+      }
+
+      // User's Family Pack Sub-identities (canonical snake_case path, strictly owner-only)
       match /family_members/{memberId} {
-        allow read, write: if isOwner(userId) || isAdmin();
+        allow read, write: if isOwner(userId);
       }
 
-      // Encrypted Room DB backups (owner only)
+      // Encrypted Room DB backups (strictly owner-only)
       match /room_backups/{backupId} {
-        allow read, write: if isOwner(userId) || isAdmin();
+        allow read, write: if isOwner(userId);
       }
 
-      // User's Digital Passports / Encrypted Certificates & Vault Files
+      // User's Digital Passports / Encrypted Certificates & Vault Files (strictly owner-only)
       match /documents/{docId} {
-        allow read, delete: if isOwner(userId) || isAdmin();
-        allow create, update: if isAdmin() || (
-          isOwner(userId)
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
           && (!('encryptedSizeBytes' in request.resource.data) ||
               (request.resource.data.encryptedSizeBytes is number &&
                request.resource.data.encryptedSizeBytes > 0 &&
@@ -165,8 +159,7 @@ service cloud.firestore {
           && (!('mimeType' in request.resource.data) ||
               (request.resource.data.mimeType is string &&
                (request.resource.data.mimeType == 'application/pdf' ||
-                request.resource.data.mimeType.matches('^image/.*'))))
-        );
+                request.resource.data.mimeType.matches('^image/.*'))));
       }
 
       // User's PayPal Subscriptions (strictly server-written)
@@ -249,9 +242,9 @@ service cloud.firestore {
       );
     }
 
-    // 6. Emergency Declarations & SOS Broadcasts (auth required to prevent anonymous PII scraping)
+    // 6. Emergency Declarations & SOS Broadcasts (strictly owner or moderator/admin read)
     match /emergency_declarations/{declId} {
-      allow read: if isAuthenticated();
+      allow read: if isModerator() || (resource != null && isOwner(resource.data.userId));
       allow create: if isAuthenticated()
                     && request.resource.data.userId == request.auth.uid;
       allow update: if isModerator() || (

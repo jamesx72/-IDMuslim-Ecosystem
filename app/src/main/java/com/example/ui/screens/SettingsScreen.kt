@@ -72,7 +72,8 @@ fun SettingsScreen(
     viewModel: EventViewModel,
     onNavigateBack: () -> Unit,
     onNavigateToEditProfile: () -> Unit = {},
-    onNavigateToDigitalWallet: () -> Unit = {}
+    onNavigateToDigitalWallet: () -> Unit = {},
+    onNavigateToWaqfSubscription: () -> Unit = {}
 ) {
     val language by viewModel.language.collectAsState()
     val cardTheme by viewModel.cardTheme.collectAsState()
@@ -269,6 +270,68 @@ fun SettingsScreen(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
                         tint = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+                    .clickable {
+                        HapticHelper.performClick(context, haptic)
+                        onNavigateToWaqfSubscription()
+                    }
+                    .testTag("settings_open_waqf_subscription_card"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                ),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.VolunteerActivism,
+                            contentDescription = if (language.equals("fr", ignoreCase = true)) "Abonnement Waqf" else "Waqf Subscription",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column {
+                            Text(
+                                text = if (language.equals("fr", ignoreCase = true)) {
+                                    "Abonnement Waqf (PayPal)"
+                                } else {
+                                    "Waqf Subscription (PayPal)"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = if (language.equals("fr", ignoreCase = true)) {
+                                    "Mensuel ou annuel • Vérifié via PayPal & Firestore"
+                                } else {
+                                    "Monthly or annual • Verified via PayPal & Firestore"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }

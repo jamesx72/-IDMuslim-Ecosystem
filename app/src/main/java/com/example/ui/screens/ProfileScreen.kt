@@ -90,7 +90,8 @@ fun ProfileScreen(
     onNavigateToDocumentScanner: () -> Unit = {},
     onNavigateToQibla: () -> Unit = {},
     onNavigateToDigitalWallet: () -> Unit = {},
-    onNavigateToDigitalIdQr: () -> Unit = {}
+    onNavigateToDigitalIdQr: () -> Unit = {},
+    onNavigateToWaqfSubscription: () -> Unit = {}
 ) {
     val firebaseUser = remember { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }
     val cachedUserProfile by viewModel.cachedUserProfile.collectAsStateWithLifecycle()
@@ -126,6 +127,7 @@ fun ProfileScreen(
     val events by viewModel.allEvents.collectAsState()
     val isVerified by viewModel.isUserVerified.collectAsState()
     val userActivityLogs by viewModel.userActivityLogs.collectAsState()
+    val hasMoreActivityLogs by viewModel.hasMoreActivityLogs.collectAsState()
     val verificationStatus by viewModel.verificationStatus.collectAsState()
     val verificationStep by viewModel.verificationStep.collectAsState()
     val profilePhoto by viewModel.profilePhotoBase64.collectAsState()
@@ -534,6 +536,29 @@ fun ProfileScreen(
                                 showProfileMenu = false
                                 showMembershipDialog = true
                             }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (language.equals("fr", ignoreCase = true)) {
+                                        "Abonnement Waqf (PayPal)"
+                                    } else {
+                                        "Waqf Subscription (PayPal)"
+                                    }
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.VolunteerActivism,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                showProfileMenu = false
+                                onNavigateToWaqfSubscription()
+                            },
+                            modifier = Modifier.testTag("profile_menu_waqf_subscription")
                         )
                         DropdownMenuItem(
                             text = { Text("Portefeuille Chiffré (SQLCipher)") },
@@ -1718,6 +1743,18 @@ fun ProfileScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
+                                    }
+                                }
+                            }
+                        }
+                        if (hasMoreActivityLogs) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(onClick = { viewModel.loadMoreUserActivityLogs() }) {
+                                        Text(if (language.equals("fr", ignoreCase = true)) "Charger plus d'activités" else "Load more activity")
                                     }
                                 }
                             }

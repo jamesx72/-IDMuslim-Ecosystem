@@ -37,9 +37,18 @@ fun AdminDashboardScreen(viewModel: EventViewModel) {
     val events by viewModel.allEvents.collectAsState()
     val activityLogs by viewModel.activityLogs.collectAsState()
     val usersList by viewModel.usersList.collectAsState()
+    val hasMoreUsers by viewModel.hasMoreUsers.collectAsState()
 
-    LaunchedEffect(Unit) {
-        viewModel.loadAllUsers()
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf("Tous") }
+
+    LaunchedEffect(selectedFilter) {
+        val filterVerified = when (selectedFilter) {
+            "Vérifiés" -> true
+            "Non Vérifiés" -> false
+            else -> null
+        }
+        viewModel.loadAllUsers(filterVerified = filterVerified)
     }
 
     val chartEntryModel = remember(activityLogs) {
@@ -66,9 +75,6 @@ fun AdminDashboardScreen(viewModel: EventViewModel) {
     val totalEvents = events.size
     val totalRegistrations = events.sumOf { it.maxTickets - it.availableTickets }
     val totalRevenue = events.sumOf { (it.maxTickets - it.availableTickets) * it.price }
-
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf("Tous") }
 
     val filteredMembers = remember(searchQuery, selectedFilter, usersList) {
         usersList.filter { member ->
@@ -205,13 +211,26 @@ fun AdminDashboardScreen(viewModel: EventViewModel) {
                 }
             }
 
-            items(filteredMembers) { member ->
+            items(filteredMembers, key = { it.uid }) { member ->
                 MemberListItem(
                     member = member,
                     onToggle = { viewModel.toggleUserVerification(member.uid, member.isVerified) },
                     onEditId = { newId -> viewModel.updateUserIdNumber(member.uid, newId) },
                     onSuspendToggle = { viewModel.toggleUserSuspension(member.uid, member.isSuspended) }
                 )
+            }
+
+            if (hasMoreUsers) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OutlinedButton(onClick = { viewModel.loadMoreUsers() }) {
+                            Text("Charger plus de membres")
+                        }
+                    }
+                }
             }
             
             if (filteredMembers.isEmpty()) {

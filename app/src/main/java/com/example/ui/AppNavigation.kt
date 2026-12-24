@@ -82,6 +82,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object DocumentScanner : Screen("document_scanner", "Scanner un document", null)
     object DigitalWallet : Screen("digital_wallet", "Portefeuille Chiffré", Icons.Default.EnhancedEncryption)
     object DigitalIdQr : Screen("digital_id_qr", "Carte QR Sécurisée", Icons.Default.QrCode2)
+    object WaqfSubscription : Screen("waqf_subscription", "Abonnement Waqf", Icons.Default.VolunteerActivism)
     object EventDetail : Screen("event_detail/{eventId}", "Détails", null) {
         fun createRoute(eventId: Int) = "event_detail/$eventId"
     }
@@ -283,7 +284,16 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             },
                             onNavigateToDigitalIdQr = {
                                 navController.navigate(Screen.DigitalIdQr.route)
+                            },
+                            onNavigateToWaqfSubscription = {
+                                navController.navigate(Screen.WaqfSubscription.route)
                             }
+                        )
+                    }
+                    composable(Screen.WaqfSubscription.route) {
+                        com.example.ui.screens.WaqfSubscriptionScreen(
+                            viewModel = eventViewModel,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                     composable(Screen.DigitalIdQr.route) {
@@ -338,7 +348,8 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             viewModel = eventViewModel,
                             onNavigateBack = { navController.popBackStack() },
                             onNavigateToEditProfile = { navController.navigate(Screen.EditProfile.route) },
-                            onNavigateToDigitalWallet = { navController.navigate(Screen.DigitalWallet.route) }
+                            onNavigateToDigitalWallet = { navController.navigate(Screen.DigitalWallet.route) },
+                            onNavigateToWaqfSubscription = { navController.navigate(Screen.WaqfSubscription.route) }
                         )
                     }
                     composable(Screen.Events.route) {

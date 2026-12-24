@@ -1105,10 +1105,10 @@ async function upsertSubscriptionRecord(uid, subscriptionId, fields) {
     updatedAt: now,
     ...fields,
   };
-  await Promise.all([
-    db.collection("users").doc(uid).collection("subscriptions").doc(cleanSubId).set(payload, { merge: true }),
-    db.collection("paypal_subscriptions").doc(cleanSubId).set(payload, { merge: true }),
-  ]);
+  const batch = db.batch();
+  batch.set(db.collection("users").doc(uid).collection("subscriptions").doc(cleanSubId), payload, { merge: true });
+  batch.set(db.collection("paypal_subscriptions").doc(cleanSubId), payload, { merge: true });
+  await batch.commit();
 }
 
 /**
@@ -1743,52 +1743,73 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
             if (!keepPaidPeriod) {
               updatePayload.membershipTier = "STANDARD";
             }
-            await userRecord.ref.set(updatePayload, { merge: true });
+            const batch = db.batch();
+            batch.set(userRecord.ref, updatePayload, { merge: true });
             if (classified.subscriptionId) {
-              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+              const cleanSubId = String(classified.subscriptionId).trim();
+              const subPayload = {
+                uid: classified.userId,
+                subscriptionId: cleanSubId,
+                updatedAt: now,
                 status: newStatus,
                 paypalStatus: classified.eventType,
                 autoRenew: false,
-              });
+              };
+              batch.set(db.collection("users").doc(classified.userId).collection("subscriptions").doc(cleanSubId), subPayload, { merge: true });
+              batch.set(db.collection("paypal_subscriptions").doc(cleanSubId), subPayload, { merge: true });
             }
+            await batch.commit();
             break;
           }
 
           case "MARK_PAYMENT_DENIED": {
             // Out-of-order guard: never overwrite an already COMPLETED/SUCCEEDED/REFUNDED payment record with DENIED.
+            const now = Date.now();
+            let payRef = null;
             if (classified.transactionId) {
-              const payRef = userRecord.ref.collection("payments").doc(classified.transactionId);
+              payRef = userRecord.ref.collection("payments").doc(classified.transactionId);
               const paySnap = await payRef.get();
               const prevPayStatus = paySnap.exists ? String(paySnap.data()?.status || "").toUpperCase() : "";
               if (["COMPLETED", "SUCCEEDED", "REFUNDED"].includes(prevPayStatus)) {
                 outcome = "SKIPPED_OUT_OF_ORDER_DENIED";
                 break;
               }
-              await payRef.set({
+            }
+            const batch = db.batch();
+            if (payRef) {
+              batch.set(payRef, {
                 paymentId: classified.transactionId,
                 provider: "PAYPAL",
                 status: "DENIED",
-                timestamp: Date.now(),
+                timestamp: now,
               }, { merge: true });
             }
-            await userRecord.ref.set({
+            batch.set(userRecord.ref, {
               membershipStatus: "PAYMENT_FAILED",
               lastPaymentStatus: "DENIED",
               membershipAutoRenew: false,
-              updatedAt: Date.now(),
+              updatedAt: now,
             }, { merge: true });
             if (classified.subscriptionId) {
-              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+              const cleanSubId = String(classified.subscriptionId).trim();
+              const subPayload = {
+                uid: classified.userId,
+                subscriptionId: cleanSubId,
+                updatedAt: now,
                 status: "PAYMENT_FAILED",
                 lastTransactionId: classified.transactionId || null,
-              });
+              };
+              batch.set(db.collection("users").doc(classified.userId).collection("subscriptions").doc(cleanSubId), subPayload, { merge: true });
+              batch.set(db.collection("paypal_subscriptions").doc(cleanSubId), subPayload, { merge: true });
             }
+            await batch.commit();
             break;
           }
 
           case "MARK_PAYMENT_REFUNDED": {
             const now = Date.now();
-            await userRecord.ref.set({
+            const batch = db.batch();
+            batch.set(userRecord.ref, {
               membershipTier: "STANDARD",
               membershipStatus: "REFUNDED",
               membershipAutoRenew: false,
@@ -1796,7 +1817,7 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
               updatedAt: now,
             }, { merge: true });
             if (classified.transactionId) {
-              await userRecord.ref.collection("payments").doc(classified.transactionId).set({
+              batch.set(userRecord.ref.collection("payments").doc(classified.transactionId), {
                 paymentId: classified.transactionId,
                 provider: "PAYPAL",
                 status: "REFUNDED",
@@ -1806,7 +1827,7 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
               }, { merge: true });
             }
             if (classified.originalSaleId && classified.originalSaleId !== classified.transactionId) {
-              await userRecord.ref.collection("payments").doc(classified.originalSaleId).set({
+              batch.set(userRecord.ref.collection("payments").doc(classified.originalSaleId), {
                 paymentId: classified.originalSaleId,
                 provider: "PAYPAL",
                 status: "REFUNDED",
@@ -1816,11 +1837,18 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
               }, { merge: true });
             }
             if (classified.subscriptionId) {
-              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
+              const cleanSubId = String(classified.subscriptionId).trim();
+              const subPayload = {
+                uid: classified.userId,
+                subscriptionId: cleanSubId,
+                updatedAt: now,
                 status: "REFUNDED",
                 autoRenew: false,
-              });
+              };
+              batch.set(db.collection("users").doc(classified.userId).collection("subscriptions").doc(cleanSubId), subPayload, { merge: true });
+              batch.set(db.collection("paypal_subscriptions").doc(cleanSubId), subPayload, { merge: true });
             }
+            await batch.commit();
             break;
           }
 
@@ -1904,22 +1932,22 @@ exports.checkExpiredMembershipsCron = functions.pubsub
   .schedule("every 24 hours")
   .onRun(async () => {
     const now = Date.now();
-    const expiredSnap = await db
-      .collection("users")
-      .where("membershipStatus", "==", "ACTIVE")
-      .where("membershipExpiry", "<", now)
-      .get();
-
-    if (expiredSnap.empty) {
-      return null;
-    }
-
     const BATCH_LIMIT = 450;
-    const docs = expiredSnap.docs;
-    for (let i = 0; i < docs.length; i += BATCH_LIMIT) {
+    let totalTransitioned = 0;
+
+    // Process in bounded pages so large expiration spikes never exceed function memory.
+    while (true) {
+      const expiredSnap = await db
+        .collection("users")
+        .where("membershipStatus", "==", "ACTIVE")
+        .where("membershipExpiry", "<", now)
+        .limit(BATCH_LIMIT)
+        .get();
+
+      if (expiredSnap.empty) break;
+
       const batch = db.batch();
-      const slice = docs.slice(i, i + BATCH_LIMIT);
-      slice.forEach((doc) => {
+      expiredSnap.docs.forEach((doc) => {
         batch.update(doc.ref, {
           membershipStatus: "EXPIRED",
           membershipTier: "STANDARD",
@@ -1927,9 +1955,13 @@ exports.checkExpiredMembershipsCron = functions.pubsub
         });
       });
       await batch.commit();
+      totalTransitioned += expiredSnap.size;
+      if (expiredSnap.size < BATCH_LIMIT) break;
     }
 
-    console.log(`Transitioned ${docs.length} expired memberships to EXPIRED state.`);
+    if (totalTransitioned > 0) {
+      console.log(`Transitioned ${totalTransitioned} expired memberships to EXPIRED state.`);
+    }
     return null;
   });
 
@@ -2219,13 +2251,13 @@ exports.verifyMemberQrToken = functions.https.onCall(async (data, context) => {
     return { valid: false, reason: "REPLAY_LIMIT_REACHED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
   }
 
-  await tokenRef.update({
+  const batch = db.batch();
+  batch.update(tokenRef, {
     verificationCount: admin.firestore.FieldValue.increment(1),
     lastVerifiedAt: admin.firestore.FieldValue.serverTimestamp(),
     lastVerifierUid: context.auth.uid,
   });
-
-  await db.collection("verification_history").add({
+  batch.set(db.collection("verification_history").doc(), {
     tokenId,
     subjectUid: tokenData.uid,
     memberRef: tokenData.memberRef,
@@ -2234,6 +2266,7 @@ exports.verifyMemberQrToken = functions.https.onCall(async (data, context) => {
     membershipState: liveStates.membershipState,
     verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
+  await batch.commit();
 
   return {
     valid: true,
@@ -2262,7 +2295,14 @@ exports.revokeMemberCard = functions.https.onCall(async (data, context) => {
   const reason = String(data?.reason || "USER_OR_ADMIN_REVOCATION").replace(/[\r\n]+/g, " ").slice(0, 200);
   const now = Date.now();
 
-  await db.collection("users").doc(targetUid).set({
+  const activeTokens = await db.collection("verification_tokens")
+    .where("uid", "==", targetUid)
+    .where("revoked", "==", false)
+    .get();
+
+  const BATCH_LIMIT = 440;
+  const firstBatch = db.batch();
+  firstBatch.set(db.collection("users").doc(targetUid), {
     isRevoked: true,
     cardRevokedAt: now,
     revocationReason: reason,
@@ -2270,22 +2310,10 @@ exports.revokeMemberCard = functions.https.onCall(async (data, context) => {
     membershipState: "MEMBERSHIP_INACTIVE",
     updatedAt: now,
   }, { merge: true });
-
-  const activeTokens = await db.collection("verification_tokens")
-    .where("uid", "==", targetUid)
-    .where("revoked", "==", false)
-    .get();
-
-  const BATCH_LIMIT = 450;
-  for (let i = 0; i < activeTokens.docs.length; i += BATCH_LIMIT) {
-    const batch = db.batch();
-    activeTokens.docs.slice(i, i + BATCH_LIMIT).forEach((doc) => {
-      batch.update(doc.ref, { revoked: true, revokedAt: now, revokedBy: context.auth.uid });
-    });
-    await batch.commit();
-  }
-
-  await db.collection("admin_audit_logs").add({
+  activeTokens.docs.slice(0, BATCH_LIMIT).forEach((doc) => {
+    firstBatch.update(doc.ref, { revoked: true, revokedAt: now, revokedBy: context.auth.uid });
+  });
+  firstBatch.set(db.collection("admin_audit_logs").doc(), {
     action: "CARD_REVOKED",
     targetUid,
     actorUid: context.auth.uid,
@@ -2294,6 +2322,15 @@ exports.revokeMemberCard = functions.https.onCall(async (data, context) => {
     revokedTokensCount: activeTokens.size,
     timestamp: admin.firestore.FieldValue.serverTimestamp(),
   });
+  await firstBatch.commit();
+
+  for (let i = BATCH_LIMIT; i < activeTokens.docs.length; i += BATCH_LIMIT) {
+    const batch = db.batch();
+    activeTokens.docs.slice(i, i + BATCH_LIMIT).forEach((doc) => {
+      batch.update(doc.ref, { revoked: true, revokedAt: now, revokedBy: context.auth.uid });
+    });
+    await batch.commit();
+  }
 
   return { revoked: true, targetUid, revokedTokensCount: activeTokens.size };
 });
@@ -2321,13 +2358,13 @@ exports.setUserRole = functions.https.onCall(async (data, context) => {
     admin: newRole === "ADMIN" || newRole === "SUPER_ADMIN",
   });
 
-  await db.collection("users").doc(targetUid).set({
+  const roleBatch = db.batch();
+  roleBatch.set(db.collection("users").doc(targetUid), {
     role: newRole,
     isAdmin: newRole === "ADMIN" || newRole === "SUPER_ADMIN",
     updatedAt: Date.now(),
   }, { merge: true });
-
-  await db.collection("admin_audit_logs").add({
+  roleBatch.set(db.collection("admin_audit_logs").doc(), {
     action: "ROLE_UPDATED",
     targetUid,
     newRole,
@@ -2335,6 +2372,7 @@ exports.setUserRole = functions.https.onCall(async (data, context) => {
     actorRole: callerRole,
     timestamp: admin.firestore.FieldValue.serverTimestamp(),
   });
+  await roleBatch.commit();
 
   return { updated: true, targetUid, role: newRole };
 });
@@ -2418,15 +2456,16 @@ exports.cancelMySubscription = functions.https.onCall(async (_data, context) => 
   if (!keepPaidPeriod) {
     updatePayload.membershipTier = "STANDARD";
   }
-  await userRef.set(updatePayload, { merge: true });
-
-  await userRef.collection("activity_logs").add({
+  const cancelBatch = db.batch();
+  cancelBatch.set(userRef, updatePayload, { merge: true });
+  cancelBatch.set(userRef.collection("activity_logs").doc(), {
     action: "SUBSCRIPTION_CANCEL_REQUESTED",
     status: targetStatus,
     paypalCanceled,
     timestamp: now,
     source: "CLOUD_FUNCTION_SUBSCRIPTION_SYNC",
   });
+  await cancelBatch.commit();
 
   return {
     canceled: true,
@@ -2447,11 +2486,11 @@ exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => 
   delete profile.fcmToken;
 
   const [familySnap, docsSnap, paymentsSnap, waqfSnap, activitySnap] = await Promise.all([
-    userRef.collection("family_members").get(),
-    userRef.collection("documents").get(),
-    userRef.collection("payments").get(),
-    userRef.collection("waqf_donations").get(),
-    userRef.collection("activity_logs").limit(200).get(),
+    userRef.collection("family_members").limit(200).get(),
+    userRef.collection("documents").orderBy("uploadedAt", "desc").limit(500).get(),
+    userRef.collection("payments").limit(500).get(),
+    userRef.collection("waqf_donations").limit(500).get(),
+    userRef.collection("activity_logs").orderBy("timestamp", "desc").limit(200).get(),
   ]);
 
   return {
@@ -2474,7 +2513,18 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
   const uid = context.auth.uid;
   const userRef = db.collection("users").doc(uid);
 
-  const erasableSubcollections = ["documents", "family_members", "activity_logs", "room_backups", "private_profile", "subscriptions"];
+  const erasableSubcollections = [
+    "documents",
+    "family_members",
+    "familyMembers",
+    "settings",
+    "payout_settings",
+    "received_payments",
+    "activity_logs",
+    "room_backups",
+    "private_profile",
+    "subscriptions",
+  ];
   for (const sub of erasableSubcollections) {
     await deleteCollectionBatch(userRef.collection(sub));
   }
