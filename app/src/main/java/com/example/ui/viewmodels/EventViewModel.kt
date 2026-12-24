@@ -252,7 +252,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     // Pagination state & cursors (avoids unbounded collection reads)
     private val activityLogsPageSize = 25L
     private val usersPageSize = 25L
-    private val documentsPageSize = 50L
+    private val documentsPageSize = 25L
     private var lastActivityLogDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastUserDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastUserDocFilterVerified: Boolean? = null
@@ -660,7 +660,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .addOnSuccessListener { snapshot ->
                 val logs = snapshot.documents.mapNotNull { doc ->
                     val id = doc.id
-                    val timestamp = doc.getLong("timestamp") ?: 0L
+                    val timestamp = (doc.get("timestamp") as? Number)?.toLong() ?: 0L
                     val actionType = doc.getString("actionType") ?: doc.getString("action") ?: ""
                     val description = doc.getString("description") ?: doc.getString("details") ?: ""
                     val location = doc.getString("location") ?: "Lieu non spécifié"
@@ -688,7 +688,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .addOnSuccessListener { snapshot ->
                 val nextLogs = snapshot.documents.mapNotNull { doc ->
                     val id = doc.id
-                    val timestamp = doc.getLong("timestamp") ?: 0L
+                    val timestamp = (doc.get("timestamp") as? Number)?.toLong() ?: 0L
                     val actionType = doc.getString("actionType") ?: doc.getString("action") ?: ""
                     val description = doc.getString("description") ?: doc.getString("details") ?: ""
                     val location = doc.getString("location") ?: "Lieu non spécifié"
@@ -783,7 +783,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .set(data, com.google.firebase.firestore.SetOptions.merge())
             .addOnSuccessListener {
-                loadAllUsers()
+                // Update matching row in place instead of re-reading the entire users page.
+                _usersList.value = _usersList.value.map { user ->
+                    if (user.uid == uid) user.copy(isVerified = newStatus, membershipStatus = membershipStatus) else user
+                }
                 logActivity("ADMIN_TOGGLE_VERIFICATION", "Updated verification for $uid to $newStatus")
             }
             .addOnFailureListener { e ->
@@ -804,7 +807,17 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .set(data, com.google.firebase.firestore.SetOptions.merge())
             .addOnSuccessListener {
-                loadAllUsers()
+                _usersList.value = _usersList.value.map { user ->
+                    if (user.uid == uid) {
+                        user.copy(
+                            isSuspended = newSuspension,
+                            isVerified = false,
+                            membershipStatus = if (newSuspension) "SUSPENDED" else "UNVERIFIED"
+                        )
+                    } else {
+                        user
+                    }
+                }
                 val currentUser = FirebaseAuth.getInstance().currentUser
                 if (currentUser != null && currentUser.uid == uid) {
                     _isAccountSuspended.value = newSuspension
@@ -830,7 +843,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .set(data, com.google.firebase.firestore.SetOptions.merge())
             .addOnSuccessListener {
-                loadAllUsers()
+                _usersList.value = _usersList.value.map { user ->
+                    if (user.uid == uid) user.copy(idNumber = newIdNumber) else user
+                }
                 logActivity("ADMIN_UPDATE_ID_NUMBER", "Updated ID number for $uid to $newIdNumber")
             }
             .addOnFailureListener { e ->
@@ -1264,7 +1279,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     val rawUrl = doc.getString("url")
                     val name = if (rawName != null) cryptoManager.decrypt(rawName) ?: rawName else "Document"
                     val url = if (rawUrl != null) cryptoManager.decrypt(rawUrl) ?: rawUrl else ""
-                    val uploadedAt = doc.getLong("uploadedAt") ?: 0L
+                    val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
                     UserDocument(id, name, url, uploadedAt)
                 }
                 lastDocumentDoc = snapshot.documents.lastOrNull()
@@ -1293,6 +1308,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         familyMembersListenerRegistration?.remove()
         familyMembersListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("family_members")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
             .limit(50)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
@@ -1478,7 +1494,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     val rawUrl = doc.getString("url")
                     val name = if (rawName != null) cryptoManager.decrypt(rawName) ?: rawName else "Document"
                     val url = if (rawUrl != null) cryptoManager.decrypt(rawUrl) ?: rawUrl else ""
-                    val uploadedAt = doc.getLong("uploadedAt") ?: 0L
+                    val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
                     UserDocument(id, name, url, uploadedAt)
                 }
                 lastDocumentDoc = snapshot.documents.lastOrNull()
@@ -1519,7 +1535,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     val rawUrl = doc.getString("url")
                     val name = if (rawName != null) cryptoManager.decrypt(rawName) ?: rawName else "Document"
                     val url = if (rawUrl != null) cryptoManager.decrypt(rawUrl) ?: rawUrl else ""
-                    val uploadedAt = doc.getLong("uploadedAt") ?: 0L
+                    val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
                     UserDocument(id, name, url, uploadedAt)
                 }
                 lastDocumentDoc = snapshot.documents.lastOrNull() ?: lastDocumentDoc
@@ -1579,7 +1595,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                             .collection("documents").document(docId).set(data)
                             .addOnSuccessListener {
-                                loadUserDocuments()
+                                if (userDocsListenerRegistration == null || activeSyncUid != user.uid) {
+                                    loadUserDocuments()
+                                }
                                 onResult(true)
                             }
                             .addOnFailureListener { onResult(true) } // Saved locally in Room
@@ -1603,7 +1621,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("documents").document(docId).delete()
             .addOnSuccessListener {
-                loadUserDocuments()
+                if (userDocsListenerRegistration == null || activeSyncUid != user.uid) {
+                    loadUserDocuments()
+                }
                 onResult(true)
             }
             .addOnFailureListener { onResult(true) }
@@ -1956,15 +1976,23 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             val db = AppDatabase.getDatabase(getApplication())
             db.clearAllTables()
             launch(kotlinx.coroutines.Dispatchers.Main) {
-                loadProfileFromFirestore()
+                loadProfileFromFirestore(force = true)
                 syncVerificationStatusFromFirestore()
                 onComplete()
             }
         }
     }
 
-    fun loadProfileFromFirestore() {
+    fun loadProfileFromFirestore(force: Boolean = false) {
         val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
+        val hasActiveListeners = _isBackgroundSyncEnabled.value &&
+            activeSyncUid == user.uid &&
+            userDocListenerRegistration != null &&
+            privateIdentityListenerRegistration != null &&
+            privacySettingsListenerRegistration != null
+        if (!force && hasActiveListeners) {
+            return
+        }
         viewModelScope.launch {
             _isProfileLoading.value = true
             try {
@@ -2137,6 +2165,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("family_members")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
             .limit(50)
             .get()
             .addOnSuccessListener { snapshot ->
@@ -2534,6 +2563,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                 val jsonString = adapter.toJson(backupDump)
                 val encryptedBlob = cryptoManager.encryptOrThrow(jsonString)
+                if (encryptedBlob.toByteArray(Charsets.UTF_8).size > 950_000) {
+                    _backupStatusMessage.value = "⚠️ Sauvegarde trop volumineuse pour Firestore (limite 1 Mo). Exportez une sauvegarde locale chiffrée."
+                    _isBackingUp.value = false
+                    return@launch
+                }
 
                 val backupDoc = mapOf(
                     "backupTimestamp" to System.currentTimeMillis(),

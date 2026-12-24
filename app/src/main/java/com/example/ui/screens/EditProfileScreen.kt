@@ -512,6 +512,7 @@ fun EditProfileScreen(
             Spacer(modifier = Modifier.height(8.dp))
             
             val userDocs by viewModel.userDocuments.collectAsState()
+            val hasMoreDocs by viewModel.hasMoreDocuments.collectAsState()
             var isUploadingDoc by remember { mutableStateOf(false) }
             
             val docPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -559,6 +560,19 @@ fun EditProfileScreen(
                                 Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error)
                             }
                         }
+                    }
+                }
+                if (hasMoreDocs) {
+                    OutlinedButton(
+                        onClick = { viewModel.loadMoreUserDocuments() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(bottom = 8.dp)
+                            .testTag("load_more_documents_button")
+                    ) {
+                        Text("Charger plus de documents")
                     }
                 }
             }

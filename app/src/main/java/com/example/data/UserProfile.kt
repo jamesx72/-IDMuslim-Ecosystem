@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.annotation.Keep
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -31,6 +32,7 @@ import com.google.firebase.firestore.PropertyName
  * ```
  */
 
+@Keep
 @IgnoreExtraProperties
 data class PublicProfile(
     @DocumentId var uid: String = "",
@@ -59,6 +61,7 @@ data class PublicProfile(
 /**
  * Represents secure, verified metadata about the user's local community affiliation.
  */
+@Keep
 @IgnoreExtraProperties
 data class CommunityMetadata(
     var role: String = "MEMBER", // ADMIN, MODERATOR, MEMBER, GUEST
@@ -75,6 +78,7 @@ data class CommunityMetadata(
  * Collection Path: /users/{uid}/private_profile/identity
  * This data class models highly sensitive identification attributes.
  */
+@Keep
 @IgnoreExtraProperties
 data class PrivateIdentity(
     var dob: String = "",

@@ -1095,7 +1095,7 @@ async function fetchLivePayPalPlanPricing(planId) {
   return parsed;
 }
 
-async function upsertSubscriptionRecord(uid, subscriptionId, fields) {
+async function upsertSubscriptionRecord(uid, subscriptionId, fields, userUpdatePayload = null) {
   if (!uid || !subscriptionId) return;
   const cleanSubId = String(subscriptionId).trim();
   const now = Date.now();
@@ -1106,8 +1106,12 @@ async function upsertSubscriptionRecord(uid, subscriptionId, fields) {
     ...fields,
   };
   const batch = db.batch();
-  batch.set(db.collection("users").doc(uid).collection("subscriptions").doc(cleanSubId), payload, { merge: true });
+  const userRef = db.collection("users").doc(uid);
+  batch.set(userRef.collection("subscriptions").doc(cleanSubId), payload, { merge: true });
   batch.set(db.collection("paypal_subscriptions").doc(cleanSubId), payload, { merge: true });
+  if (userUpdatePayload && Object.keys(userUpdatePayload).length > 0) {
+    batch.set(userRef, userUpdatePayload, { merge: true });
+  }
   await batch.commit();
 }
 
@@ -1265,26 +1269,29 @@ exports.createPayPalSubscription = functions.https.onCall(async (data, context) 
     }
 
     const now = Date.now();
-    await upsertSubscriptionRecord(uid, subscriptionId, {
-      planId,
-      type: "WAQF_ANNUAL",
-      tier: "WAQF_PATRON",
-      billingCycle: "ANNUAL",
-      trackingId,
-      currency: planDetails?.currency || null,
-      amount: planDetails?.amountNum || null,
-      status: String(subData.status || "APPROVAL_PENDING").toUpperCase(),
-      customId,
-      environment: paypalEnvironment,
-      createdAt: now,
-    });
-
-    await db.collection("users").doc(uid).set({
-      paypalSubscriptionId: subscriptionId,
-      paypalPlanId: planId,
-      paypalSubscriptionStatus: "APPROVAL_PENDING",
-      updatedAt: now,
-    }, { merge: true });
+    await upsertSubscriptionRecord(
+      uid,
+      subscriptionId,
+      {
+        planId,
+        type: "WAQF_ANNUAL",
+        tier: "WAQF_PATRON",
+        billingCycle: "ANNUAL",
+        trackingId,
+        currency: planDetails?.currency || null,
+        amount: planDetails?.amountNum || null,
+        status: String(subData.status || "APPROVAL_PENDING").toUpperCase(),
+        customId,
+        environment: paypalEnvironment,
+        createdAt: now,
+      },
+      {
+        paypalSubscriptionId: subscriptionId,
+        paypalPlanId: planId,
+        paypalSubscriptionStatus: "APPROVAL_PENDING",
+        updatedAt: now,
+      }
+    );
 
     return {
       subscriptionId,
@@ -1471,32 +1478,9 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
     }
 
     const lastVerifiedAt = Date.now();
-    await upsertSubscriptionRecord(uid, subscriptionId, {
-      planId: evaluation.planId,
-      type: evaluation.subscriptionType,
-      tier: evaluation.tier,
-      billingCycle: evaluation.billingCycle,
-      trackingId: evaluation.trackingId,
-      customId: String(subData.custom_id || "").trim() || storedRecord?.customId || null,
-      status: effectiveStatus,
-      paypalStatus: evaluation.paypalStatus,
-      paymentConfirmed,
-      refunded: evaluation.refunded,
-      priceMismatch: evaluation.priceMismatch,
-      transactionsUnavailable: evaluation.transactionsUnavailable,
-      autoRenew,
-      currency: evaluation.planCurrency,
-      amount: evaluation.planAmount,
-      lastPaymentAmount: evaluation.txAmount,
-      lastPaymentCurrency: evaluation.txCurrency,
-      nextRenewalTimestamp: expiryTimestamp,
-      lastTransactionId: evaluation.transactionId,
-      lastVerifiedAt,
-    });
-
-    const userRef = db.collection("users").doc(uid);
+    let userUpdatePayload = null;
     if (evaluation.userAction === "EXPIRE") {
-      await userRef.set({
+      userUpdatePayload = {
         membershipTier: "STANDARD",
         membershipStatus: "EXPIRED",
         membershipAutoRenew: false,
@@ -1504,27 +1488,27 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
         paypalPlanId: evaluation.planId,
         paypalSubscriptionStatus: evaluation.paypalStatus,
         updatedAt: lastVerifiedAt,
-      }, { merge: true });
+      };
     } else if (evaluation.userAction === "CANCEL_AT_PERIOD_END") {
-      await userRef.set({
+      userUpdatePayload = {
         membershipStatus: "CANCELED_AT_PERIOD_END",
         membershipAutoRenew: false,
         paypalSubscriptionId: subscriptionId,
         paypalPlanId: evaluation.planId,
         paypalSubscriptionStatus: evaluation.paypalStatus,
         updatedAt: lastVerifiedAt,
-      }, { merge: true });
+      };
     } else if (evaluation.userAction === "SUSPEND") {
-      await userRef.set({
+      userUpdatePayload = {
         membershipStatus: "SUSPENDED",
         membershipAutoRenew: false,
         paypalSubscriptionId: subscriptionId,
         paypalPlanId: evaluation.planId,
         paypalSubscriptionStatus: evaluation.paypalStatus,
         updatedAt: lastVerifiedAt,
-      }, { merge: true });
+      };
     } else if (evaluation.userAction === "REFUND") {
-      await userRef.set({
+      userUpdatePayload = {
         membershipTier: "STANDARD",
         membershipStatus: "REFUNDED",
         membershipAutoRenew: false,
@@ -1532,15 +1516,43 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
         paypalPlanId: evaluation.planId,
         paypalSubscriptionStatus: "REFUNDED",
         updatedAt: lastVerifiedAt,
-      }, { merge: true });
+      };
     } else if (!paymentConfirmed) {
-      await userRef.set({
+      userUpdatePayload = {
         paypalSubscriptionId: subscriptionId,
         paypalPlanId: evaluation.planId,
         paypalSubscriptionStatus: effectiveStatus,
         updatedAt: lastVerifiedAt,
-      }, { merge: true });
+      };
     }
+
+    await upsertSubscriptionRecord(
+      uid,
+      subscriptionId,
+      {
+        planId: evaluation.planId,
+        type: evaluation.subscriptionType,
+        tier: evaluation.tier,
+        billingCycle: evaluation.billingCycle,
+        trackingId: evaluation.trackingId,
+        customId: String(subData.custom_id || "").trim() || storedRecord?.customId || null,
+        status: effectiveStatus,
+        paypalStatus: evaluation.paypalStatus,
+        paymentConfirmed,
+        refunded: evaluation.refunded,
+        priceMismatch: evaluation.priceMismatch,
+        transactionsUnavailable: evaluation.transactionsUnavailable,
+        autoRenew,
+        currency: evaluation.planCurrency,
+        amount: evaluation.planAmount,
+        lastPaymentAmount: evaluation.txAmount,
+        lastPaymentCurrency: evaluation.txCurrency,
+        nextRenewalTimestamp: expiryTimestamp,
+        lastTransactionId: evaluation.transactionId,
+        lastVerifiedAt,
+      },
+      userUpdatePayload
+    );
 
     let verificationMessage = null;
     if (evaluation.priceMismatch) {
@@ -1671,21 +1683,28 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
               outcome = "SKIPPED_OUT_OF_ORDER_ACTIVATED";
               break;
             }
-            await userRecord.ref.set({
+            const userActivationPayload = {
               paypalSubscriptionId: classified.subscriptionId || null,
               paypalSubscriptionStatus: "ACTIVATED_AWAITING_PAYMENT",
               ...(classified.planId ? { paypalPlanId: classified.planId } : {}),
               updatedAt: Date.now(),
-            }, { merge: true });
+            };
             if (classified.subscriptionId) {
-              await upsertSubscriptionRecord(classified.userId, classified.subscriptionId, {
-                planId: classified.planId || null,
-                type: classified.subscriptionType || "WAQF_ANNUAL",
-                trackingId: classified.trackingId || null,
-                status: "ACTIVATED_AWAITING_PAYMENT",
-                paypalStatus: "ACTIVE",
-                ...(nextMs && Number.isFinite(nextMs) ? { nextRenewalTimestamp: nextMs } : {}),
-              });
+              await upsertSubscriptionRecord(
+                classified.userId,
+                classified.subscriptionId,
+                {
+                  planId: classified.planId || null,
+                  type: classified.subscriptionType || "WAQF_ANNUAL",
+                  trackingId: classified.trackingId || null,
+                  status: "ACTIVATED_AWAITING_PAYMENT",
+                  paypalStatus: "ACTIVE",
+                  ...(nextMs && Number.isFinite(nextMs) ? { nextRenewalTimestamp: nextMs } : {}),
+                },
+                userActivationPayload
+              );
+            } else {
+              await userRecord.ref.set(userActivationPayload, { merge: true });
             }
             break;
           }
@@ -1940,6 +1959,7 @@ exports.checkExpiredMembershipsCron = functions.pubsub
       const expiredSnap = await db
         .collection("users")
         .where("membershipStatus", "==", "ACTIVE")
+        .where("membershipExpiry", ">", 0)
         .where("membershipExpiry", "<", now)
         .limit(BATCH_LIMIT)
         .get();
@@ -2485,11 +2505,12 @@ exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => 
   const profile = userSnap.exists ? (userSnap.data() || {}) : {};
   delete profile.fcmToken;
 
-  const [familySnap, docsSnap, paymentsSnap, waqfSnap, activitySnap] = await Promise.all([
-    userRef.collection("family_members").limit(200).get(),
+  const [familySnap, docsSnap, paymentsSnap, waqfSnap, subscriptionsSnap, activitySnap] = await Promise.all([
+    userRef.collection("family_members").orderBy("createdAt", "desc").limit(200).get(),
     userRef.collection("documents").orderBy("uploadedAt", "desc").limit(500).get(),
     userRef.collection("payments").limit(500).get(),
     userRef.collection("waqf_donations").limit(500).get(),
+    userRef.collection("subscriptions").orderBy("updatedAt", "desc").limit(100).get(),
     userRef.collection("activity_logs").orderBy("timestamp", "desc").limit(200).get(),
   ]);
 
@@ -2501,6 +2522,7 @@ exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => 
     documentsMetadata: docsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     payments: paymentsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     waqfDonations: waqfSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    subscriptions: subscriptionsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     recentActivityLogs: activitySnap.docs.map((d) => ({ id: d.id, ...d.data() })),
   };
 });

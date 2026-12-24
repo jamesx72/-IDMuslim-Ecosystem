@@ -78,13 +78,12 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
-                    && !request.resource.data.keys().hasAny(protectedUserFields())
-                    && (!('membershipTier' in request.resource.data) ||
-                        request.resource.data.membershipTier == 'STANDARD');
+                    && !request.resource.data.keys().hasAny(protectedUserFields());
 
       allow update: if isAdmin() || (
         isOwner(userId)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields())
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
       );
 
       allow delete: if isOwner(userId) || isSuperAdmin();
@@ -113,17 +112,26 @@ service cloud.firestore {
 
       // Encrypted private identity fields (strictly owner-only)
       match /private_profile/{docId} {
-        allow read, write: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.keys().size() <= 20
+                              && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
       }
 
       // User privacy & app settings (strictly owner-only)
       match /settings/{settingId} {
-        allow read, write: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.keys().size() <= 30
+                              && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
       }
 
       // User payout configuration (strictly owner-only)
       match /payout_settings/{docId} {
-        allow read, write: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.keys().size() <= 30
+                              && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
       }
 
       // User-recorded received payment ledger entries (strictly owner-only)
@@ -140,18 +148,38 @@ service cloud.firestore {
 
       // User's Family Pack Sub-identities (canonical snake_case path, strictly owner-only)
       match /family_members/{memberId} {
-        allow read, write: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.keys().size() <= 10
+                              && (!('fullName' in request.resource.data) ||
+                                  (request.resource.data.fullName is string && request.resource.data.fullName.size() <= 512))
+                              && (!('dateOfBirth' in request.resource.data) ||
+                                  (request.resource.data.dateOfBirth is string && request.resource.data.dateOfBirth.size() <= 512))
+                              && (!('relation' in request.resource.data) ||
+                                  (request.resource.data.relation is string && request.resource.data.relation.size() <= 512))
+                              && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
       }
 
-      // Encrypted Room DB backups (strictly owner-only)
+      // Encrypted Room DB backups (strictly owner-only, bounded under Firestore 1 MiB limit)
       match /room_backups/{backupId} {
-        allow read, write: if isOwner(userId);
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+                              && request.resource.data.encryptedJsonBlob is string
+                              && request.resource.data.encryptedJsonBlob.size() > 0
+                              && request.resource.data.encryptedJsonBlob.size() <= 950000
+                              && (!('recordsCount' in request.resource.data) ||
+                                  (request.resource.data.recordsCount is number && request.resource.data.recordsCount >= 0));
       }
 
       // User's Digital Passports / Encrypted Certificates & Vault Files (strictly owner-only)
       match /documents/{docId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
+          && request.resource.data.keys().size() <= 20
+          && (!('name' in request.resource.data) ||
+              (request.resource.data.name is string && request.resource.data.name.size() <= 512))
+          && (!('url' in request.resource.data) ||
+              (request.resource.data.url is string && request.resource.data.url.size() <= 2048))
           && (!('encryptedSizeBytes' in request.resource.data) ||
               (request.resource.data.encryptedSizeBytes is number &&
                request.resource.data.encryptedSizeBytes > 0 &&
@@ -231,11 +259,21 @@ service cloud.firestore {
     match /mosques/{mosqueId} {
       allow read: if true;
       allow create: if isAuthenticated()
-                    && request.resource.data.createdBy == request.auth.uid;
+                    && request.resource.data.createdBy == request.auth.uid
+                    && request.resource.data.keys().size() <= 30
+                    && (!('name' in request.resource.data) ||
+                        (request.resource.data.name is string && request.resource.data.name.size() <= 300))
+                    && (!('address' in request.resource.data) ||
+                        (request.resource.data.address is string && request.resource.data.address.size() <= 300));
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.createdBy == request.auth.uid
         && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.keys().size() <= 30
+        && (!('name' in request.resource.data) ||
+            (request.resource.data.name is string && request.resource.data.name.size() <= 300))
+        && (!('address' in request.resource.data) ||
+            (request.resource.data.address is string && request.resource.data.address.size() <= 300))
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.createdBy == request.auth.uid
@@ -246,11 +284,14 @@ service cloud.firestore {
     match /emergency_declarations/{declId} {
       allow read: if isModerator() || (resource != null && isOwner(resource.data.userId));
       allow create: if isAuthenticated()
-                    && request.resource.data.userId == request.auth.uid;
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.keys().size() <= 20
+                    && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
         && request.resource.data.userId == resource.data.userId
+        && request.resource.data.keys().size() <= 20
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.userId == request.auth.uid
@@ -262,7 +303,11 @@ service cloud.firestore {
       allow read: if isAdmin() || (resource != null && isOwner(resource.data.userId));
       allow create: if isAuthenticated()
                     && request.resource.data.userId == request.auth.uid
-                    && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
+                    && request.resource.data.keys().size() <= 10
+                    && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING')
+                    && (!('documentUrl' in request.resource.data) ||
+                        (request.resource.data.documentUrl is string && request.resource.data.documentUrl.size() <= 2048))
+                    && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
       allow update, delete: if isAdmin();
     }
 
@@ -271,7 +316,12 @@ service cloud.firestore {
       allow read: if isModerator() || (resource != null && isOwner(resource.data.reporterUid));
       allow create: if isAuthenticated()
                     && request.resource.data.reporterUid == request.auth.uid
-                    && request.resource.data.status == 'OPEN';
+                    && request.resource.data.status == 'OPEN'
+                    && request.resource.data.keys().size() <= 15
+                    && (!('reason' in request.resource.data) ||
+                        (request.resource.data.reason is string && request.resource.data.reason.size() <= 1000))
+                    && (!('details' in request.resource.data) ||
+                        (request.resource.data.details is string && request.resource.data.details.size() <= 1000));
       allow update, delete: if isModerator();
     }
 
