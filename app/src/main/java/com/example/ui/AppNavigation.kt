@@ -77,6 +77,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object Admin : Screen("admin", "Admin", Icons.Default.AdminPanelSettings)
     object Settings : Screen("settings", "Paramètres", Icons.Default.Settings)
     object Qibla : Screen("qibla", "Qibla", Icons.Default.Explore)
+    object Tasbih : Screen("tasbih", "Tasbih", Icons.Default.TouchApp)
     object CreateEvent : Screen("create_event", "Créer un événement", null)
     object EditProfile : Screen("edit_profile", "Modifier le Profil", null)
     object DocumentScanner : Screen("document_scanner", "Scanner un document", null)
@@ -287,6 +288,9 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             },
                             onNavigateToWaqfSubscription = {
                                 navController.navigate(Screen.WaqfSubscription.route)
+                            },
+                            onNavigateToTasbih = {
+                                navController.navigate(Screen.Tasbih.route)
                             }
                         )
                     }
@@ -313,6 +317,13 @@ fun IDMuslimApp(startRoute: String = "auth") {
                     composable(Screen.Qibla.route) {
                         com.example.ui.screens.QiblaCompassScreen(
                             viewModel = eventViewModel,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.Tasbih.route) {
+                        val lang by eventViewModel.language.collectAsState()
+                        com.example.ui.screens.TasbihScreen(
+                            language = lang,
                             onNavigateBack = { navController.popBackStack() }
                         )
                     }

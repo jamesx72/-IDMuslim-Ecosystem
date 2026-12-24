@@ -44,6 +44,8 @@ service cloud.firestore {
         'revocationReason',
         'isSuspended',
         'suspensionReason',
+        'status',
+        'accountStatus',
         'adminAuditLog',
         'isAdmin',
         'role',
@@ -74,16 +76,55 @@ service cloud.firestore {
       ];
     }
 
+    function validOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function validOptionalNumber(data, field) {
+      return !(field in data) || data[field] is number;
+    }
+
+    function validChangedOptionalString(field, maxLen) {
+      return !(field in request.resource.data.diff(resource.data).affectedKeys())
+        || validOptionalString(request.resource.data, field, maxLen);
+    }
+
+    function validChangedOptionalNumber(field) {
+      return !(field in request.resource.data.diff(resource.data).affectedKeys())
+        || validOptionalNumber(request.resource.data, field);
+    }
+
     // 1. User Profiles & Digital Identity Documents
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
-                    && !request.resource.data.keys().hasAny(protectedUserFields());
+                    && request.resource.data.keys().size() <= 60
+                    && !request.resource.data.keys().hasAny(protectedUserFields())
+                    && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
+                    && validOptionalString(request.resource.data, 'fullName', 200)
+                    && validOptionalString(request.resource.data, 'email', 320)
+                    && validOptionalString(request.resource.data, 'community', 200)
+                    && validOptionalString(request.resource.data, 'avatarUrl', 2048)
+                    && validOptionalString(request.resource.data, 'idNumber', 100)
+                    && validOptionalString(request.resource.data, 'fcmToken', 512)
+                    && validOptionalString(request.resource.data, 'expiryDate', 64)
+                    && validOptionalNumber(request.resource.data, 'createdAt')
+                    && validOptionalNumber(request.resource.data, 'updatedAt');
 
       allow update: if isAdmin() || (
         isOwner(userId)
+        && request.resource.data.keys().size() <= 60
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields())
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        && (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid)
+        && validChangedOptionalString('fullName', 200)
+        && validChangedOptionalString('email', 320)
+        && validChangedOptionalString('community', 200)
+        && validChangedOptionalString('avatarUrl', 2048)
+        && validChangedOptionalString('idNumber', 100)
+        && validChangedOptionalString('fcmToken', 512)
+        && validChangedOptionalString('expiryDate', 64)
+        && validChangedOptionalNumber('updatedAt')
       );
 
       allow delete: if isOwner(userId) || isSuperAdmin();
@@ -99,13 +140,18 @@ service cloud.firestore {
         allow read: if isOwner(userId) || isAdmin();
         allow create: if isAdmin() || (
           isOwner(userId)
+          && request.resource.data.keys().size() <= 15
           && (!('source' in request.resource.data) ||
-              !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC']))
-          && (!('timestamp' in request.resource.data) || request.resource.data.timestamp is number)
-          && (!('actionType' in request.resource.data) ||
-              (request.resource.data.actionType is string && request.resource.data.actionType.size() <= 100))
-          && (!('description' in request.resource.data) ||
-              (request.resource.data.description is string && request.resource.data.description.size() <= 1000))
+              (request.resource.data.source is string
+               && request.resource.data.source.size() <= 100
+               && !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC'])))
+          && validOptionalNumber(request.resource.data, 'timestamp')
+          && validOptionalString(request.resource.data, 'actionType', 100)
+          && validOptionalString(request.resource.data, 'description', 1000)
+          && validOptionalString(request.resource.data, 'action', 100)
+          && validOptionalString(request.resource.data, 'details', 1000)
+          && validOptionalString(request.resource.data, 'location', 200)
+          && validOptionalString(request.resource.data, 'status', 64)
         );
         allow update, delete: if isAdmin();
       }
@@ -115,7 +161,15 @@ service cloud.firestore {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
                               && request.resource.data.keys().size() <= 20
-                              && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
+                              && validOptionalString(request.resource.data, 'dob', 512)
+                              && validOptionalString(request.resource.data, 'residency', 512)
+                              && validOptionalString(request.resource.data, 'passportNumber', 512)
+                              && validOptionalString(request.resource.data, 'licenseNumber', 512)
+                              && validOptionalString(request.resource.data, 'docType', 512)
+                              && validOptionalString(request.resource.data, 'docNumber', 512)
+                              && validOptionalString(request.resource.data, 'issuingCountry', 512)
+                              && validOptionalString(request.resource.data, 'expiryDate', 512)
+                              && validOptionalNumber(request.resource.data, 'updatedAt');
       }
 
       // User privacy & app settings (strictly owner-only)
@@ -138,12 +192,21 @@ service cloud.firestore {
       match /received_payments/{paymentId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
+                              && request.resource.data.keys().size() <= 15
                               && request.resource.data.amount is number
                               && request.resource.data.amount > 0
+                              && request.resource.data.amount <= 10000000
                               && request.resource.data.currency is string
                               && request.resource.data.currency.size() <= 8
-                              && (!('status' in request.resource.data) ||
-                                  (request.resource.data.status is string && request.resource.data.status.size() <= 40));
+                              && validOptionalString(request.resource.data, 'id', 128)
+                              && validOptionalString(request.resource.data, 'payerName', 200)
+                              && validOptionalString(request.resource.data, 'motive', 200)
+                              && validOptionalString(request.resource.data, 'paymentMethod', 64)
+                              && validOptionalString(request.resource.data, 'referenceCode', 128)
+                              && validOptionalString(request.resource.data, 'status', 40)
+                              && validOptionalNumber(request.resource.data, 'timestamp')
+                              && (!('taxReceiptEligible' in request.resource.data) ||
+                                  request.resource.data.taxReceiptEligible is bool);
       }
 
       // User's Family Pack Sub-identities (canonical snake_case path, strictly owner-only)
@@ -151,22 +214,25 @@ service cloud.firestore {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
                               && request.resource.data.keys().size() <= 10
-                              && (!('fullName' in request.resource.data) ||
-                                  (request.resource.data.fullName is string && request.resource.data.fullName.size() <= 512))
-                              && (!('dateOfBirth' in request.resource.data) ||
-                                  (request.resource.data.dateOfBirth is string && request.resource.data.dateOfBirth.size() <= 512))
-                              && (!('relation' in request.resource.data) ||
-                                  (request.resource.data.relation is string && request.resource.data.relation.size() <= 512))
-                              && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
+                              && validOptionalString(request.resource.data, 'id', 128)
+                              && validOptionalString(request.resource.data, 'fullName', 512)
+                              && validOptionalString(request.resource.data, 'dateOfBirth', 512)
+                              && validOptionalString(request.resource.data, 'relation', 512)
+                              && validOptionalNumber(request.resource.data, 'createdAt');
       }
 
       // Encrypted Room DB backups (strictly owner-only, bounded under Firestore 1 MiB limit)
       match /room_backups/{backupId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
+                              && request.resource.data.keys().size() <= 10
                               && request.resource.data.encryptedJsonBlob is string
                               && request.resource.data.encryptedJsonBlob.size() > 0
                               && request.resource.data.encryptedJsonBlob.size() <= 950000
+                              && validOptionalNumber(request.resource.data, 'backupTimestamp')
+                              && validOptionalString(request.resource.data, 'backupDate', 64)
+                              && validOptionalString(request.resource.data, 'encryptedWith', 100)
+                              && validOptionalString(request.resource.data, 'appVersion', 32)
                               && (!('recordsCount' in request.resource.data) ||
                                   (request.resource.data.recordsCount is number && request.resource.data.recordsCount >= 0));
       }
@@ -176,14 +242,21 @@ service cloud.firestore {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
           && request.resource.data.keys().size() <= 20
-          && (!('name' in request.resource.data) ||
-              (request.resource.data.name is string && request.resource.data.name.size() <= 512))
-          && (!('url' in request.resource.data) ||
-              (request.resource.data.url is string && request.resource.data.url.size() <= 2048))
+          && validOptionalString(request.resource.data, 'name', 512)
+          && validOptionalString(request.resource.data, 'url', 2048)
+          && validOptionalString(request.resource.data, 'storagePath', 512)
+          && validOptionalString(request.resource.data, 'docType', 100)
+          && validOptionalString(request.resource.data, 'eccAlgorithm', 64)
+          && validOptionalString(request.resource.data, 'eccFingerprint', 256)
+          && validOptionalString(request.resource.data, 'sha256PlaintextHex', 128)
+          && validOptionalString(request.resource.data, 'sha256CiphertextHex', 128)
+          && validOptionalString(request.resource.data, 'ecdsaSignatureBase64', 1024)
+          && validOptionalString(request.resource.data, 'status', 40)
           && (!('encryptedSizeBytes' in request.resource.data) ||
               (request.resource.data.encryptedSizeBytes is number &&
                request.resource.data.encryptedSizeBytes > 0 &&
                request.resource.data.encryptedSizeBytes <= 16777216))
+          && validOptionalNumber(request.resource.data, 'uploadedAt')
           && (!('mimeType' in request.resource.data) ||
               (request.resource.data.mimeType is string &&
                (request.resource.data.mimeType == 'application/pdf' ||
@@ -241,9 +314,12 @@ service cloud.firestore {
         (resource != null && resource.data.userId == request.auth.uid) || isAdmin()
       );
       allow create: if isAuthenticated()
+                    && request.resource.data.keys().size() <= 20
                     && request.resource.data.userId == request.auth.uid
                     && request.resource.data.amount is number
                     && request.resource.data.amount > 0
+                    && request.resource.data.amount <= 1000000
+                    && validOptionalString(request.resource.data, 'currency', 8)
                     && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
       allow update: if isAdmin() || (
         isAuthenticated()
@@ -286,12 +362,19 @@ service cloud.firestore {
       allow create: if isAuthenticated()
                     && request.resource.data.userId == request.auth.uid
                     && request.resource.data.keys().size() <= 20
-                    && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
+                    && validOptionalNumber(request.resource.data, 'createdAt')
+                    && validOptionalString(request.resource.data, 'status', 40)
+                    && validOptionalString(request.resource.data, 'message', 2000)
+                    && validOptionalString(request.resource.data, 'location', 300);
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.keys().size() <= 20
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        && validChangedOptionalString('status', 40)
+        && validChangedOptionalString('message', 2000)
+        && validChangedOptionalString('location', 300)
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.userId == request.auth.uid

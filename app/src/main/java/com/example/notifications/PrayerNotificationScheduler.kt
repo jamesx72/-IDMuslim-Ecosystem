@@ -34,6 +34,10 @@ object PrayerNotificationScheduler {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
         prayers.forEachIndexed { index, (name, timeStr) ->
+            if (!sessionManager.isPrayerAlertEnabled(name)) {
+                cancelPrayerNotification(context, alarmManager, index)
+                return@forEachIndexed
+            }
             try {
                 // Parse timeStr like "05:12" or "05:12 (CEST)"
                 val cleanTime = timeStr.split(" ")[0].trim()
@@ -120,30 +124,32 @@ object PrayerNotificationScheduler {
     fun cancelAllPrayerNotifications(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         for (i in 0..4) {
-            // Main prayer intent
-            val intent = Intent(context, PrayerNotificationReceiver::class.java)
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                i + 100,
-                intent,
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-            )
-            if (pendingIntent != null) {
-                alarmManager.cancel(pendingIntent)
-                pendingIntent.cancel()
-            }
+            cancelPrayerNotification(context, alarmManager, i)
+        }
+    }
 
-            // Pre-prayer reminder intent
-            val prePendingIntent = PendingIntent.getBroadcast(
-                context,
-                i + 600,
-                intent,
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-            )
-            if (prePendingIntent != null) {
-                alarmManager.cancel(prePendingIntent)
-                prePendingIntent.cancel()
-            }
+    private fun cancelPrayerNotification(context: Context, alarmManager: AlarmManager, index: Int) {
+        val intent = Intent(context, PrayerNotificationReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            index + 100,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+
+        val prePendingIntent = PendingIntent.getBroadcast(
+            context,
+            index + 600,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (prePendingIntent != null) {
+            alarmManager.cancel(prePendingIntent)
+            prePendingIntent.cancel()
         }
     }
 }

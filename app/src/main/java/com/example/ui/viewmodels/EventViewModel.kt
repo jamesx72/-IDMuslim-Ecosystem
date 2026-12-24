@@ -253,10 +253,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val activityLogsPageSize = 25L
     private val usersPageSize = 25L
     private val documentsPageSize = 25L
+    private val familyMembersPageSize = 25L
     private var lastActivityLogDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastUserDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastUserDocFilterVerified: Boolean? = null
     private var lastDocumentDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+    private var lastFamilyMemberDoc: com.google.firebase.firestore.DocumentSnapshot? = null
 
     private val _hasMoreActivityLogs = MutableStateFlow(false)
     val hasMoreActivityLogs: StateFlow<Boolean> = _hasMoreActivityLogs.asStateFlow()
@@ -266,6 +268,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hasMoreDocuments = MutableStateFlow(false)
     val hasMoreDocuments: StateFlow<Boolean> = _hasMoreDocuments.asStateFlow()
+
+    private val _hasMoreFamilyMembers = MutableStateFlow(false)
+    val hasMoreFamilyMembers: StateFlow<Boolean> = _hasMoreFamilyMembers.asStateFlow()
 
     private val _lastBackgroundSyncTime = MutableStateFlow<Long>(com.example.network.ApiClient.getSessionManager().getLastSyncTime())
     val lastBackgroundSyncTime: StateFlow<Long> = _lastBackgroundSyncTime.asStateFlow()
@@ -780,14 +785,26 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             "membershipStatus" to membershipStatus,
             "verificationStatus" to (if (newStatus) "VERIFIED" else "UNVERIFIED")
         )
-        FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
-            .set(data, com.google.firebase.firestore.SetOptions.merge())
+        val db = FirebaseHelper.getFirestore(getApplication())
+        val batch = db.batch()
+        batch.set(
+            db.collection("users").document(uid),
+            data,
+            com.google.firebase.firestore.SetOptions.merge()
+        )
+        val logEntry = stageBatchedActivityLog(
+            db = db,
+            batch = batch,
+            actionType = "ADMIN_TOGGLE_VERIFICATION",
+            description = "Updated verification for $uid to $newStatus"
+        )
+        batch.commit()
             .addOnSuccessListener {
                 // Update matching row in place instead of re-reading the entire users page.
                 _usersList.value = _usersList.value.map { user ->
                     if (user.uid == uid) user.copy(isVerified = newStatus, membershipStatus = membershipStatus) else user
                 }
-                logActivity("ADMIN_TOGGLE_VERIFICATION", "Updated verification for $uid to $newStatus")
+                persistLocalActivityLog(logEntry)
             }
             .addOnFailureListener { e ->
                 android.util.Log.w("EventViewModel", "Admin verification update rejected: ${e.message}")
@@ -804,8 +821,20 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             "membershipStatus" to if (newSuspension) "SUSPENDED" else "UNVERIFIED",
             "isVerified" to false
         )
-        FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
-            .set(data, com.google.firebase.firestore.SetOptions.merge())
+        val db = FirebaseHelper.getFirestore(getApplication())
+        val batch = db.batch()
+        batch.set(
+            db.collection("users").document(uid),
+            data,
+            com.google.firebase.firestore.SetOptions.merge()
+        )
+        val logEntry = stageBatchedActivityLog(
+            db = db,
+            batch = batch,
+            actionType = "ADMIN_TOGGLE_SUSPENSION",
+            description = "Updated suspension for $uid to $newSuspension"
+        )
+        batch.commit()
             .addOnSuccessListener {
                 _usersList.value = _usersList.value.map { user ->
                     if (user.uid == uid) {
@@ -829,7 +858,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         com.example.network.ApiClient.getSessionManager().saveVerificationStatus("SUSPENDED")
                     }
                 }
-                logActivity("ADMIN_TOGGLE_SUSPENSION", "Updated suspension for $uid to $newSuspension")
+                persistLocalActivityLog(logEntry)
             }
             .addOnFailureListener { e ->
                 android.util.Log.w("EventViewModel", "Admin suspension update rejected: ${e.message}")
@@ -840,46 +869,104 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val data = mapOf(
             "idNumber" to newIdNumber
         )
-        FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
-            .set(data, com.google.firebase.firestore.SetOptions.merge())
+        val db = FirebaseHelper.getFirestore(getApplication())
+        val batch = db.batch()
+        batch.set(
+            db.collection("users").document(uid),
+            data,
+            com.google.firebase.firestore.SetOptions.merge()
+        )
+        val logEntry = stageBatchedActivityLog(
+            db = db,
+            batch = batch,
+            actionType = "ADMIN_UPDATE_ID_NUMBER",
+            description = "Updated ID number for $uid to $newIdNumber"
+        )
+        batch.commit()
             .addOnSuccessListener {
                 _usersList.value = _usersList.value.map { user ->
                     if (user.uid == uid) user.copy(idNumber = newIdNumber) else user
                 }
-                logActivity("ADMIN_UPDATE_ID_NUMBER", "Updated ID number for $uid to $newIdNumber")
+                persistLocalActivityLog(logEntry)
             }
             .addOnFailureListener { e ->
                 android.util.Log.w("EventViewModel", "Admin ID number update rejected: ${e.message}")
             }
     }
 
+    private fun stageBatchedActivityLog(
+        db: com.google.firebase.firestore.FirebaseFirestore,
+        batch: com.google.firebase.firestore.WriteBatch,
+        actionType: String,
+        description: String,
+        location: String = "Lieu non spécifié"
+    ): FirestoreActivityLog {
+        val ts = System.currentTimeMillis()
+        val safeAction = actionType.take(100)
+        val safeDescription = description.take(1000)
+        val safeLocation = location.take(200)
+        val user = FirebaseAuth.getInstance().currentUser
+        val docId = if (user != null) {
+            val logRef = db.collection("users").document(user.uid)
+                .collection("activity_logs").document()
+            val payload = hashMapOf(
+                "timestamp" to ts,
+                "actionType" to safeAction,
+                "description" to safeDescription,
+                "location" to safeLocation
+            )
+            batch.set(logRef, payload)
+            logRef.id
+        } else {
+            "local_$ts"
+        }
+        return FirestoreActivityLog(docId, ts, safeAction, safeDescription, safeLocation)
+    }
+
+    private fun persistLocalActivityLog(entry: FirestoreActivityLog) {
+        viewModelScope.launch {
+            activityLogDao.insertLog(
+                com.example.data.ActivityLogEntity(
+                    timestamp = entry.timestamp,
+                    actionType = entry.actionType,
+                    description = entry.description,
+                    location = entry.location
+                )
+            )
+        }
+        if (!entry.id.startsWith("local_")) {
+            _userActivityLogs.value = listOf(entry) + _userActivityLogs.value.filterNot { it.id == entry.id }
+        }
+    }
+
     fun logActivity(actionType: String, description: String, location: String = "Lieu non spécifié") {
         viewModelScope.launch {
             val ts = System.currentTimeMillis()
+            val safeAction = actionType.take(100)
+            val safeDescription = description.take(1000)
+            val safeLocation = location.take(200)
             activityLogDao.insertLog(
                 com.example.data.ActivityLogEntity(
                     timestamp = ts,
-                    actionType = actionType,
-                    description = description,
-                    location = location
+                    actionType = safeAction,
+                    description = safeDescription,
+                    location = safeLocation
                 )
             )
-            
+
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
-                val safeAction = actionType.take(100)
-                val safeDescription = description.take(1000)
                 val data = hashMapOf(
                     "timestamp" to ts,
                     "actionType" to safeAction,
                     "description" to safeDescription,
-                    "location" to location.take(200)
+                    "location" to safeLocation
                 )
                 FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("activity_logs").add(data)
                     .addOnSuccessListener { docRef ->
                         // Update in-memory list directly instead of re-reading the whole subcollection
-                        val newEntry = FirestoreActivityLog(docRef.id, ts, safeAction, safeDescription, location.take(200))
+                        val newEntry = FirestoreActivityLog(docRef.id, ts, safeAction, safeDescription, safeLocation)
                         _userActivityLogs.value = listOf(newEntry) + _userActivityLogs.value.filterNot { it.id == docRef.id }
                     }
                     .addOnFailureListener { e ->
@@ -974,6 +1061,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         familyMembersListenerRegistration?.remove()
         familyMembersListenerRegistration = null
         activeSyncUid = null
+        lastActivityLogDoc = null
+        lastUserDoc = null
+        lastUserDocFilterVerified = null
+        lastDocumentDoc = null
+        lastFamilyMemberDoc = null
+        _hasMoreActivityLogs.value = false
+        _hasMoreUsers.value = false
+        _hasMoreDocuments.value = false
+        _hasMoreFamilyMembers.value = false
         _isRealtimeSyncActive.value = false
     }
 
@@ -1029,8 +1125,14 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         _profileCommunityAffiliation.value = it.community
                         com.example.network.ApiClient.getSessionManager().saveProfileCommunityAffiliation(it.community)
                     }
-                    if (!isRevokedOrSuspended && it.membershipStatus.isNotEmpty() && it.membershipStatus != _verificationStatus.value) {
-                        setVerificationStatus(it.membershipStatus)
+                    if (!isRevokedOrSuspended && it.membershipStatus.isNotEmpty() && it.membershipStatus != _verificationStatus.value &&
+                        !membershipStatusStr.equals("ACTIVE", ignoreCase = true)
+                    ) {
+                        val isVerifiedSnap = it.membershipStatus == "VERIFIED"
+                        _verificationStatus.value = it.membershipStatus
+                        _isUserVerified.value = isVerifiedSnap
+                        sessionManager.saveVerificationStatus(it.membershipStatus)
+                        sessionManager.setVerifiedStatus(isVerifiedSnap)
                     }
 
                     viewModelScope.launch {
@@ -1067,7 +1169,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 // Real-time Cloud Function / Webhook Subscription Synchronization
                 val tierFromDoc = snapshot.getString("membershipTier")
                 val cycleFromDoc = snapshot.getString("membershipCycle")
-                val expiryTimestampFromDoc = snapshot.getLong("membershipExpiry")
+                val expiryTimestampFromDoc = (snapshot.get("membershipExpiry") as? Number)?.toLong()
                 val autoRenewFromDoc = snapshot.getBoolean("membershipAutoRenew")
                 val paymentMethodFromDoc = snapshot.getString("lastPaymentMethod") ?: snapshot.getString("paymentMethod")
                 val stripeSubId = snapshot.getString("stripeSubscriptionId")
@@ -1304,12 +1406,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _lastBackgroundSyncTime.value = now
             }
 
-        // 5. Listen to Family Members (canonical snake_case path: users/{uid}/family_members)
+        // 5. Listen to Family Members (canonical snake_case path: users/{uid}/family_members) — bounded and paginated
         familyMembersListenerRegistration?.remove()
         familyMembersListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("family_members")
             .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .limit(50)
+            .limit(familyMembersPageSize)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
                 triggerCardSyncPulse()
@@ -1323,6 +1425,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } else null
                 }
+                lastFamilyMemberDoc = snapshot.documents.lastOrNull()
+                _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
                 _familyMembers.value = members
                 val now = System.currentTimeMillis()
                 com.example.network.ApiClient.getSessionManager().saveLastSyncTime(now)
@@ -1426,7 +1530,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "shareLinkCommunity" to _shareLinkCommunity.value,
                     "shareLinkStatus" to _shareLinkStatus.value,
                     "shareLinkFullName" to _shareLinkFullName.value,
-                    "shareLinkPhoto" to _shareLinkPhoto.value
+                    "shareLinkPhoto" to _shareLinkPhoto.value,
+                    "updatedAt" to System.currentTimeMillis()
                 )
                 FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("settings").document("privacy")
@@ -1479,8 +1584,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadUserDocuments() {
+    fun loadUserDocuments(force: Boolean = false) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
+        if (!force && userDocsListenerRegistration != null && activeSyncUid == user.uid) {
+            return
+        }
         lastDocumentDoc = null
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("documents")
@@ -2158,15 +2266,16 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadFamilyMembers() {
+    fun loadFamilyMembers(force: Boolean = false) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        if (_isBackgroundSyncEnabled.value && familyMembersListenerRegistration != null && activeSyncUid == user.uid) {
+        if (!force && familyMembersListenerRegistration != null && activeSyncUid == user.uid) {
             return
         }
+        lastFamilyMemberDoc = null
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("family_members")
             .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .limit(50)
+            .limit(familyMembersPageSize)
             .get()
             .addOnSuccessListener { snapshot ->
                 val members = snapshot.documents.mapNotNull { doc ->
@@ -2179,21 +2288,72 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } else null
                 }
+                lastFamilyMemberDoc = snapshot.documents.lastOrNull()
+                _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
                 _familyMembers.value = members
+            }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to load family members: ${e.message}")
+            }
+    }
+
+    fun loadMoreFamilyMembers() {
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val cursor = lastFamilyMemberDoc ?: return
+        if (!_hasMoreFamilyMembers.value) return
+        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+            .collection("family_members")
+            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .startAfter(cursor)
+            .limit(familyMembersPageSize)
+            .get()
+            .addOnSuccessListener { snapshot ->
+                val nextMembers = snapshot.documents.mapNotNull { doc ->
+                    val obj = doc.toObject(com.example.data.FamilyMember::class.java)
+                    if (obj != null) {
+                        obj.copy(
+                            fullName = cryptoManager.decrypt(obj.fullName) ?: obj.fullName,
+                            dateOfBirth = cryptoManager.decrypt(obj.dateOfBirth) ?: obj.dateOfBirth,
+                            relation = cryptoManager.decrypt(obj.relation) ?: obj.relation
+                        )
+                    } else null
+                }
+                lastFamilyMemberDoc = snapshot.documents.lastOrNull() ?: lastFamilyMemberDoc
+                _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
+                if (nextMembers.isNotEmpty()) {
+                    _familyMembers.value = (_familyMembers.value + nextMembers).distinctBy { it.id }
+                }
+            }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to paginate family members: ${e.message}")
             }
     }
 
     fun addFamilyMember(fullName: String, dateOfBirth: String, relation: String) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        val ref = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid).collection("family_members").document()
+        val db = FirebaseHelper.getFirestore(getApplication())
+        val ref = db.collection("users").document(user.uid).collection("family_members").document()
         val member = com.example.data.FamilyMember(
             id = ref.id,
             fullName = cryptoManager.encrypt(fullName) ?: fullName,
             dateOfBirth = cryptoManager.encrypt(dateOfBirth) ?: dateOfBirth,
             relation = cryptoManager.encrypt(relation) ?: relation
         )
-        ref.set(member)
-        logActivity("INFO", "Added family member: $fullName")
+        val batch = db.batch()
+        batch.set(ref, member)
+        val logEntry = stageBatchedActivityLog(
+            db = db,
+            batch = batch,
+            actionType = "INFO",
+            description = "Added family member: $fullName"
+        )
+        batch.commit()
+            .addOnSuccessListener {
+                persistLocalActivityLog(logEntry)
+            }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to add family member: ${e.message}")
+            }
     }
 
     fun removeFamilyMember(memberId: String) {
@@ -2453,17 +2613,28 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             expiryDate = local.expiryDate
                         ).encrypted(cryptoManager)
 
-                        db.batch()
+                        val batch = db.batch()
                             .set(userRef, publicMap, com.google.firebase.firestore.SetOptions.merge())
                             .set(privateRef, privateIdentityObj, com.google.firebase.firestore.SetOptions.merge())
-                            .commit()
+                        val logEntry = stageBatchedActivityLog(
+                            db = db,
+                            batch = batch,
+                            actionType = "SYNC_RESOLVED",
+                            description = "Conflict resolved using local Room profile"
+                        )
+                        batch.commit()
+                            .addOnSuccessListener {
+                                persistLocalActivityLog(logEntry)
+                            }
+                            .addOnFailureListener { e ->
+                                android.util.Log.w("EventViewModel", "Failed to commit conflict resolution batch: ${e.message}")
+                            }
 
                         val updatedLocal = local.copy(lastSyncTime = System.currentTimeMillis())
                         userProfileDao.insertUserProfile(updatedLocal.encrypted(cryptoManager))
 
                         _syncConflict.value = null
                         _syncStatusMessage.value = "Succès : La version locale (Room) a écrasé la version Cloud (Firestore)."
-                        logActivity("SYNC_RESOLVED", "Conflict resolved using local Room profile")
                     } catch (e: Exception) {
                         _syncStatusMessage.value = "Erreur lors de la synchronisation vers Cloud : ${e.localizedMessage}"
                     }
@@ -2578,13 +2749,22 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "appVersion" to "1.0.0"
                 )
 
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+                val db = FirebaseHelper.getFirestore(getApplication())
+                val backupRef = db.collection("users").document(user.uid)
                     .collection("room_backups").document("latest")
-                    .set(backupDoc)
+                val batch = db.batch()
+                batch.set(backupRef, backupDoc)
+                val logEntry = stageBatchedActivityLog(
+                    db = db,
+                    batch = batch,
+                    actionType = "BACKUP_DATABASE_SUCCESS",
+                    description = "Encrypted Room DB state backup uploaded to Firestore"
+                )
+                batch.commit()
                     .addOnSuccessListener {
                         _backupStatusMessage.value = "✅ Sauvegarde de la base Room chiffrée et envoyée sur Firestore avec succès !"
                         _isBackingUp.value = false
-                        logActivity("BACKUP_DATABASE_SUCCESS", "Encrypted Room DB state backup uploaded to Firestore")
+                        persistLocalActivityLog(logEntry)
                     }
                     .addOnFailureListener { e ->
                         _backupStatusMessage.value = "❌ Échec de la sauvegarde sur Firestore : ${e.localizedMessage}"
@@ -3493,10 +3673,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 e.printStackTrace()
             }
 
-            logActivity("PAYMENT_RECEIVED", "Paiement reçu de ${payment.amount} ${payment.currency} (${payment.motive})")
-
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
+                val db = FirebaseHelper.getFirestore(getApplication())
                 val paymentMap = mapOf(
                     "id" to payment.id,
                     "amount" to payment.amount,
@@ -3509,9 +3688,25 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     "referenceCode" to payment.referenceCode,
                     "taxReceiptEligible" to payment.taxReceiptEligible
                 )
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+                val batch = db.batch()
+                val paymentRef = db.collection("users").document(user.uid)
                     .collection("received_payments").document(payment.id)
-                    .set(paymentMap)
+                batch.set(paymentRef, paymentMap)
+                val logEntry = stageBatchedActivityLog(
+                    db = db,
+                    batch = batch,
+                    actionType = "PAYMENT_RECEIVED",
+                    description = "Paiement reçu de ${payment.amount} ${payment.currency} (${payment.motive})"
+                )
+                batch.commit()
+                    .addOnSuccessListener {
+                        persistLocalActivityLog(logEntry)
+                    }
+                    .addOnFailureListener { e ->
+                        android.util.Log.w("EventViewModel", "Failed to persist received payment batch: ${e.message}")
+                    }
+            } else {
+                logActivity("PAYMENT_RECEIVED", "Paiement reçu de ${payment.amount} ${payment.currency} (${payment.motive})")
             }
 
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {

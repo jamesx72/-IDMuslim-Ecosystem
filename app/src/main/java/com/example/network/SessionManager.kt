@@ -147,6 +147,30 @@ class SessionManager(context: Context) {
         return prefs.getInt("KEY_PRAYER_CALCULATION_METHOD", 12) // Default to 12 (UOIF France)
     }
 
+    fun savePrayerMadhab(madhab: String) {
+        prefs.edit().putString("KEY_PRAYER_MADHAB", madhab).apply()
+    }
+
+    fun getPrayerMadhab(): String {
+        return prefs.getString("KEY_PRAYER_MADHAB", "SHAFI") ?: "SHAFI"
+    }
+
+    fun savePrayerHighLatitudeRule(rule: String) {
+        prefs.edit().putString("KEY_PRAYER_HIGH_LATITUDE_RULE", rule).apply()
+    }
+
+    fun getPrayerHighLatitudeRule(): String {
+        return prefs.getString("KEY_PRAYER_HIGH_LATITUDE_RULE", "MIDDLE_OF_THE_NIGHT") ?: "MIDDLE_OF_THE_NIGHT"
+    }
+
+    fun savePrayerAlertEnabled(prayerKey: String, enabled: Boolean) {
+        prefs.edit().putBoolean("KEY_PRAYER_ALERT_${prayerKey.uppercase()}", enabled).apply()
+    }
+
+    fun isPrayerAlertEnabled(prayerKey: String): Boolean {
+        return prefs.getBoolean("KEY_PRAYER_ALERT_${prayerKey.uppercase()}", prayerKey.uppercase() != "SUNRISE")
+    }
+
     fun saveCachedMosques(jsonString: String) {
         prefs.edit().putString("KEY_CACHED_MOSQUES_JSON", jsonString).apply()
     }

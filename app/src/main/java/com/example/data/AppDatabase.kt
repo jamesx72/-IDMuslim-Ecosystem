@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.tasbih.DhikrEntity
+import com.example.data.tasbih.TasbihDao
+import com.example.data.tasbih.TasbihDailyLogEntity
 import com.example.security.DatabaseKeyManager
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SQLiteDatabaseHook
@@ -19,9 +24,11 @@ import net.sqlcipher.database.SupportFactory
         UserProfileEntity::class,
         DocumentEntity::class,
         MosqueSearchEntity::class,
-        CachedPlaceEntity::class
+        CachedPlaceEntity::class,
+        DhikrEntity::class,
+        TasbihDailyLogEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -32,10 +39,48 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
     abstract fun mosqueSearchDao(): MosqueSearchDao
     abstract fun cachedPlaceDao(): CachedPlaceDao
+    abstract fun tasbihDao(): TasbihDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tasbih_adhkar` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `arabic` TEXT NOT NULL,
+                        `transliteration` TEXT NOT NULL,
+                        `translationFr` TEXT NOT NULL,
+                        `translationEn` TEXT NOT NULL,
+                        `targetCount` INTEGER NOT NULL,
+                        `currentCount` INTEGER NOT NULL,
+                        `completedLaps` INTEGER NOT NULL,
+                        `totalCount` INTEGER NOT NULL,
+                        `isCustom` INTEGER NOT NULL,
+                        `isSelected` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tasbih_daily_logs` (
+                        `dateKey` TEXT NOT NULL,
+                        `dhikrId` INTEGER NOT NULL,
+                        `count` INTEGER NOT NULL,
+                        `completedLaps` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`dateKey`, `dhikrId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tasbih_daily_logs_dateKey` ON `tasbih_daily_logs` (`dateKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tasbih_daily_logs_dhikrId` ON `tasbih_daily_logs` (`dhikrId`)")
+            }
+        }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -61,6 +106,7 @@ abstract class AppDatabase : RoomDatabase() {
                         AppDatabase::class.java,
                         "idmuslim_database_secure"
                     )
+                        .addMigrations(MIGRATION_10_11)
                         .openHelperFactory(factory)
                         .build()
                         .also { INSTANCE = it }

@@ -1,22 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
-import android.location.Location
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -25,31 +14,28 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Fill
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import com.example.ui.locales.Translations
+import com.example.network.ApiClient
+import com.example.notifications.PrayerNotificationScheduler
+import com.example.ui.components.AdhanSettingsDialog
+import com.example.ui.components.NextPrayerHeroCard
+import com.example.ui.components.PrayerCalculationSettingsDialog
+import com.example.ui.components.PrayerCityPickerDialog
+import com.example.ui.components.PrayerScheduleCard
+import com.example.ui.components.QiblaCompassPanel
 import com.example.ui.viewmodels.EventViewModel
 import com.example.utils.HapticHelper
+import com.example.utils.PrayerLocationHelper
+import com.example.utils.PrayerLocationSource
+import com.example.utils.PrayerTimesCalculator
 import com.example.utils.QiblaCompassManager
 import com.google.android.gms.location.LocationServices
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,66 +45,138 @@ fun QiblaCompassScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val sessionManager = remember { ApiClient.getSessionManager() }
+
     val language by viewModel.language.collectAsState()
+    val isFr = language == "fr"
+    val prayerCalculationMethod by viewModel.prayerCalculationMethod.collectAsState()
+    val masterNotificationsEnabled by viewModel.prayerNotifications.collectAsState()
 
-    val compassManager = remember(context) { QiblaCompassManager(context) }
-    val azimuth by compassManager.azimuth.collectAsState()
-    val isSensorAvailable by compassManager.isSensorAvailable.collectAsState()
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Prayer Times, 1 = Qibla Compass
+    var madhab by remember { mutableStateOf(sessionManager.getPrayerMadhab()) }
+    var highLatRule by remember { mutableStateOf(sessionManager.getPrayerHighLatitudeRule()) }
 
-    var userLatitude by remember { mutableStateOf<Double?>(null) }
-    var userLongitude by remember { mutableStateOf<Double?>(null) }
-    var locationName by remember { mutableStateOf("Position GPS en cours...") }
-    var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val initialLocation = remember { sessionManager.getLastSolarLocation() }
+    var latitude by remember { mutableDoubleStateOf(initialLocation.first) }
+    var longitude by remember { mutableDoubleStateOf(initialLocation.second) }
+    var locationLabel by remember { mutableStateOf(initialLocation.third ?: "Paris, France") }
+    var locationSource by remember { mutableStateOf(PrayerLocationSource.DEFAULT) }
+    var isLocating by remember { mutableStateOf(false) }
+
+    var showCityPicker by remember { mutableStateOf(false) }
+    var showCalculationDialog by remember { mutableStateOf(false) }
+    var showAdhanSettingsDialog by remember { mutableStateOf(false) }
+
+    val alertStates = remember {
+        mutableStateMapOf(
+            "FAJR" to sessionManager.isPrayerAlertEnabled("FAJR"),
+            "DHUHR" to sessionManager.isPrayerAlertEnabled("DHUHR"),
+            "ASR" to sessionManager.isPrayerAlertEnabled("ASR"),
+            "MAGHRIB" to sessionManager.isPrayerAlertEnabled("MAGHRIB"),
+            "ISHA" to sessionManager.isPrayerAlertEnabled("ISHA")
         )
     }
 
-    val fusedLocationClient = remember(context) { LocationServices.getFusedLocationProviderClient(context) }
-
-    val refreshLocation = {
-        if (hasLocationPermission) {
-            try {
-                fusedLocationClient.lastLocation.addOnSuccessListener { location: Location? ->
-                    if (location != null) {
-                        userLatitude = location.latitude
-                        userLongitude = location.longitude
-                        locationName = "Lat: %.4f, Lng: %.4f".format(location.latitude, location.longitude)
-                    } else {
-                        // Default fallback
-                        userLatitude = 48.8566
-                        userLongitude = 2.3522
-                        locationName = "Paris, France (Défaut)"
-                    }
-                }
-            } catch (e: SecurityException) {
-                userLatitude = 48.8566
-                userLongitude = 2.3522
-                locationName = "Paris, France (Défaut)"
-            }
-        } else {
-            userLatitude = 48.8566
-            userLongitude = 2.3522
-            locationName = "Paris, France (Défaut)"
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000L)
+            nowMillis = System.currentTimeMillis()
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val compassManager = remember(context) { QiblaCompassManager(context) }
+    val azimuth by compassManager.azimuth.collectAsState()
+    val sensorAccuracy by compassManager.accuracy.collectAsState()
+    val isSensorAvailable by compassManager.isSensorAvailable.collectAsState()
+    val declinationDegrees by compassManager.declinationDegrees.collectAsState()
+
+    val fusedLocationClient = remember(context) {
+        LocationServices.getFusedLocationProviderClient(context)
+    }
+
+    val schedule = remember(
+        latitude,
+        longitude,
+        prayerCalculationMethod,
+        madhab,
+        highLatRule,
+        nowMillis / 60_000L
+    ) {
+        PrayerTimesCalculator.calculateSchedule(
+            latitude = latitude,
+            longitude = longitude,
+            methodId = prayerCalculationMethod,
+            madhab = madhab,
+            highLatitudeRule = highLatRule,
+            nowMillis = nowMillis
+        )
+    }
+
+    // Keep True-North geomagnetic declination and solar-adaptive theme synced with active location
+    LaunchedEffect(latitude, longitude, locationLabel) {
+        compassManager.updateLocation(latitude, longitude)
+    }
+
+    LaunchedEffect(schedule.entries, masterNotificationsEnabled) {
+        val timings = schedule.toTimings()
+        viewModel.refreshSolarState(timings)
+        if (masterNotificationsEnabled) {
+            PrayerNotificationScheduler.schedulePrayerNotifications(context, timings)
+        } else {
+            PrayerNotificationScheduler.cancelAllPrayerNotifications(context)
+        }
+    }
+
+    val refreshLocation: () -> Unit = {
+        coroutineScope.launch {
+            isLocating = true
+            val resolved = PrayerLocationHelper.fetchCurrentLocation(
+                context = context,
+                fusedLocationClient = fusedLocationClient,
+                fallbackLat = latitude,
+                fallbackLng = longitude,
+                fallbackLabel = locationLabel
+            )
+            latitude = resolved.latitude
+            longitude = resolved.longitude
+            locationLabel = resolved.label
+            locationSource = resolved.source
+            if (resolved.source == PrayerLocationSource.GPS || resolved.source == PrayerLocationSource.LAST_KNOWN) {
+                viewModel.updateSolarLocation(resolved.latitude, resolved.longitude, resolved.label)
+            }
+            nowMillis = System.currentTimeMillis()
+            isLocating = false
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
-        hasLocationPermission = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        refreshLocation()
+        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            refreshLocation()
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Scheduling proceeds gracefully with user preference respected
     }
 
     LaunchedEffect(Unit) {
         compassManager.startListening()
-        if (hasLocationPermission) {
+        if (PrayerLocationHelper.hasLocationPermission(context)) {
             refreshLocation()
         } else {
-            permissionLauncher.launch(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
             )
         }
     }
@@ -129,34 +187,7 @@ fun QiblaCompassScreen(
         }
     }
 
-    // Calculations
-    val lat = userLatitude ?: 48.8566
-    val lng = userLongitude ?: 2.3522
-    val qiblaBearing = remember(lat, lng) {
-        QiblaCompassManager.calculateQiblaBearing(lat, lng)
-    }
-    val distanceKm = remember(lat, lng) {
-        QiblaCompassManager.calculateDistanceToKaabaKm(lat, lng)
-    }
-
-    // Needle rotation relative to true north / azimuth
-    val animatedAzimuth by animateFloatAsState(
-        targetValue = azimuth,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "azimuthAnim"
-    )
-
-    // Calculate alignment with Kaaba
-    val angleDifference = (qiblaBearing - animatedAzimuth + 360) % 360
-    val isAligned = abs(angleDifference) < 4 || abs(angleDifference - 360) < 4
-
     var previousAlignedState by remember { mutableStateOf(false) }
-    LaunchedEffect(isAligned) {
-        if (isAligned && !previousAlignedState) {
-            HapticHelper.performSuccess(context, haptic)
-        }
-        previousAlignedState = isAligned
-    }
 
     Scaffold(
         topBar = {
@@ -164,25 +195,50 @@ fun QiblaCompassScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Boussole Qibla & Kaaba",
+                            text = if (isFr) "Prières & Boussole Qibla" else "Prayer Times & Qibla",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Orientation en temps réel vers La Mecque",
+                            text = if (isFr) {
+                                "Calcul astronomique • Nord vrai"
+                            } else {
+                                "Astronomical calculation • True North"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("qibla_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (isFr) "Retour" else "Back"
+                        )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { refreshLocation() }) {
-                        Icon(Icons.Default.MyLocation, contentDescription = "Ma Position")
+                    IconButton(
+                        onClick = { showCalculationDialog = true },
+                        modifier = Modifier.testTag("prayer_calculation_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = if (isFr) "Méthode de calcul" else "Calculation method"
+                        )
+                    }
+                    IconButton(
+                        onClick = { showAdhanSettingsDialog = true },
+                        modifier = Modifier.testTag("prayer_adhan_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VolumeUp,
+                            contentDescription = if (isFr) "Réglages Adhan" else "Adhan settings"
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -195,268 +251,194 @@ fun QiblaCompassScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .navigationBarsPadding()
         ) {
-            // Alignment Status Banner
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isAligned) Color(0xFF065F46) else MaterialTheme.colorScheme.surfaceVariant
-                )
+            TabRow(
+                selectedTabIndex = selectedTab,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (isAligned) Icons.Default.CheckCircle else Icons.Default.Explore,
-                            contentDescription = null,
-                            tint = if (isAligned) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (isAligned) "Vous êtes face à la Qibla !" else "Tournez l'appareil vers la Kaaba",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isAligned) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Direction Kaaba : ${qiblaBearing.toInt()}° | Cap actuel : ${animatedAzimuth.toInt()}°",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isAligned) Color(0xFFA7F3D0) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text(if (isFr) "Horaires" else "Prayer Times") },
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                    modifier = Modifier.testTag("tab_prayer_times")
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text(if (isFr) "Boussole Qibla" else "Qibla Compass") },
+                    icon = { Icon(Icons.Default.Explore, contentDescription = null) },
+                    modifier = Modifier.testTag("tab_qibla_compass")
+                )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Main Compass Graphic
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(300.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                MaterialTheme.colorScheme.surface
-                            )
-                        )
-                    )
-                    .border(
-                        width = if (isAligned) 4.dp else 2.dp,
-                        color = if (isAligned) Color(0xFF10B981) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                        shape = CircleShape
-                    )
-                    .shadow(elevation = 8.dp, shape = CircleShape),
-                contentAlignment = Alignment.Center
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .widthIn(max = 600.dp)
+                    .align(Alignment.CenterHorizontally),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Dial with Cardinal Directions rotating inverse of azimuth
-                val dialRotation = -animatedAzimuth
-
-                Canvas(modifier = Modifier.fillMaxSize().rotate(dialRotation)) {
-                    val center = Offset(size.width / 2, size.height / 2)
-                    val radius = size.width / 2 - 24.dp.toPx()
-
-                    // Draw tick marks
-                    for (degree in 0 until 360 step 15) {
-                        val angleRad = Math.toRadians(degree.toDouble() - 90)
-                        val isMajor = degree % 90 == 0
-                        val isMinorMajor = degree % 45 == 0
-                        val tickLength = if (isMajor) 18.dp.toPx() else if (isMinorMajor) 12.dp.toPx() else 6.dp.toPx()
-                        val tickColor = if (isMajor) Color(0xFF10B981) else Color.Gray.copy(alpha = 0.5f)
-                        val strokeWidth = if (isMajor) 3.dp.toPx() else 1.5.dp.toPx()
-
-                        val startX = (center.x + (radius - tickLength) * cos(angleRad)).toFloat()
-                        val startY = (center.y + (radius - tickLength) * sin(angleRad)).toFloat()
-                        val endX = (center.x + radius * cos(angleRad)).toFloat()
-                        val endY = (center.y + radius * sin(angleRad)).toFloat()
-
-                        drawLine(
-                            color = tickColor,
-                            start = Offset(startX, startY),
-                            end = Offset(endX, endY),
-                            strokeWidth = strokeWidth
-                        )
-                    }
-
-                    // Draw Kaaba Marker Icon / Dot on the dial ring at qiblaBearing
-                    val kaabaAngleRad = Math.toRadians(qiblaBearing.toDouble() - 90)
-                    val kaabaX = (center.x + (radius - 32.dp.toPx()) * cos(kaabaAngleRad)).toFloat()
-                    val kaabaY = (center.y + (radius - 32.dp.toPx()) * sin(kaabaAngleRad)).toFloat()
-
-                    drawCircle(
-                        color = Color(0xFFD97706), // Gold / Amber
-                        radius = 10.dp.toPx(),
-                        center = Offset(kaabaX, kaabaY)
-                    )
-                    drawCircle(
-                        color = Color.White,
-                        radius = 4.dp.toPx(),
-                        center = Offset(kaabaX, kaabaY)
-                    )
-                }
-
-                // Cardinal letters inside dial
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(28.dp)
-                        .rotate(dialRotation)
-                ) {
-                    Text("N", modifier = Modifier.align(Alignment.TopCenter), fontWeight = FontWeight.Bold, color = Color(0xFFEF4444), fontSize = 16.sp)
-                    Text("S", modifier = Modifier.align(Alignment.BottomCenter), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                    Text("E", modifier = Modifier.align(Alignment.CenterEnd), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                    Text("O", modifier = Modifier.align(Alignment.CenterStart), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp)
-                }
-
-                // Fixed Device Indicator (Pointing Forward)
-                Icon(
-                    imageVector = Icons.Default.Navigation,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .align(Alignment.TopCenter)
-                        .offset(y = 6.dp),
-                    tint = if (isAligned) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
-                )
-
-                // Central Qibla Pointer Needle
-                val needleAngle = qiblaBearing - animatedAzimuth
-                Canvas(modifier = Modifier.size(180.dp).rotate(needleAngle)) {
-                    val center = Offset(size.width / 2, size.height / 2)
-
-                    // North / Kaaba pointing half (Green / Gold)
-                    val topPath = Path().apply {
-                        moveTo(center.x, center.y - 70.dp.toPx())
-                        lineTo(center.x - 12.dp.toPx(), center.y)
-                        lineTo(center.x + 12.dp.toPx(), center.y)
-                        close()
-                    }
-                    drawPath(
-                        path = topPath,
-                        color = if (isAligned) Color(0xFF10B981) else Color(0xFF047857)
+                if (selectedTab == 0) {
+                    NextPrayerHeroCard(
+                        schedule = schedule,
+                        nowMillis = nowMillis,
+                        locationLabel = locationLabel,
+                        locationSource = locationSource,
+                        isLocating = isLocating,
+                        isFr = isFr,
+                        onOpenCityPicker = { showCityPicker = true },
+                        onRefreshLocation = {
+                            if (PrayerLocationHelper.hasLocationPermission(context)) {
+                                refreshLocation()
+                            } else {
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            }
+                        }
                     )
 
-                    // Bottom half (Gray)
-                    val bottomPath = Path().apply {
-                        moveTo(center.x, center.y + 70.dp.toPx())
-                        lineTo(center.x - 12.dp.toPx(), center.y)
-                        lineTo(center.x + 12.dp.toPx(), center.y)
-                        close()
-                    }
-                    drawPath(
-                        path = bottomPath,
-                        color = Color.LightGray.copy(alpha = 0.7f)
+                    PrayerScheduleCard(
+                        entries = schedule.entries,
+                        currentPrayerKey = schedule.currentPrayerKey,
+                        nextPrayerKey = schedule.nextPrayerKey,
+                        masterNotificationsEnabled = masterNotificationsEnabled,
+                        alertStates = alertStates,
+                        isFr = isFr,
+                        onTogglePrayerAlert = { key, enabled ->
+                            alertStates[key] = enabled
+                            sessionManager.savePrayerAlertEnabled(key, enabled)
+                            if (enabled && !masterNotificationsEnabled) {
+                                viewModel.updatePrayerNotifications(true)
+                            }
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            PrayerNotificationScheduler.schedulePrayerNotifications(context, schedule.toTimings())
+                            HapticHelper.performClick(context, haptic)
+                        }
                     )
 
-                    // Central Pivot
-                    drawCircle(color = Color(0xFF0F172A), radius = 10.dp.toPx(), center = center)
-                    drawCircle(color = if (isAligned) Color(0xFF34D399) else Color(0xFFD97706), radius = 6.dp.toPx(), center = center)
-                }
-
-                // Center Kaaba Emblem
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (isAligned) Color(0xFF047857) else Color(0xFF1E293B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mosque,
-                        contentDescription = "Kaaba",
-                        tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            // Metrics & Distance info
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Card(
-                    modifier = Modifier.weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(text = "Angle Qibla", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = "${qiblaBearing.toInt()}° N", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(1f),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(text = "Distance La Mecque", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = "%,d km".format(distanceKm.toInt()), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Location details
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Place, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text("Position de calcul", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(locationName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-
-            if (!isSensorAvailable) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    OutlinedButton(
+                        onClick = { selectedTab = 1 },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_qibla_tab_button")
+                    ) {
+                        Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Capteur magnétomètre absent ou non calibré. Déplacez l'appareil en forme de '8' pour calibrer.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                            text = if (isFr) {
+                                "Ouvrir la boussole Qibla (${schedule.qiblaBearing.toInt()}°)"
+                            } else {
+                                "Open Qibla compass (${schedule.qiblaBearing.toInt()}°)"
+                            }
                         )
+                    }
+                } else {
+                    QiblaCompassPanel(
+                        azimuth = azimuth,
+                        qiblaBearing = schedule.qiblaBearing,
+                        distanceKm = schedule.distanceToKaabaKm,
+                        declinationDegrees = declinationDegrees,
+                        sensorAccuracy = sensorAccuracy,
+                        isSensorAvailable = isSensorAvailable,
+                        locationLabel = locationLabel,
+                        locationSource = locationSource,
+                        isFr = isFr,
+                        onAlignedChanged = { isAligned ->
+                            if (isAligned && !previousAlignedState) {
+                                HapticHelper.performSuccess(context, haptic)
+                            }
+                            previousAlignedState = isAligned
+                        }
+                    )
+
+                    OutlinedButton(
+                        onClick = { showCityPicker = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("qibla_change_city_button")
+                    ) {
+                        Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isFr) "Changer de ville ou actualiser le GPS" else "Change city or refresh GPS")
                     }
                 }
             }
         }
+    }
+
+    if (showCityPicker) {
+        PrayerCityPickerDialog(
+            isFr = isFr,
+            selectedCityLabel = locationLabel,
+            onUseGps = {
+                if (PrayerLocationHelper.hasLocationPermission(context)) {
+                    refreshLocation()
+                } else {
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                }
+            },
+            onSelectCity = { city ->
+                latitude = city.latitude
+                longitude = city.longitude
+                locationLabel = "${city.name}, ${city.country}"
+                locationSource = PrayerLocationSource.MANUAL
+                viewModel.updateSolarLocation(city.latitude, city.longitude, locationLabel)
+                viewModel.updatePrayerCalculationMethod(city.defaultMethodId)
+                nowMillis = System.currentTimeMillis()
+            },
+            onDismiss = { showCityPicker = false }
+        )
+    }
+
+    if (showCalculationDialog) {
+        PrayerCalculationSettingsDialog(
+            selectedMethodId = prayerCalculationMethod,
+            selectedMadhab = madhab,
+            selectedHighLatRule = highLatRule,
+            isFr = isFr,
+            onSelectMethod = { viewModel.updatePrayerCalculationMethod(it) },
+            onSelectMadhab = {
+                madhab = it
+                sessionManager.savePrayerMadhab(it)
+            },
+            onSelectHighLatRule = {
+                highLatRule = it
+                sessionManager.savePrayerHighLatitudeRule(it)
+            },
+            onDismiss = { showCalculationDialog = false }
+        )
+    }
+
+    if (showAdhanSettingsDialog) {
+        AdhanSettingsDialog(
+            onDismiss = {
+                showAdhanSettingsDialog = false
+                viewModel.updatePrayerNotifications(sessionManager.getPrayerNotifications())
+                if (sessionManager.getPrayerNotifications()) {
+                    PrayerNotificationScheduler.schedulePrayerNotifications(context, schedule.toTimings())
+                } else {
+                    PrayerNotificationScheduler.cancelAllPrayerNotifications(context)
+                }
+            },
+            language = language
+        )
     }
 }

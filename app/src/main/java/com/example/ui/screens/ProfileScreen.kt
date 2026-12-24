@@ -91,7 +91,8 @@ fun ProfileScreen(
     onNavigateToQibla: () -> Unit = {},
     onNavigateToDigitalWallet: () -> Unit = {},
     onNavigateToDigitalIdQr: () -> Unit = {},
-    onNavigateToWaqfSubscription: () -> Unit = {}
+    onNavigateToWaqfSubscription: () -> Unit = {},
+    onNavigateToTasbih: () -> Unit = {}
 ) {
     val firebaseUser = remember { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }
     val cachedUserProfile by viewModel.cachedUserProfile.collectAsStateWithLifecycle()
@@ -1325,7 +1326,10 @@ fun ProfileScreen(
                 }
 
                 item {
-                    com.example.ui.components.TasbihCounter(language = language)
+                    com.example.ui.components.TasbihCounter(
+                        language = language,
+                        onOpenFullTasbih = onNavigateToTasbih
+                    )
                 }
                 
                 item {
