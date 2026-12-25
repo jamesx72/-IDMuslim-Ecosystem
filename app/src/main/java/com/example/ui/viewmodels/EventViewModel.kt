@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
@@ -50,9 +52,17 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val cachedPlaceDao: com.example.data.CachedPlaceDao
 
     val communityMapRepository = com.example.data.CommunityMapRepository()
+    private val googlePlacesMapService = com.example.data.GooglePlacesMapService()
     val cachedCommunityPlaces: StateFlow<List<com.example.data.CommunityPlace>>
     private val _isMapPlacesCached = MutableStateFlow(false)
     val isMapPlacesCached: StateFlow<Boolean> = _isMapPlacesCached.asStateFlow()
+    private val _liveGooglePlaces = MutableStateFlow<List<com.example.data.CommunityPlace>>(emptyList())
+    val liveGooglePlaces: StateFlow<List<com.example.data.CommunityPlace>> = _liveGooglePlaces.asStateFlow()
+    private val _placesFetchState = MutableStateFlow<com.example.data.PlacesFetchState>(com.example.data.PlacesFetchState.Idle)
+    val placesFetchState: StateFlow<com.example.data.PlacesFetchState> = _placesFetchState.asStateFlow()
+    private val _mapSearchRadiusMeters = MutableStateFlow(com.example.data.GooglePlacesMapService.DEFAULT_RADIUS_METERS)
+    val mapSearchRadiusMeters: StateFlow<Double> = _mapSearchRadiusMeters.asStateFlow()
+    private var lastPlacesQueryKey: String? = null
 
     val cachedDocuments: StateFlow<List<com.example.data.DocumentEntity>>
     val cachedUserProfile: StateFlow<com.example.data.UserProfileEntity?>
@@ -1076,10 +1086,19 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         _isRealtimeSyncActive.value = false
     }
 
-    fun setupRealtimeIdentitySync() {
+    fun setupRealtimeIdentitySync(force: Boolean = false) {
         if (!_isBackgroundSyncEnabled.value) return
         if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) return
         val user = FirebaseAuth.getInstance().currentUser ?: return
+        val allListenersActive = activeSyncUid == user.uid &&
+            userDocListenerRegistration != null &&
+            privateIdentityListenerRegistration != null &&
+            privacySettingsListenerRegistration != null &&
+            userDocsListenerRegistration != null &&
+            familyMembersListenerRegistration != null
+        if (!force && allListenersActive) {
+            return
+        }
         // Consolidate onto one users/{uid} listener when full sync is active
         stopRealtimeSecurityStatusListener()
         activeSyncUid = user.uid
@@ -1627,6 +1646,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     documentDao.insertAll(entities)
                 }
             }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to load user documents: ${e.message}")
+            }
     }
 
     fun loadMoreUserDocuments() {
@@ -1667,6 +1689,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         documentDao.insertAll(entities)
                     }
                 }
+            }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to paginate user documents: ${e.message}")
             }
     }
 
@@ -1710,20 +1735,36 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .build()
                 storageRef.putFile(uri, metadata).addOnSuccessListener {
                     storageRef.downloadUrl.addOnSuccessListener { downloadUri ->
-                        val data = hashMapOf(
+                        val data = hashMapOf<String, Any>(
                             "name" to (cryptoManager.encrypt(docName) ?: docName),
                             "url" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
+                            "storagePath" to storagePath,
+                            "mimeType" to resolvedMime,
                             "uploadedAt" to timestamp
                         )
-                        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-                            .collection("documents").document(docId).set(data)
+                        val db = FirebaseHelper.getFirestore(getApplication())
+                        val docRef = db.collection("users").document(user.uid)
+                            .collection("documents").document(docId)
+                        val batch = db.batch()
+                        batch.set(docRef, data)
+                        val logEntry = stageBatchedActivityLog(
+                            db = db,
+                            batch = batch,
+                            actionType = "DOCUMENT_UPLOADED",
+                            description = "Uploaded encrypted user document metadata."
+                        )
+                        batch.commit()
                             .addOnSuccessListener {
+                                persistLocalActivityLog(logEntry)
                                 if (userDocsListenerRegistration == null || activeSyncUid != user.uid) {
                                     loadUserDocuments()
                                 }
                                 onResult(true)
                             }
-                            .addOnFailureListener { onResult(true) } // Saved locally in Room
+                            .addOnFailureListener { e ->
+                                android.util.Log.w("EventViewModel", "Failed to save document metadata batch: ${e.message}")
+                                onResult(true) // Saved locally in Room
+                            }
                     }.addOnFailureListener { onResult(true) }
                 }.addOnFailureListener { onResult(true) }
             } catch (e: Exception) {
@@ -1741,15 +1782,29 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             onResult(true)
             return
         }
-        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-            .collection("documents").document(docId).delete()
+        val db = FirebaseHelper.getFirestore(getApplication())
+        val docRef = db.collection("users").document(user.uid)
+            .collection("documents").document(docId)
+        val batch = db.batch()
+        batch.delete(docRef)
+        val logEntry = stageBatchedActivityLog(
+            db = db,
+            batch = batch,
+            actionType = "DOCUMENT_DELETED",
+            description = "Deleted user document metadata."
+        )
+        batch.commit()
             .addOnSuccessListener {
+                persistLocalActivityLog(logEntry)
                 if (userDocsListenerRegistration == null || activeSyncUid != user.uid) {
                     loadUserDocuments()
                 }
                 onResult(true)
             }
-            .addOnFailureListener { onResult(true) }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to delete document metadata batch: ${e.message}")
+                onResult(true)
+            }
     }
 
     fun uploadDocumentForVerification(uri: Uri, context: Context) {
@@ -2451,6 +2506,117 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateMapSearchRadius(radiusMeters: Double) {
+        _mapSearchRadiusMeters.value = radiusMeters.coerceIn(
+            com.example.data.GooglePlacesMapService.MIN_RADIUS_METERS,
+            com.example.data.GooglePlacesMapService.MAX_RADIUS_METERS
+        )
+    }
+
+    fun fetchNearbyPlacesFromGoogle(
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Double = _mapSearchRadiusMeters.value,
+        force: Boolean = false
+    ) {
+        val boundedRadius = radiusMeters.coerceIn(
+            com.example.data.GooglePlacesMapService.MIN_RADIUS_METERS,
+            com.example.data.GooglePlacesMapService.MAX_RADIUS_METERS
+        )
+        _mapSearchRadiusMeters.value = boundedRadius
+        val key = String.format(java.util.Locale.US, "%.3f_%.3f_%.0f", latitude, longitude, boundedRadius)
+        if (!force && lastPlacesQueryKey == key && _placesFetchState.value is com.example.data.PlacesFetchState.Success) {
+            return
+        }
+        viewModelScope.launch {
+            _placesFetchState.value = com.example.data.PlacesFetchState.Loading
+            val lang = _language.value
+            val result = googlePlacesMapService.fetchNearbyMosquesAndHalal(
+                latitude = latitude,
+                longitude = longitude,
+                radiusMeters = boundedRadius,
+                appLanguage = lang
+            )
+            result.onSuccess { places ->
+                lastPlacesQueryKey = key
+                _liveGooglePlaces.value = places
+                val mosqueCount = places.count { it.type == com.example.data.CommunityPlaceType.MOSQUE }
+                val halalCount = places.count {
+                    it.type == com.example.data.CommunityPlaceType.HALAL_RESTAURANT ||
+                        it.type == com.example.data.CommunityPlaceType.HALAL_MARKET
+                }
+                _placesFetchState.value = com.example.data.PlacesFetchState.Success(
+                    count = places.size,
+                    mosqueCount = mosqueCount,
+                    halalCount = halalCount,
+                    lastUpdatedAt = System.currentTimeMillis()
+                )
+                if (places.isNotEmpty()) {
+                    try {
+                        val entities = places.map { com.example.data.CachedPlaceEntity.fromCommunityPlace(it) }
+                        cachedPlaceDao.insertAll(entities)
+                        _isMapPlacesCached.value = true
+                    } catch (e: Throwable) {
+                        android.util.Log.w("EventViewModel", "Failed to cache Google Places results: ${e.message}")
+                    }
+                }
+            }.onFailure { err ->
+                _placesFetchState.value = googlePlacesMapService.toErrorState(err, lang)
+            }
+        }
+    }
+
+    fun searchPlacesOnGoogle(
+        query: String,
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Double = _mapSearchRadiusMeters.value
+    ) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            fetchNearbyPlacesFromGoogle(latitude, longitude, radiusMeters, force = true)
+            return
+        }
+        viewModelScope.launch {
+            _placesFetchState.value = com.example.data.PlacesFetchState.Loading
+            val lang = _language.value
+            val result = googlePlacesMapService.searchPlacesByText(
+                query = trimmed,
+                latitude = latitude,
+                longitude = longitude,
+                radiusMeters = radiusMeters,
+                appLanguage = lang
+            )
+            result.onSuccess { places ->
+                lastPlacesQueryKey = null
+                _liveGooglePlaces.value = places
+                val mosqueCount = places.count { it.type == com.example.data.CommunityPlaceType.MOSQUE }
+                val halalCount = places.count {
+                    it.type == com.example.data.CommunityPlaceType.HALAL_RESTAURANT ||
+                        it.type == com.example.data.CommunityPlaceType.HALAL_MARKET
+                }
+                _placesFetchState.value = com.example.data.PlacesFetchState.Success(
+                    count = places.size,
+                    mosqueCount = mosqueCount,
+                    halalCount = halalCount,
+                    lastUpdatedAt = System.currentTimeMillis(),
+                    queryLabel = trimmed
+                )
+                if (places.isNotEmpty()) {
+                    try {
+                        val entities = places.map { com.example.data.CachedPlaceEntity.fromCommunityPlace(it) }
+                        cachedPlaceDao.insertAll(entities)
+                        _isMapPlacesCached.value = true
+                    } catch (e: Throwable) {
+                        android.util.Log.w("EventViewModel", "Failed to cache Google Places search: ${e.message}")
+                    }
+                }
+            }.onFailure { err ->
+                _placesFetchState.value = googlePlacesMapService.toErrorState(err, lang)
+            }
+        }
+    }
+
     fun refreshMapPlacesCache(
         userLat: Double = com.example.data.CommunityMapRepository.DEFAULT_LAT,
         userLng: Double = com.example.data.CommunityMapRepository.DEFAULT_LNG
@@ -2464,6 +2630,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 android.util.Log.e("EventViewModel", "Failed to refresh map places cache: ${e.message}")
             }
         }
+        fetchNearbyPlacesFromGoogle(userLat, userLng, force = true)
     }
 
     fun registerMemberForEvent(eventId: Int, memberId: String, memberEmail: String = "", onResult: (Boolean) -> Unit) {
@@ -2597,68 +2764,68 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _syncStatusMessage.value = "Vérification de la synchronisation Room <-> Firestore..."
                 val userDocRef = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
 
-                userDocRef.get().addOnSuccessListener { publicSnap ->
-                    val publicProfile = publicSnap.toObject(com.example.data.PublicProfile::class.java)
+                val (publicSnap, privateSnap) = coroutineScope {
+                    val publicDeferred = async { userDocRef.get().await() }
+                    val privateDeferred = async {
+                        userDocRef.collection("private_profile").document("identity").get().await()
+                    }
+                    publicDeferred.await() to privateDeferred.await()
+                }
+                val publicProfile = publicSnap.toObject(com.example.data.PublicProfile::class.java)
+                val privateIdentity = privateSnap.toObject(com.example.data.PrivateIdentity::class.java)?.decrypted(cryptoManager)
 
-                    userDocRef.collection("private_profile").document("identity").get().addOnSuccessListener { privateSnap ->
-                        val privateIdentity = privateSnap.toObject(com.example.data.PrivateIdentity::class.java)?.decrypted(cryptoManager)
+                val local = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                val cloudProfile = com.example.data.UserProfileEntity(
+                    uid = user.uid,
+                    fullName = publicProfile?.fullName ?: "",
+                    avatarUrl = publicProfile?.avatarUrl ?: "",
+                    membershipStatus = publicProfile?.membershipStatus ?: "Non Vérifié",
+                    isVerified = publicProfile?.isVerified ?: false,
+                    community = publicProfile?.community ?: "",
+                    expiryDate = publicProfile?.expiryDate ?: (privateIdentity?.expiryDate ?: ""),
+                    dob = privateIdentity?.dob ?: "",
+                    residency = privateIdentity?.residency ?: "",
+                    passportNumber = privateIdentity?.passportNumber ?: "",
+                    licenseNumber = privateIdentity?.licenseNumber ?: "",
+                    docType = privateIdentity?.docType ?: "",
+                    docNumber = privateIdentity?.docNumber ?: "",
+                    issuingCountry = privateIdentity?.issuingCountry ?: "",
+                    idNumber = local?.idNumber?.takeIf { it.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}",
+                    lastSyncTime = System.currentTimeMillis()
+                )
 
-                        viewModelScope.launch {
-                            val local = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
-                            val cloudProfile = com.example.data.UserProfileEntity(
-                                uid = user.uid,
-                                fullName = publicProfile?.fullName ?: "",
-                                avatarUrl = publicProfile?.avatarUrl ?: "",
-                                membershipStatus = publicProfile?.membershipStatus ?: "Non Vérifié",
-                                isVerified = publicProfile?.isVerified ?: false,
-                                community = publicProfile?.community ?: "",
-                                expiryDate = publicProfile?.expiryDate ?: (privateIdentity?.expiryDate ?: ""),
-                                dob = privateIdentity?.dob ?: "",
-                                residency = privateIdentity?.residency ?: "",
-                                passportNumber = privateIdentity?.passportNumber ?: "",
-                                licenseNumber = privateIdentity?.licenseNumber ?: "",
-                                docType = privateIdentity?.docType ?: "",
-                                docNumber = privateIdentity?.docNumber ?: "",
-                                issuingCountry = privateIdentity?.issuingCountry ?: "",
-                                idNumber = local?.idNumber?.takeIf { it.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}",
-                                lastSyncTime = System.currentTimeMillis()
+                if (local == null) {
+                    userProfileDao.insertUserProfile(cloudProfile.encrypted(cryptoManager))
+                    _syncStatusMessage.value = "Données Cloud synchronisées dans la base Room locale."
+                } else {
+                    val diffs = mutableListOf<String>()
+                    if (local.fullName.trim() != cloudProfile.fullName.trim() && cloudProfile.fullName.isNotEmpty()) {
+                        diffs.add("Nom complet : Local = '${local.fullName}', Cloud = '${cloudProfile.fullName}'")
+                    }
+                    if (local.community.trim() != cloudProfile.community.trim() && cloudProfile.community.isNotEmpty()) {
+                        diffs.add("Délégation/Commune : Local = '${local.community}', Cloud = '${cloudProfile.community}'")
+                    }
+                    if (local.dob.trim() != cloudProfile.dob.trim() && cloudProfile.dob.isNotEmpty()) {
+                        diffs.add("Date de naissance : Local = '${local.dob}', Cloud = '${cloudProfile.dob}'")
+                    }
+                    if (local.residency.trim() != cloudProfile.residency.trim() && cloudProfile.residency.isNotEmpty()) {
+                        diffs.add("Pays de résidence : Local = '${local.residency}', Cloud = '${cloudProfile.residency}'")
+                    }
+                    if (local.docNumber.trim() != cloudProfile.docNumber.trim() && cloudProfile.docNumber.isNotEmpty()) {
+                        diffs.add("N° Document : Local = '${local.docNumber}', Cloud = '${cloudProfile.docNumber}'")
+                    }
+
+                    if (diffs.isNotEmpty()) {
+                        _syncConflict.value = com.example.data.SyncConflict(
+                            type = com.example.data.SyncConflictType.ProfileConflict(
+                                localProfile = local,
+                                cloudProfile = cloudProfile,
+                                differences = diffs
                             )
-
-                            if (local == null) {
-                                userProfileDao.insertUserProfile(cloudProfile.encrypted(cryptoManager))
-                                _syncStatusMessage.value = "Données Cloud synchronisées dans la base Room locale."
-                            } else {
-                                val diffs = mutableListOf<String>()
-                                if (local.fullName.trim() != cloudProfile.fullName.trim() && cloudProfile.fullName.isNotEmpty()) {
-                                    diffs.add("Nom complet : Local = '${local.fullName}', Cloud = '${cloudProfile.fullName}'")
-                                }
-                                if (local.community.trim() != cloudProfile.community.trim() && cloudProfile.community.isNotEmpty()) {
-                                    diffs.add("Délégation/Commune : Local = '${local.community}', Cloud = '${cloudProfile.community}'")
-                                }
-                                if (local.dob.trim() != cloudProfile.dob.trim() && cloudProfile.dob.isNotEmpty()) {
-                                    diffs.add("Date de naissance : Local = '${local.dob}', Cloud = '${cloudProfile.dob}'")
-                                }
-                                if (local.residency.trim() != cloudProfile.residency.trim() && cloudProfile.residency.isNotEmpty()) {
-                                    diffs.add("Pays de résidence : Local = '${local.residency}', Cloud = '${cloudProfile.residency}'")
-                                }
-                                if (local.docNumber.trim() != cloudProfile.docNumber.trim() && cloudProfile.docNumber.isNotEmpty()) {
-                                    diffs.add("N° Document : Local = '${local.docNumber}', Cloud = '${cloudProfile.docNumber}'")
-                                }
-
-                                if (diffs.isNotEmpty()) {
-                                    _syncConflict.value = com.example.data.SyncConflict(
-                                        type = com.example.data.SyncConflictType.ProfileConflict(
-                                            localProfile = local,
-                                            cloudProfile = cloudProfile,
-                                            differences = diffs
-                                        )
-                                    )
-                                    _syncStatusMessage.value = null
-                                } else {
-                                    _syncStatusMessage.value = "✅ Parfait ! Base Room et Firestore Cloud sont 100% synchronisées."
-                                }
-                            }
-                        }
+                        )
+                        _syncStatusMessage.value = null
+                    } else {
+                        _syncStatusMessage.value = "✅ Parfait ! Base Room et Firestore Cloud sont 100% synchronisées."
                     }
                 }
             } catch (e: Exception) {

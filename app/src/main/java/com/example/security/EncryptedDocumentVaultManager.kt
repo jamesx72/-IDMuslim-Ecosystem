@@ -250,15 +250,38 @@ object EncryptedDocumentVaultManager {
 
         val uid = safeCurrentUid()
         if (uid != null) {
-            try {
-                if (isValidStoragePath(entity.firebaseStoragePath, uid)) {
+            if (isValidStoragePath(entity.firebaseStoragePath, uid)) {
+                try {
                     FirebaseStorage.getInstance().reference.child(entity.firebaseStoragePath).delete()
+                        .addOnFailureListener { e ->
+                            Log.w(TAG, "Encrypted storage delete failed: ${e.javaClass.simpleName}")
+                        }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Encrypted storage delete skipped: ${e.javaClass.simpleName}")
                 }
-            } catch (_: Exception) {}
+            }
             try {
-                FirebaseHelper.getFirestore().collection("users").document(uid)
-                    .collection("documents").document(entity.id).delete()
-            } catch (_: Exception) {}
+                val db = FirebaseHelper.getFirestore()
+                val userRef = db.collection("users").document(uid)
+                val docRef = userRef.collection("documents").document(entity.id)
+                val logRef = userRef.collection("activity_logs").document()
+                val batch = db.batch()
+                batch.delete(docRef)
+                batch.set(
+                    logRef,
+                    mapOf(
+                        "timestamp" to System.currentTimeMillis(),
+                        "actionType" to "VAULT_DOCUMENT_DELETED",
+                        "description" to "Deleted encrypted vault document metadata.",
+                        "status" to "SUCCESS"
+                    )
+                )
+                batch.commit().addOnFailureListener { e ->
+                    Log.w(TAG, "Firestore vault delete batch failed: ${e.javaClass.simpleName}")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Firestore vault delete batch skipped: ${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -360,12 +383,6 @@ object EncryptedDocumentVaultManager {
 
             val now = System.currentTimeMillis()
             val encryptedUrl = cryptoManager.encryptOrThrow(downloadUrl)
-            walletDao.updateEncryptedFileSyncStatus(
-                id = entity.id,
-                status = "SYNCED_CLOUD",
-                downloadUrl = encryptedUrl,
-                updatedAt = now
-            )
 
             val docPayload = hashMapOf<String, Any>(
                 "name" to cryptoManager.encryptOrThrow(entity.title),
@@ -382,9 +399,38 @@ object EncryptedDocumentVaultManager {
                 "status" to "SYNCED_CLOUD",
                 "uploadedAt" to now
             )
-            FirebaseHelper.getFirestore().collection("users").document(uid)
-                .collection("documents").document(entity.id)
-                .set(docPayload, SetOptions.merge())
+
+            val db = FirebaseHelper.getFirestore()
+            val userRef = db.collection("users").document(uid)
+            val docRef = userRef.collection("documents").document(entity.id)
+            val logRef = userRef.collection("activity_logs").document()
+            val batch = db.batch()
+            batch.set(docRef, docPayload, SetOptions.merge())
+            batch.set(
+                logRef,
+                mapOf(
+                    "timestamp" to now,
+                    "actionType" to "VAULT_DOCUMENT_SYNCED",
+                    "description" to "Synced encrypted vault document metadata.",
+                    "status" to "SUCCESS"
+                )
+            )
+
+            val metadataSynced = withTimeoutOrNull(CLOUD_TIMEOUT_MS) {
+                batch.commit().awaitTask()
+                true
+            } ?: false
+            if (!metadataSynced) {
+                Log.w(TAG, "Firestore metadata batch timed out; document remains local until retry.")
+                return entity
+            }
+
+            walletDao.updateEncryptedFileSyncStatus(
+                id = entity.id,
+                status = "SYNCED_CLOUD",
+                downloadUrl = encryptedUrl,
+                updatedAt = now
+            )
 
             entity.copy(
                 firebaseDownloadUrl = downloadUrl,

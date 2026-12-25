@@ -32,6 +32,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
         try {
+            if (token.isBlank() || token.length > 512) return
             val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
             FirebaseHelper.getFirestore(this)
                 .collection("users")

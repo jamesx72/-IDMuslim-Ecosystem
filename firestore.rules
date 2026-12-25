@@ -140,7 +140,9 @@ service cloud.firestore {
         allow read: if isOwner(userId) || isAdmin();
         allow create: if isAdmin() || (
           isOwner(userId)
-          && request.resource.data.keys().size() <= 15
+          && request.resource.data.keys().hasOnly([
+            'timestamp', 'actionType', 'description', 'action', 'details', 'location', 'status', 'source'
+          ])
           && (!('source' in request.resource.data) ||
               (request.resource.data.source is string
                && request.resource.data.source.size() <= 100
@@ -174,9 +176,15 @@ service cloud.firestore {
 
       // User privacy & app settings (strictly owner-only, typed schema parity)
       match /settings/{settingId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isOwner(userId) && settingId == 'privacy';
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 15
+                              && settingId == 'privacy'
+                              && request.resource.data.keys().hasOnly([
+                                'profileVisibility', 'showEmail', 'shareLocation', 'shareData',
+                                'allowNotifications', 'shareLinkDob', 'shareLinkResidency',
+                                'shareLinkCommunity', 'shareLinkStatus', 'shareLinkFullName',
+                                'shareLinkPhoto', 'updatedAt'
+                              ])
                               && validOptionalString(request.resource.data, 'profileVisibility', 40)
                               && (!('showEmail' in request.resource.data) || request.resource.data.showEmail is bool)
                               && (!('shareLocation' in request.resource.data) || request.resource.data.shareLocation is bool)
@@ -270,7 +278,11 @@ service cloud.firestore {
       match /documents/{docId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
-          && request.resource.data.keys().size() <= 20
+          && request.resource.data.keys().hasOnly([
+            'name', 'url', 'storagePath', 'docType', 'mimeType', 'eccAlgorithm',
+            'eccFingerprint', 'sha256PlaintextHex', 'sha256CiphertextHex',
+            'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt'
+          ])
           && validOptionalString(request.resource.data, 'name', 512)
           && validOptionalString(request.resource.data, 'url', 2048)
           && (!('storagePath' in request.resource.data) ||
@@ -347,14 +359,8 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         (resource != null && resource.data.userId == request.auth.uid) || isAdmin()
       );
-      allow create: if isAuthenticated()
-                    && request.resource.data.keys().size() <= 20
-                    && request.resource.data.userId == request.auth.uid
-                    && request.resource.data.amount is number
-                    && request.resource.data.amount > 0
-                    && request.resource.data.amount <= 1000000
-                    && validOptionalString(request.resource.data, 'currency', 8)
-                    && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING');
+      // Payment intents are created strictly by Cloud Functions (Admin SDK).
+      allow create: if false;
       allow update: if isAdmin() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
@@ -373,12 +379,14 @@ service cloud.firestore {
                     && request.resource.data.keys().size() <= 30
                     && (!('name' in request.resource.data) ||
                         (request.resource.data.name is string && request.resource.data.name.size() <= 300))
+                    && validOptionalNumber(request.resource.data, 'createdAt')
                     && (!('address' in request.resource.data) ||
                         (request.resource.data.address is string && request.resource.data.address.size() <= 300));
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.createdBy == request.auth.uid
         && request.resource.data.createdBy == resource.data.createdBy
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && request.resource.data.keys().size() <= 30
         && (!('name' in request.resource.data) ||
             (request.resource.data.name is string && request.resource.data.name.size() <= 300))
@@ -423,8 +431,8 @@ service cloud.firestore {
       allow read: if isAdmin() || (resource != null && isOwner(resource.data.userId));
       allow create: if isAuthenticated()
                     && request.resource.data.userId == request.auth.uid
-                    && request.resource.data.keys().size() <= 10
-                    && (!('status' in request.resource.data) || request.resource.data.status == 'PENDING')
+                    && request.resource.data.keys().hasOnly(['userId', 'status', 'documentUrl', 'createdAt'])
+                    && request.resource.data.status == 'PENDING'
                     && (!('documentUrl' in request.resource.data) ||
                         (request.resource.data.documentUrl is string && request.resource.data.documentUrl.size() <= 2048))
                     && (!('createdAt' in request.resource.data) || request.resource.data.createdAt is number);
@@ -440,6 +448,7 @@ service cloud.firestore {
                     && request.resource.data.keys().size() <= 15
                     && (!('reason' in request.resource.data) ||
                         (request.resource.data.reason is string && request.resource.data.reason.size() <= 1000))
+                    && validOptionalNumber(request.resource.data, 'createdAt')
                     && (!('details' in request.resource.data) ||
                         (request.resource.data.details is string && request.resource.data.details.size() <= 1000));
       allow update, delete: if isModerator();

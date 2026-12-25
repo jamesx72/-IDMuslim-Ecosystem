@@ -1564,6 +1564,7 @@ exports.verifyPayPalSubscription = sensitiveCallable(
       const priorPaymentsSnap = await db.collection("users").doc(uid).collection("payments")
         .where("subscriptionId", "==", subscriptionId)
         .where("status", "==", "COMPLETED")
+        .select()
         .limit(2)
         .get();
       const hasDifferentPriorCompletedPayment = priorPaymentsSnap.docs.some((d) => d.id !== evaluation.transactionId);
@@ -2073,15 +2074,17 @@ exports.checkExpiredMembershipsCron = functions.pubsub
   .onRun(async () => {
     const now = Date.now();
     const BATCH_LIMIT = 450;
+    const MAX_PAGES = 20;
     let totalTransitioned = 0;
 
     // Process in bounded pages so large expiration spikes never exceed function memory.
-    while (true) {
+    for (let page = 0; page < MAX_PAGES; page++) {
       const expiredSnap = await db
         .collection("users")
         .where("membershipStatus", "==", "ACTIVE")
         .where("membershipExpiry", ">", 0)
         .where("membershipExpiry", "<", now)
+        .select()
         .limit(BATCH_LIMIT)
         .get();
 
@@ -2454,6 +2457,7 @@ exports.revokeMemberCard = sensitiveCallable(
   const firstPage = await db.collection("verification_tokens")
     .where("uid", "==", targetUid)
     .where("revoked", "==", false)
+    .select()
     .limit(BATCH_LIMIT)
     .get();
 
@@ -2488,6 +2492,7 @@ exports.revokeMemberCard = sensitiveCallable(
     const nextPage = await db.collection("verification_tokens")
       .where("uid", "==", targetUid)
       .where("revoked", "==", false)
+      .select()
       .limit(BATCH_LIMIT)
       .get();
     if (nextPage.empty) break;
@@ -2550,7 +2555,7 @@ exports.setUserRole = sensitiveCallable(
 async function deleteCollectionBatch(collectionRef) {
   const BATCH_LIMIT = 400;
   while (true) {
-    const snap = await collectionRef.limit(BATCH_LIMIT).get();
+    const snap = await collectionRef.select().limit(BATCH_LIMIT).get();
     if (snap.empty) break;
     const batch = db.batch();
     snap.docs.forEach((doc) => batch.delete(doc.ref));
@@ -2562,7 +2567,7 @@ async function deleteCollectionBatch(collectionRef) {
 async function deleteQueryBatch(queryRef) {
   const BATCH_LIMIT = 400;
   while (true) {
-    const snap = await queryRef.limit(BATCH_LIMIT).get();
+    const snap = await queryRef.select().limit(BATCH_LIMIT).get();
     if (snap.empty) break;
     const batch = db.batch();
     snap.docs.forEach((doc) => batch.delete(doc.ref));
@@ -2607,12 +2612,6 @@ exports.cancelMySubscription = sensitiveCallable(
         }
       );
       paypalCanceled = true;
-      await upsertSubscriptionRecord(uid, paypalSubId, {
-        status: targetStatus,
-        paypalStatus: "CANCELLED",
-        autoRenew: false,
-        canceledAt: now,
-      });
     } catch (err) {
       console.error("PayPal subscription cancel API error:", err.response?.data?.message || err.message);
       throw new functions.https.HttpsError("internal", "Unable to cancel PayPal subscription at provider.");
@@ -2630,6 +2629,22 @@ exports.cancelMySubscription = sensitiveCallable(
   }
   const cancelBatch = db.batch();
   cancelBatch.set(userRef, updatePayload, { merge: true });
+  if (paypalCanceled && paypalSubId) {
+    const cleanSubId = String(paypalSubId).trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
+    if (cleanSubId) {
+      const subPayload = {
+        subscriptionId: cleanSubId,
+        uid,
+        status: targetStatus,
+        paypalStatus: "CANCELLED",
+        autoRenew: false,
+        canceledAt: now,
+        updatedAt: now,
+      };
+      cancelBatch.set(userRef.collection("subscriptions").doc(cleanSubId), subPayload, { merge: true });
+      cancelBatch.set(db.collection("paypal_subscriptions").doc(cleanSubId), subPayload, { merge: true });
+    }
+  }
   cancelBatch.set(userRef.collection("activity_logs").doc(), {
     action: "SUBSCRIPTION_CANCEL_REQUESTED",
     status: targetStatus,
