@@ -4800,15 +4800,36 @@ fun PaymentDialog(
         return isValid
     }
 
-    LaunchedEffect(isProcessing) {
-        if (isProcessing) {
-            processingPhase = "Vérification cryptographique de la passerelle..."
-            kotlinx.coroutines.delay(1200)
-            processingPhase = "Analyse anti-fraude de la transaction..."
-            kotlinx.coroutines.delay(1200)
-            processingPhase = "Enregistrement sécurisé du justificatif de paiement..."
-            kotlinx.coroutines.delay(1000)
-            onPaymentSuccess()
+    // Note: Never simulate payment confirmation locally. Card payments go strictly through
+    // StripePaymentGateway, PayPal goes through server verification, and manual crypto TXIDs fail closed.
+    fun submitStripeCardPayment() {
+        val cleanExpiry = cardExpiry.replace("/", "").replace("\\s".toRegex(), "")
+        val expMonth = cleanExpiry.take(2).toIntOrNull() ?: return
+        val expYear = ("20" + cleanExpiry.takeLast(2)).toIntOrNull() ?: return
+        isProcessing = true
+        processingPhase = "Vérification sécurisée via Stripe (3DS/SCA)..."
+        coroutineScope.launch {
+            val result = com.example.payment.StripePaymentGateway.getInstance(context).processSubscriptionPayment(
+                cardHolderName = cardName.trim(),
+                cardNumber = cardNumber.replace("\\s".toRegex(), ""),
+                expMonth = expMonth,
+                expYear = expYear,
+                cvc = cardCvv.trim(),
+                tier = "EMERALD",
+                billingCycle = "MONTHLY",
+                amountEur = 4.99
+            )
+            isProcessing = false
+            processingPhase = ""
+            when (result) {
+                is com.example.payment.StripePaymentResult.Success -> onPaymentSuccess()
+                is com.example.payment.StripePaymentResult.Failed -> {
+                    android.widget.Toast.makeText(context, result.errorMessage, android.widget.Toast.LENGTH_LONG).show()
+                }
+                is com.example.payment.StripePaymentResult.Canceled -> {
+                    android.widget.Toast.makeText(context, "Paiement annulé.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -5102,7 +5123,7 @@ fun PaymentDialog(
                                     }
                                     Spacer(modifier = Modifier.height(12.dp))
 
-                                    // Enter transaction hash to simulate confirmation checking
+                                    // Manual crypto TXID input (server-side on-chain verification required)
                                     OutlinedTextField(
                                         value = cryptoTxHash,
                                         onValueChange = { 
@@ -5111,7 +5132,7 @@ fun PaymentDialog(
                                         },
                                         isError = cryptoTxHashError != null,
                                         label = { Text("ID de transaction (TXID / Hash)") },
-                                        placeholder = { Text("Ex: 5a2efb3... ou entrer pour simuler") },
+                                        placeholder = { Text("Ex: 5a2efb3... (vérification serveur requise)") },
                                         modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                                         shape = RoundedCornerShape(12.dp)
                                     )
@@ -5131,15 +5152,16 @@ fun PaymentDialog(
                             if (selectedMethod == "paypal") {
                                 showPayPalWebView = true
                             } else if (selectedMethod == "crypto") {
-                                if (cryptoTxHash.isEmpty()) {
-                                    cryptoTxHashError = "Veuillez entrer le TXID / Hash pour vérification."
-                                } else {
-                                    isProcessing = true
-                                }
+                                cryptoTxHashError = "Vérification on-chain côté serveur non disponible. Utilisez PayPal ou Carte bancaire."
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Paiement crypto non vérifié côté serveur — veuillez utiliser PayPal ou Stripe.",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
                             } else {
-                                // credit card validation
+                                // credit card validation -> real StripePaymentGateway (fails closed if backend not live)
                                 if (validateCardForm()) {
-                                    isProcessing = true
+                                    submitStripeCardPayment()
                                 }
                             }
                         }

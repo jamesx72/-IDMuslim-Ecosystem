@@ -1692,8 +1692,20 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val storageRef = FirebaseStorage.getInstance().reference.child("user_docs/${user.uid}/${timestamp}_${docName.replace(" ", "_")}.pdf")
-                storageRef.putFile(uri).addOnSuccessListener {
+                val safeDocName = docName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifBlank { "document" }
+                val storagePath = if (safeDocName.lowercase(java.util.Locale.ROOT).endsWith(".pdf")) {
+                    "user_docs/${user.uid}/${timestamp}_$safeDocName"
+                } else {
+                    "user_docs/${user.uid}/${timestamp}_$safeDocName.pdf"
+                }
+                val storageRef = FirebaseStorage.getInstance().reference.child(storagePath)
+                val resolvedMime = getApplication<Application>().contentResolver.getType(uri)
+                    ?.takeIf { it == "application/pdf" || it.matches(Regex("^image/(jpeg|png|webp|heic|heif)$")) }
+                    ?: "application/pdf"
+                val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                    .setContentType(resolvedMime)
+                    .build()
+                storageRef.putFile(uri, metadata).addOnSuccessListener {
                     storageRef.downloadUrl.addOnSuccessListener { downloadUri ->
                         val data = hashMapOf(
                             "name" to (cryptoManager.encrypt(docName) ?: docName),
@@ -1762,7 +1774,13 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             
             try {
                 val storageRef = FirebaseStorage.getInstance().reference.child("verification_docs/${user.uid}/${timestamp}.jpg")
-                val uploadTask = storageRef.putFile(uri)
+                val resolvedMime = getApplication<Application>().contentResolver.getType(uri)
+                    ?.takeIf { it == "application/pdf" || it.matches(Regex("^image/(jpeg|png|webp|heic|heif)$")) }
+                    ?: "image/jpeg"
+                val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                    .setContentType(resolvedMime)
+                    .build()
+                val uploadTask = storageRef.putFile(uri, metadata)
                 uploadTask.addOnSuccessListener {
                     storageRef.downloadUrl.addOnSuccessListener { downloadUri ->
                         // Submit a PENDING request to verification_requests (clients cannot modify protected users.verificationStatus directly).
@@ -1788,22 +1806,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Fails closed at PENDING: clients are never allowed to self-verify their identity locally.
+     * Final VERIFIED status is granted exclusively by an authenticated administrator via the backend.
+     */
     fun startMockVerification() {
         viewModelScope.launch {
             setVerificationStatus("PENDING")
-            _verificationStep.value = "Analyse cryptographique du document..."
-            logActivity("INFO", "Dépôt des documents d'identité pour vérification")
-            kotlinx.coroutines.delay(3000)
-
-            _verificationStep.value = "Reconnaissance faciale et biométrie..."
-            kotlinx.coroutines.delay(3000)
-
-            _verificationStep.value = "Finalisation de la validation IDMuslim..."
-            kotlinx.coroutines.delay(2000)
-
-            setVerificationStatus("VERIFIED")
-            _verificationStep.value = ""
-            logActivity("INFO", "Identité vérifiée avec succès par le service d'évaluation biométrique")
+            _verificationStep.value = "Dossier en attente de validation administrative serveur..."
+            logActivity("VERIFICATION_PENDING_ADMIN", "Demande de vérification d'identité soumise pour revue serveur")
         }
     }
 

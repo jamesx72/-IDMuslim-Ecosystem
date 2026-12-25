@@ -2,13 +2,42 @@ package com.example.network
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.security.CryptoManager
 
 /**
  * Manages the user's session, authentication token, and verification status.
+ * All sensitive PII, auth tokens, and payout details are encrypted at rest with
+ * Android Keystore AES-256-GCM via [CryptoManager] (`ENC::` envelope).
  */
 class SessionManager(context: Context) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences("app_session", Context.MODE_PRIVATE)
+    private val cryptoManager: CryptoManager = CryptoManager.getInstance()
+
+    private fun putEncryptedString(key: String, value: String?) {
+        if (value.isNullOrEmpty()) {
+            prefs.edit().remove(key).apply()
+            return
+        }
+        val encrypted = cryptoManager.encrypt(value)
+        if (encrypted != null && encrypted.startsWith(CryptoManager.ENCRYPTED_PREFIX)) {
+            prefs.edit().putString(key, encrypted).apply()
+        } else {
+            // Fail closed: never write sensitive values in plaintext
+            prefs.edit().remove(key).apply()
+        }
+    }
+
+    private fun getDecryptedString(key: String): String? {
+        val raw = prefs.getString(key, null) ?: return null
+        if (raw.isEmpty()) return raw
+        if (raw.startsWith(CryptoManager.ENCRYPTED_PREFIX)) {
+            return cryptoManager.decrypt(raw)
+        }
+        // Migrate legacy plaintext value transparently to encrypted AES-256-GCM storage
+        putEncryptedString(key, raw)
+        return raw
+    }
 
     companion object {
         private const val KEY_AUTH_TOKEN = "auth_token"
@@ -48,19 +77,19 @@ class SessionManager(context: Context) {
             prefs.edit().remove(KEY_AUTH_TOKEN).apply()
             return
         }
-        prefs.edit().putString(KEY_AUTH_TOKEN, token).apply()
+        putEncryptedString(KEY_AUTH_TOKEN, token)
     }
 
     fun saveUserEmail(email: String) {
-        prefs.edit().putString(KEY_USER_EMAIL, email).apply()
+        putEncryptedString(KEY_USER_EMAIL, email)
     }
 
     fun getUserEmail(): String {
-        return prefs.getString(KEY_USER_EMAIL, null).orEmpty()
+        return getDecryptedString(KEY_USER_EMAIL).orEmpty()
     }
 
     fun getAuthToken(): String? {
-        val token = prefs.getString(KEY_AUTH_TOKEN, null) ?: return null
+        val token = getDecryptedString(KEY_AUTH_TOKEN) ?: return null
         if (isRejectedSimulatedToken(token)) {
             prefs.edit().remove(KEY_AUTH_TOKEN).apply()
             return null
@@ -92,11 +121,11 @@ class SessionManager(context: Context) {
     }
 
     fun saveProfilePhotoBase64(base64: String) {
-        prefs.edit().putString(KEY_PROFILE_PHOTO, base64).apply()
+        putEncryptedString(KEY_PROFILE_PHOTO, base64)
     }
 
     fun getProfilePhotoBase64(): String? {
-        return prefs.getString(KEY_PROFILE_PHOTO, null)
+        return getDecryptedString(KEY_PROFILE_PHOTO)
     }
 
     fun saveCardTheme(themeIndex: Int) {
@@ -204,83 +233,83 @@ class SessionManager(context: Context) {
     }
 
     fun saveProfileFullName(fullName: String) {
-        prefs.edit().putString(KEY_PROFILE_FULL_NAME, fullName).apply()
+        putEncryptedString(KEY_PROFILE_FULL_NAME, fullName)
     }
 
     fun getProfileFullName(): String? {
-        return prefs.getString(KEY_PROFILE_FULL_NAME, null)
+        return getDecryptedString(KEY_PROFILE_FULL_NAME)
     }
 
     fun saveProfileDob(dob: String) {
-        prefs.edit().putString(KEY_PROFILE_DOB, dob).apply()
+        putEncryptedString(KEY_PROFILE_DOB, dob)
     }
 
     fun getProfileDob(): String? {
-        return prefs.getString(KEY_PROFILE_DOB, null)
+        return getDecryptedString(KEY_PROFILE_DOB)
     }
 
     fun saveProfileResidency(residency: String) {
-        prefs.edit().putString(KEY_PROFILE_RESIDENCY, residency).apply()
+        putEncryptedString(KEY_PROFILE_RESIDENCY, residency)
     }
 
     fun getProfileResidency(): String? {
-        return prefs.getString(KEY_PROFILE_RESIDENCY, null)
+        return getDecryptedString(KEY_PROFILE_RESIDENCY)
     }
 
     fun saveProfileCommunityAffiliation(community: String) {
-        prefs.edit().putString(KEY_PROFILE_COMMUNITY_AFFILIATION, community).apply()
+        putEncryptedString(KEY_PROFILE_COMMUNITY_AFFILIATION, community)
     }
 
     fun getProfileCommunityAffiliation(): String? {
-        return prefs.getString(KEY_PROFILE_COMMUNITY_AFFILIATION, null)
+        return getDecryptedString(KEY_PROFILE_COMMUNITY_AFFILIATION)
     }
 
     fun savePassportNumber(passportNumber: String) {
-        prefs.edit().putString(KEY_PASSPORT_NUMBER, passportNumber).apply()
+        putEncryptedString(KEY_PASSPORT_NUMBER, passportNumber)
     }
 
     fun getPassportNumber(): String? {
-        return prefs.getString(KEY_PASSPORT_NUMBER, null)
+        return getDecryptedString(KEY_PASSPORT_NUMBER)
     }
 
     fun saveLicenseNumber(licenseNumber: String) {
-        prefs.edit().putString(KEY_LICENSE_NUMBER, licenseNumber).apply()
+        putEncryptedString(KEY_LICENSE_NUMBER, licenseNumber)
     }
 
     fun getLicenseNumber(): String? {
-        return prefs.getString(KEY_LICENSE_NUMBER, null)
+        return getDecryptedString(KEY_LICENSE_NUMBER)
     }
 
     fun saveDocType(docType: String) {
-        prefs.edit().putString(KEY_DOC_TYPE, docType).apply()
+        putEncryptedString(KEY_DOC_TYPE, docType)
     }
 
     fun getDocType(): String? {
-        return prefs.getString(KEY_DOC_TYPE, null)
+        return getDecryptedString(KEY_DOC_TYPE)
     }
 
     fun saveDocNumber(docNumber: String) {
-        prefs.edit().putString(KEY_DOC_NUMBER, docNumber).apply()
+        putEncryptedString(KEY_DOC_NUMBER, docNumber)
     }
 
     fun getDocNumber(): String? {
-        return prefs.getString(KEY_DOC_NUMBER, null)
+        return getDecryptedString(KEY_DOC_NUMBER)
     }
 
     fun saveIssuingCountry(issuingCountry: String) {
-        prefs.edit().putString(KEY_ISSUING_COUNTRY, issuingCountry).apply()
+        putEncryptedString(KEY_ISSUING_COUNTRY, issuingCountry)
     }
 
     fun getIssuingCountry(): String? {
-        return prefs.getString(KEY_ISSUING_COUNTRY, null)
+        return getDecryptedString(KEY_ISSUING_COUNTRY)
     }
 
     fun saveExpiryDate(expiryDate: String) {
-        prefs.edit().putString(KEY_EXPIRY_DATE, expiryDate).apply()
+        putEncryptedString(KEY_EXPIRY_DATE, expiryDate)
     }
 
     fun getExpiryDate(): String? {
-        return prefs.getString(KEY_EXPIRY_DATE, null)
+        return getDecryptedString(KEY_EXPIRY_DATE)
     }
 
     fun saveHasPaidForPdf(hasPaid: Boolean) {
@@ -666,19 +695,19 @@ class SessionManager(context: Context) {
         instantQrEnabled: Boolean,
         autoIssueReceipt: Boolean
     ) {
+        putEncryptedString("KEY_PAYOUT_ACCOUNT_HOLDER", accountHolderName)
+        putEncryptedString("KEY_PAYOUT_IBAN", iban)
+        putEncryptedString("KEY_PAYOUT_BIC", bicSwift)
+        putEncryptedString("KEY_PAYOUT_BANK_NAME", bankName)
+        putEncryptedString("KEY_PAYOUT_STRIPE_ACCT", stripeAccountId)
+        putEncryptedString("KEY_PAYOUT_STRIPE_LINK", stripePaymentLink)
+        putEncryptedString("KEY_PAYOUT_PAYPAL_EMAIL", paypalEmail)
+        putEncryptedString("KEY_PAYOUT_PAYPAL_ME", paypalMeUsername)
+        putEncryptedString("KEY_PAYOUT_CRYPTO_USDT", cryptoUsdtAddress)
+        putEncryptedString("KEY_PAYOUT_CRYPTO_BTC", cryptoBtcAddress)
+        putEncryptedString("KEY_PAYOUT_CRYPTO_ETH", cryptoEthAddress)
         prefs.edit()
-            .putString("KEY_PAYOUT_ACCOUNT_HOLDER", accountHolderName)
-            .putString("KEY_PAYOUT_IBAN", iban)
-            .putString("KEY_PAYOUT_BIC", bicSwift)
-            .putString("KEY_PAYOUT_BANK_NAME", bankName)
-            .putString("KEY_PAYOUT_STRIPE_ACCT", stripeAccountId)
-            .putString("KEY_PAYOUT_STRIPE_LINK", stripePaymentLink)
-            .putString("KEY_PAYOUT_PAYPAL_EMAIL", paypalEmail)
-            .putString("KEY_PAYOUT_PAYPAL_ME", paypalMeUsername)
-            .putString("KEY_PAYOUT_CRYPTO_USDT", cryptoUsdtAddress)
             .putString("KEY_PAYOUT_CRYPTO_USDT_NET", cryptoUsdtNetwork)
-            .putString("KEY_PAYOUT_CRYPTO_BTC", cryptoBtcAddress)
-            .putString("KEY_PAYOUT_CRYPTO_ETH", cryptoEthAddress)
             .putString("KEY_PAYOUT_CURRENCY", defaultCurrency)
             .putString("KEY_PAYOUT_ORG_TYPE", organizationType)
             .putBoolean("KEY_PAYOUT_QR_ENABLED", instantQrEnabled)
@@ -688,18 +717,18 @@ class SessionManager(context: Context) {
             .apply()
     }
 
-    fun getPayoutAccountHolder(): String = prefs.getString("KEY_PAYOUT_ACCOUNT_HOLDER", "") ?: ""
-    fun getPayoutIban(): String = prefs.getString("KEY_PAYOUT_IBAN", "") ?: ""
-    fun getPayoutBic(): String = prefs.getString("KEY_PAYOUT_BIC", "") ?: ""
-    fun getPayoutBankName(): String = prefs.getString("KEY_PAYOUT_BANK_NAME", "") ?: ""
-    fun getPayoutStripeAcct(): String = prefs.getString("KEY_PAYOUT_STRIPE_ACCT", "") ?: ""
-    fun getPayoutStripeLink(): String = prefs.getString("KEY_PAYOUT_STRIPE_LINK", "") ?: ""
-    fun getPayoutPaypalEmail(): String = prefs.getString("KEY_PAYOUT_PAYPAL_EMAIL", "") ?: ""
-    fun getPayoutPaypalMe(): String = prefs.getString("KEY_PAYOUT_PAYPAL_ME", "") ?: ""
-    fun getPayoutCryptoUsdt(): String = prefs.getString("KEY_PAYOUT_CRYPTO_USDT", "") ?: ""
+    fun getPayoutAccountHolder(): String = getDecryptedString("KEY_PAYOUT_ACCOUNT_HOLDER") ?: ""
+    fun getPayoutIban(): String = getDecryptedString("KEY_PAYOUT_IBAN") ?: ""
+    fun getPayoutBic(): String = getDecryptedString("KEY_PAYOUT_BIC") ?: ""
+    fun getPayoutBankName(): String = getDecryptedString("KEY_PAYOUT_BANK_NAME") ?: ""
+    fun getPayoutStripeAcct(): String = getDecryptedString("KEY_PAYOUT_STRIPE_ACCT") ?: ""
+    fun getPayoutStripeLink(): String = getDecryptedString("KEY_PAYOUT_STRIPE_LINK") ?: ""
+    fun getPayoutPaypalEmail(): String = getDecryptedString("KEY_PAYOUT_PAYPAL_EMAIL") ?: ""
+    fun getPayoutPaypalMe(): String = getDecryptedString("KEY_PAYOUT_PAYPAL_ME") ?: ""
+    fun getPayoutCryptoUsdt(): String = getDecryptedString("KEY_PAYOUT_CRYPTO_USDT") ?: ""
     fun getPayoutCryptoUsdtNet(): String = prefs.getString("KEY_PAYOUT_CRYPTO_USDT_NET", "TRC-20") ?: "TRC-20"
-    fun getPayoutCryptoBtc(): String = prefs.getString("KEY_PAYOUT_CRYPTO_BTC", "") ?: ""
-    fun getPayoutCryptoEth(): String = prefs.getString("KEY_PAYOUT_CRYPTO_ETH", "") ?: ""
+    fun getPayoutCryptoBtc(): String = getDecryptedString("KEY_PAYOUT_CRYPTO_BTC") ?: ""
+    fun getPayoutCryptoEth(): String = getDecryptedString("KEY_PAYOUT_CRYPTO_ETH") ?: ""
     fun getPayoutCurrency(): String = prefs.getString("KEY_PAYOUT_CURRENCY", "EUR") ?: "EUR"
     fun getPayoutOrgType(): String = prefs.getString("KEY_PAYOUT_ORG_TYPE", "ASSOCIATION_MOSQUEE") ?: "ASSOCIATION_MOSQUEE"
     fun isPayoutQrEnabled(): Boolean = prefs.getBoolean("KEY_PAYOUT_QR_ENABLED", true)
@@ -708,11 +737,11 @@ class SessionManager(context: Context) {
     fun getPayoutUpdatedAt(): Long = prefs.getLong("KEY_PAYOUT_UPDATED_AT", 0L)
 
     fun saveReceivedPaymentsJson(json: String) {
-        prefs.edit().putString("KEY_RECEIVED_PAYMENTS_JSON", json).apply()
+        putEncryptedString("KEY_RECEIVED_PAYMENTS_JSON", json)
     }
 
     fun getReceivedPaymentsJson(): String {
-        return prefs.getString("KEY_RECEIVED_PAYMENTS_JSON", "") ?: ""
+        return getDecryptedString("KEY_RECEIVED_PAYMENTS_JSON") ?: ""
     }
 
     // --- Stripe Gateway SDK Properties ---
@@ -733,11 +762,11 @@ class SessionManager(context: Context) {
     }
 
     fun saveStripeLast4(last4: String) {
-        prefs.edit().putString("KEY_STRIPE_LAST4", last4).apply()
+        putEncryptedString("KEY_STRIPE_LAST4", last4)
     }
 
     fun getStripeLast4(): String {
-        return prefs.getString("KEY_STRIPE_LAST4", "") ?: ""
+        return getDecryptedString("KEY_STRIPE_LAST4") ?: ""
     }
 
     fun saveStripeCardBrand(brand: String) {

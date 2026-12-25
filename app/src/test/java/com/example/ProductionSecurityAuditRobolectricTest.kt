@@ -287,4 +287,65 @@ class ProductionSecurityAuditRobolectricTest {
         assertNull(com.example.payment.PayPalSubscriptionReturnBus.awaitingTrackingId)
         com.example.payment.PayPalSubscriptionReturnBus.consume()
     }
+
+    @Test
+    fun `session manager encrypts pii, auth tokens, and payout fields at rest and migrates legacy plaintext`() {
+        val prefs = context.getSharedPreferences("app_session", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        val session = com.example.network.SessionManager(context)
+        session.saveAuthToken("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.real.sig")
+        session.saveUserEmail("amina@idmuslim.org")
+        session.saveProfileFullName("Amina Benali")
+        session.saveProfileDob("1992-04-15")
+        session.savePassportNumber("22AB98765")
+        session.saveDocNumber("DOC-998877")
+        session.savePayoutConfig(
+            accountHolderName = "Mosquée Test",
+            iban = "FR7630006000011234567890189",
+            bicSwift = "AGRIFRPP",
+            bankName = "Banque Test",
+            stripeAccountId = "acct_12345",
+            stripePaymentLink = "https://buy.stripe.com/test",
+            paypalEmail = "treasury@idmuslim.org",
+            paypalMeUsername = "mosqueetest",
+            cryptoUsdtAddress = "TTest123456",
+            cryptoUsdtNetwork = "TRC-20",
+            cryptoBtcAddress = "bc1qtest",
+            cryptoEthAddress = "0xtest",
+            defaultCurrency = "EUR",
+            organizationType = "ASSOCIATION_MOSQUEE",
+            instantQrEnabled = true,
+            autoIssueReceipt = true
+        )
+
+        // Raw SharedPreferences values must be AES-256-GCM ENC:: ciphertext, never plaintext
+        val rawToken = prefs.getString("auth_token", null)
+        val rawEmail = prefs.getString("user_email", null)
+        val rawPassport = prefs.getString("passport_number", null)
+        val rawIban = prefs.getString("KEY_PAYOUT_IBAN", null)
+        assertTrue(rawToken != null && rawToken.startsWith(CryptoManager.ENCRYPTED_PREFIX))
+        assertTrue(rawEmail != null && rawEmail.startsWith(CryptoManager.ENCRYPTED_PREFIX))
+        assertTrue(rawPassport != null && rawPassport.startsWith(CryptoManager.ENCRYPTED_PREFIX))
+        assertTrue(rawIban != null && rawIban.startsWith(CryptoManager.ENCRYPTED_PREFIX))
+        assertFalse(rawEmail!!.contains("amina@idmuslim.org"))
+        assertFalse(rawPassport!!.contains("22AB98765"))
+        assertFalse(rawIban!!.contains("FR7630006000011234567890189"))
+
+        // Round-trip decryption returns exact values
+        assertEquals("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.real.sig", session.getAuthToken())
+        assertEquals("amina@idmuslim.org", session.getUserEmail())
+        assertEquals("Amina Benali", session.getProfileFullName())
+        assertEquals("1992-04-15", session.getProfileDob())
+        assertEquals("22AB98765", session.getPassportNumber())
+        assertEquals("DOC-998877", session.getDocNumber())
+        assertEquals("FR7630006000011234567890189", session.getPayoutIban())
+
+        // Legacy plaintext entry is transparently migrated to ENC:: on first read
+        prefs.edit().putString("license_number", "LIC-LEGACY-42").commit()
+        assertEquals("LIC-LEGACY-42", session.getLicenseNumber())
+        val migratedLicense = prefs.getString("license_number", null)
+        assertTrue(migratedLicense != null && migratedLicense.startsWith(CryptoManager.ENCRYPTED_PREFIX))
+        assertFalse(migratedLicense!!.contains("LIC-LEGACY-42"))
+    }
 }

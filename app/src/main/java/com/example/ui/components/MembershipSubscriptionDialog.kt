@@ -1516,12 +1516,12 @@ fun CryptoPaymentConfigForm(
             }
         }
 
-        // TXID Input (Optional or simulated instant verification)
+        // TXID Input (server-side verification required; never grants automatic access)
         OutlinedTextField(
             value = cryptoTxHash,
             onValueChange = onTxHashChange,
             label = { Text("Hash de transaction (TXID / Facultatif)") },
-            placeholder = { Text("Ex: 0x4f8a... (ou valider pour confirmation automatique)") },
+            placeholder = { Text("Ex: 0x4f8a... (vérification serveur requise)") },
             isError = cryptoTxHashError != null,
             supportingText = cryptoTxHashError?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
             singleLine = true,

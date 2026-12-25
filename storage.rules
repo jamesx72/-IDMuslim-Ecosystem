@@ -38,15 +38,19 @@ service firebase.storage {
       allow delete: if isOwner(userId);
     }
 
-    match /user_docs/{userId}/{allPaths=**} {
+    match /user_docs/{userId}/{fileName} {
       allow read, delete: if isOwner(userId);
-      allow create, update: if isOwner(userId) && isAllowedDocumentUpload();
+      allow create, update: if isOwner(userId)
+                            && fileName.matches('^[A-Za-z0-9._-]+$')
+                            && isAllowedDocumentUpload();
     }
 
     // Identity verification submissions: owner uploads/reads/deletes; admins review/delete
-    match /verification_docs/{userId}/{allPaths=**} {
+    match /verification_docs/{userId}/{fileName} {
       allow read, delete: if isOwner(userId) || isAdmin();
-      allow create, update: if isOwner(userId) && isAllowedDocumentUpload();
+      allow create, update: if isOwner(userId)
+                            && fileName.matches('^[A-Za-z0-9._-]+$')
+                            && isAllowedDocumentUpload();
     }
 
     match /{allPaths=**} {
