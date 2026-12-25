@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.findFragmentActivity
 import com.example.utils.HapticHelper
 import androidx.compose.ui.platform.LocalHapticFeedback
 
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Security
@@ -191,7 +193,9 @@ fun ProfileScreen(
     var profileCommunityAffiliation by remember(cachedCommunityAffiliation) { mutableStateOf(cachedCommunityAffiliation ?: "") }
     var profilePassport by remember(cachedPassport) { mutableStateOf(cachedPassport ?: "") }
     var profileLicense by remember(cachedLicense) { mutableStateOf(cachedLicense ?: "") }
-    var isAuthenticated by remember { mutableStateOf(true) }
+    var isAuthenticated by remember { mutableStateOf(false) }
+    var isBiometricAuthenticating by remember { mutableStateOf(false) }
+    var biometricAuthError by remember { mutableStateOf<String?>(null) }
     var selectedTab by remember { mutableStateOf(0) }
     var showMembershipDialog by remember { mutableStateOf(false) }
     var showPaymentDialog by remember { mutableStateOf(false) }
@@ -207,6 +211,10 @@ fun ProfileScreen(
     var showFaqDialog by remember { mutableStateOf(false) }
     var showSosConfirmDialog by remember { mutableStateOf(false) }
     var isSendingSos by remember { mutableStateOf(false) }
+    var showCommunityBadgeDialog by remember { mutableStateOf(false) }
+    var communityBadgeProof by remember { mutableStateOf<com.example.security.CommunityBadgeProof?>(null) }
+    var isVerifyingCommunityBadge by remember { mutableStateOf(false) }
+    var badgeVerifyNonce by remember { mutableIntStateOf(0) }
 
     val membershipTier by viewModel.membershipTier.collectAsState()
     val membershipStatus by viewModel.membershipStatus.collectAsState()
@@ -270,22 +278,105 @@ fun ProfileScreen(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val isFrenchProfile = language.equals("fr", ignoreCase = true)
+    val canBiometricAuthenticate = remember(context) { com.example.security.BiometricHelper.canAuthenticate(context) }
+    val profileFragmentActivity = remember(context) { context.findFragmentActivity() }
     val logoutScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    
+
+    fun lockProfileDetails() {
+        isAuthenticated = false
+        showVerificationQrDialog = false
+        showCommunityBadgeDialog = false
+        communityBadgeProof = null
+        com.example.nfc.ProfileApduService.clearActivePayload()
+    }
+
+    fun requestProfileUnlock() {
+        val hostActivity = profileFragmentActivity
+        if (!canBiometricAuthenticate || hostActivity == null) {
+            isAuthenticated = false
+            biometricAuthError = if (isFrenchProfile) {
+                "Aucune authentification forte (biométrie ou code appareil) disponible."
+            } else {
+                "No strong authentication (biometric or device credential) is available."
+            }
+            return
+        }
+        isBiometricAuthenticating = true
+        biometricAuthError = null
+        com.example.security.BiometricHelper.authenticate(
+            activity = hostActivity,
+            title = if (isFrenchProfile) "Déverrouiller votre profil IDMuslim" else "Unlock IDMuslim Profile",
+            subtitle = if (isFrenchProfile) {
+                "Confirmez votre identité (empreinte, visage ou code) pour afficher vos données."
+            } else {
+                "Confirm your identity (fingerprint, face, or device code) to view your details."
+            },
+            onSuccess = {
+                isBiometricAuthenticating = false
+                biometricAuthError = null
+                isAuthenticated = true
+                HapticHelper.performCardUnlocked(context, haptic)
+                viewModel.logActivity("DIGITAL_ID_ACCESSED", "Digital ID accessed securely.")
+            },
+            onError = { error ->
+                isBiometricAuthenticating = false
+                isAuthenticated = false
+                biometricAuthError = error
+            }
+        )
+    }
+
+    com.example.ui.components.RelockOnBackground(
+        enabled = !isBiometricAuthenticating,
+        onRelock = { lockProfileDetails() }
+    )
+
+    LaunchedEffect(
+        isAuthenticated,
+        memberId,
+        profileFullName,
+        cachedFullName,
+        displayName,
+        profileCommunityAffiliation,
+        cachedCommunityAffiliation,
+        verificationStatus,
+        isVerified,
+        isAccountSuspended,
+        membershipTier,
+        badgeVerifyNonce
+    ) {
+        if (!isAuthenticated) {
+            communityBadgeProof = null
+            isVerifyingCommunityBadge = false
+            return@LaunchedEffect
+        }
+        isVerifyingCommunityBadge = true
+        val resolvedCommunity = profileCommunityAffiliation.ifBlank { cachedCommunityAffiliation.orEmpty() }
+        val resolvedName = profileFullName.ifBlank { cachedFullName ?: displayName }
+        communityBadgeProof = withContext(Dispatchers.Default) {
+            com.example.security.CommunityBadgeVerifier.evaluateAndVerify(
+                memberId = memberId,
+                fullName = resolvedName,
+                communityAffiliation = resolvedCommunity,
+                verificationStatus = verificationStatus,
+                isVerified = isVerified,
+                isAccountSuspended = isAccountSuspended,
+                tier = membershipTier
+            )
+        }
+        isVerifyingCommunityBadge = false
+    }
+
     LaunchedEffect(Unit) {
         viewModel.loadProfileFromFirestore()
         viewModel.syncVerificationStatusFromFirestore()
         viewModel.loadFamilyMembers()
-        val session = com.example.network.ApiClient.getSessionManager()
-        if (session.isBiometricLockEnabled() && com.example.security.BiometricHelper.canAuthenticate(context)) {
-            isAuthenticated = com.example.utils.BiometricHelper.authenticate(context)
+        if (canBiometricAuthenticate && profileFragmentActivity != null) {
+            requestProfileUnlock()
         } else {
-            isAuthenticated = true
-        }
-        if (isAuthenticated) {
-            HapticHelper.performAuthSuccess(context, haptic)
-            viewModel.logActivity("DIGITAL_ID_ACCESSED", "Digital ID accessed securely.")
+            isAuthenticated = false
         }
     }
     
@@ -477,6 +568,18 @@ fun ProfileScreen(
                         isDark = isDark,
                         onToggle = { viewModel.updateDarkTheme(if (isDark) "light" else "dark") }
                     )
+                    if (isAuthenticated) {
+                        IconButton(
+                            onClick = { lockProfileDetails() },
+                            modifier = Modifier.testTag("profile_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = if (isFrenchProfile) "Verrouiller les données sensibles" else "Lock sensitive details",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { showNotificationsDialog = true }
                     ) {
@@ -823,6 +926,19 @@ fun ProfileScreen(
                                 }
                             }
 
+                            com.example.ui.components.VerifiedCommunityBadgeCard(
+                                proof = communityBadgeProof,
+                                isVerifying = isVerifyingCommunityBadge,
+                                isFrench = isFrenchProfile,
+                                onClick = {
+                                    if (communityBadgeProof != null) {
+                                        showCommunityBadgeDialog = true
+                                    }
+                                },
+                                onReverify = { badgeVerifyNonce += 1 },
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                            )
+
                             // Offline Mode Indicator & Last Synced Timestamp
                             val formattedSyncTime = remember(lastBackgroundSyncTime) {
                                 if (lastBackgroundSyncTime > 0) {
@@ -1090,14 +1206,25 @@ fun ProfileScreen(
                                 title = "Jeton QR Sécurisé",
                                 subtitle = "Token éphémère d'accès",
                                 onClick = {
-                                    val session = com.example.network.ApiClient.getSessionManager()
-                                    if (session.isBiometricLockEnabled() && com.example.security.BiometricHelper.canAuthenticate(context)) {
-                                        actionScope.launch {
-                                            val auth = com.example.utils.BiometricHelper.authenticate(context)
-                                            if (auth) showVerificationQrDialog = true
+                                    actionScope.launch {
+                                        val auth = com.example.security.BiometricHelper.authenticate(
+                                            context = context,
+                                            title = if (isFrenchProfile) "Déverrouiller le Jeton QR" else "Unlock QR Token",
+                                            subtitle = if (isFrenchProfile) {
+                                                "Confirmez votre identité pour afficher votre QR code d'accès."
+                                            } else {
+                                                "Confirm your identity to display your access QR code."
+                                            }
+                                        )
+                                        if (auth) {
+                                            showVerificationQrDialog = true
+                                        } else {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                if (isFrenchProfile) "Authentification biométrique requise." else "Biometric authentication required.",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
                                         }
-                                    } else {
-                                        showVerificationQrDialog = true
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -1113,14 +1240,25 @@ fun ProfileScreen(
                                 "ECDSA P-256 signed identity & offline verifier"
                             },
                             onClick = {
-                                val session = com.example.network.ApiClient.getSessionManager()
-                                if (session.isBiometricLockEnabled() && com.example.security.BiometricHelper.canAuthenticate(context)) {
-                                    actionScope.launch {
-                                        val auth = com.example.utils.BiometricHelper.authenticate(context)
-                                        if (auth) onNavigateToDigitalIdQr()
+                                actionScope.launch {
+                                    val auth = com.example.security.BiometricHelper.authenticate(
+                                        context = context,
+                                        title = if (isFrenchProfile) "Accéder à la Carte ID QR" else "Access QR ID Card",
+                                        subtitle = if (isFrenchProfile) {
+                                            "Confirmez votre identité pour ouvrir votre carte QR signée."
+                                        } else {
+                                            "Confirm your identity to open your signed QR ID card."
+                                        }
+                                    )
+                                    if (auth) {
+                                        onNavigateToDigitalIdQr()
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            if (isFrenchProfile) "Authentification biométrique requise." else "Biometric authentication required.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
                                     }
-                                } else {
-                                    onNavigateToDigitalIdQr()
                                 }
                             },
                             modifier = Modifier
@@ -1158,7 +1296,11 @@ fun ProfileScreen(
                             subtitle = "Format carte portefeuille découpable ou certificat A4 protégé par mot de passe",
                             onClick = {
                                 actionScope.launch {
-                                    val authResult = com.example.utils.BiometricHelper.authenticate(context)
+                                    val authResult = com.example.security.BiometricHelper.authenticate(
+                                        context = context,
+                                        title = if (isFrenchProfile) "Exporter le PDF Sécurisé" else "Export Secure PDF",
+                                        subtitle = if (isFrenchProfile) "Confirmez votre identité pour continuer" else "Confirm your identity to continue"
+                                    )
                                     if (authResult) {
                                         showSecurePdfDialog = true
                                     }
@@ -1173,7 +1315,11 @@ fun ProfileScreen(
                             subtitle = "Signature cryptographique via Android Keystore",
                             onClick = {
                                 actionScope.launch {
-                                    val authResult = com.example.utils.BiometricHelper.authenticate(context)
+                                    val authResult = com.example.security.BiometricHelper.authenticate(
+                                        context = context,
+                                        title = if (isFrenchProfile) "Signature Cryptographique" else "Cryptographic Signature",
+                                        subtitle = if (isFrenchProfile) "Confirmez votre identité pour signer la carte" else "Confirm your identity to sign the card"
+                                    )
                                     if (authResult) {
                                         val payloadToSign = """
                                             {
@@ -1201,41 +1347,22 @@ fun ProfileScreen(
 
 
                     } else {
-                        val coroutineScope = rememberCoroutineScope()
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp)
-                                .clickable {
-                                    HapticHelper.performClick(context, haptic)
-                                    coroutineScope.launch {
-                                        val authResult = com.example.utils.BiometricHelper.authenticate(context)
-                                        isAuthenticated = authResult
-                                        if (authResult) {
-                                            HapticHelper.performCardUnlocked(context, haptic)
-                                            viewModel.logActivity("DIGITAL_ID_ACCESSED", "Digital ID accessed securely.")
-                                        }
-                                    }
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(24.dp).fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = "Locked",
-                                    modifier = Modifier.size(48.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(Translations.get(language, "credentials_locked"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(Translations.get(language, "tap_authenticate"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        com.example.ui.components.BiometricLockCard(
+                            title = Translations.get(language, "credentials_locked"),
+                            subtitle = Translations.get(language, "tap_authenticate"),
+                            unlockButtonLabel = if (isFrenchProfile) "Déverrouiller (Biométrie / Code)" else "Unlock (Biometrics / Passcode)",
+                            canAuthenticate = canBiometricAuthenticate,
+                            isAuthenticating = isBiometricAuthenticating,
+                            errorMessage = biometricAuthError,
+                            isFrench = isFrenchProfile,
+                            onUnlockClick = {
+                                HapticHelper.performClick(context, haptic)
+                                requestProfileUnlock()
+                            },
+                            cardTestTag = "profile_tab0_biometric_lock_card",
+                            buttonTestTag = "profile_tab0_unlock_button",
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                        )
                     }
                 }
 
@@ -1493,39 +1620,19 @@ fun ProfileScreen(
                             onStartVerification = { showVerificationDialog = true }
                         )
                     } else {
-                        val coroutineScope = rememberCoroutineScope()
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp)
-                                .clickable {
-                                    coroutineScope.launch {
-                                        val authResult = com.example.utils.BiometricHelper.authenticate(context)
-                                        isAuthenticated = authResult
-                                        if (authResult) {
-                                            viewModel.logActivity("DIGITAL_ID_ACCESSED", "Digital ID accessed securely.")
-                                        }
-                                    }
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(24.dp).fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = "Locked",
-                                    modifier = Modifier.size(48.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(Translations.get(language, "credentials_locked"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(Translations.get(language, "tap_authenticate"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        com.example.ui.components.BiometricLockCard(
+                            title = Translations.get(language, "credentials_locked"),
+                            subtitle = Translations.get(language, "tap_authenticate"),
+                            unlockButtonLabel = if (isFrenchProfile) "Déverrouiller (Biométrie / Code)" else "Unlock (Biometrics / Passcode)",
+                            canAuthenticate = canBiometricAuthenticate,
+                            isAuthenticating = isBiometricAuthenticating,
+                            errorMessage = biometricAuthError,
+                            isFrench = isFrenchProfile,
+                            onUnlockClick = { requestProfileUnlock() },
+                            cardTestTag = "profile_tab1_biometric_lock_card",
+                            buttonTestTag = "profile_tab1_unlock_button",
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                        )
                     }
                 }
             } else if (selectedTab == 2) {
@@ -1854,7 +1961,19 @@ fun ProfileScreen(
             memberId = memberId,
             fullName = profileFullName,
             verificationStatus = verificationStatus,
+            isFrench = isFrenchProfile,
             onDismiss = { showVerificationQrDialog = false }
+        )
+    }
+
+    val activeBadgeProof = communityBadgeProof
+    if (showCommunityBadgeDialog && isAuthenticated && activeBadgeProof != null) {
+        com.example.ui.components.CommunityBadgeProofDialog(
+            proof = activeBadgeProof,
+            isVerifying = isVerifyingCommunityBadge,
+            isFrench = isFrenchProfile,
+            onReverify = { badgeVerifyNonce += 1 },
+            onDismiss = { showCommunityBadgeDialog = false }
         )
     }
 
@@ -2289,6 +2408,12 @@ fun ProfileQrSection(
     var showPayloadDetails by remember { mutableStateOf(false) }
     var showTempLinkQrDialog by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    DisposableEffect(Unit) {
+        onDispose {
+            com.example.nfc.ProfileApduService.clearActivePayload()
+        }
+    }
 
     fun generateNewToken() {
         val timestamp = System.currentTimeMillis() / 1000
@@ -4331,25 +4456,60 @@ fun CredentialsDashboardSection(
                 Spacer(modifier = Modifier.height(20.dp))
 
                 var isBiometricUnlocked by remember { mutableStateOf(false) }
-                val activity = context as? androidx.fragment.app.FragmentActivity
-                val canAuthenticate = remember { com.example.utils.BiometricUtils.isBiometricAvailable(context) }
+                var isInlineAuthenticating by remember { mutableStateOf(false) }
+                var inlineAuthError by remember { mutableStateOf<String?>(null) }
+                val activity = remember(context) { context.findFragmentActivity() }
+                val canAuthenticate = remember(context) { com.example.security.BiometricHelper.canAuthenticate(context) }
 
-                if (!isBiometricUnlocked && canAuthenticate && activity != null) {
-                    Button(
-                        onClick = {
-                            com.example.utils.BiometricUtils.authenticate(
-                                activity = activity,
-                                onSuccess = { isBiometricUnlocked = true },
-                                onError = { /* User cancelled or failed */ }
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Fingerprint, contentDescription = "Unlock", modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Déverrouiller le Jeton")
+                fun unlockInlineToken() {
+                    if (!canAuthenticate || activity == null) {
+                        isBiometricUnlocked = false
+                        inlineAuthError = "Aucune authentification forte (biométrie ou code appareil) disponible."
+                        return
                     }
+                    isInlineAuthenticating = true
+                    inlineAuthError = null
+                    com.example.security.BiometricHelper.authenticate(
+                        activity = activity,
+                        title = "Déverrouiller le Jeton QR",
+                        subtitle = "Confirmez votre identité pour afficher votre QR code d'authentification.",
+                        onSuccess = {
+                            isInlineAuthenticating = false
+                            inlineAuthError = null
+                            isBiometricUnlocked = true
+                        },
+                        onError = { error ->
+                            isInlineAuthenticating = false
+                            isBiometricUnlocked = false
+                            inlineAuthError = error
+                        }
+                    )
+                }
+
+                com.example.ui.components.RelockOnBackground(
+                    enabled = !isInlineAuthenticating,
+                    onRelock = { isBiometricUnlocked = false }
+                )
+
+                LaunchedEffect(Unit) {
+                    if (canAuthenticate && activity != null) {
+                        unlockInlineToken()
+                    }
+                }
+
+                if (!isBiometricUnlocked) {
+                    com.example.ui.components.BiometricLockCard(
+                        title = "Jeton d'identité verrouillé",
+                        subtitle = "Authentifiez-vous par empreinte, visage ou code appareil pour afficher ce QR code et code-barres.",
+                        unlockButtonLabel = "Déverrouiller le Jeton",
+                        canAuthenticate = canAuthenticate,
+                        isAuthenticating = isInlineAuthenticating,
+                        errorMessage = inlineAuthError,
+                        isFrench = true,
+                        onUnlockClick = { unlockInlineToken() },
+                        cardTestTag = "inline_token_biometric_lock_card",
+                        buttonTestTag = "inline_token_unlock_button"
+                    )
                 } else {
                     // Generate ECDSA P-256 signed verification payload
                     val timestamp = remember { System.currentTimeMillis() }

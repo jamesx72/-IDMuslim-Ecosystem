@@ -38,14 +38,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.security.BiometricHelper
 import com.example.security.OfflineIdentityQrCodec
 import com.example.security.OfflineQrDisclosure
 import com.example.security.OfflineQrValidity
 import com.example.security.OfflineVerificationResult
 import com.example.security.SignedOfflineIdentityQr
+import com.example.ui.components.BiometricLockCard
 import com.example.ui.components.DigitalIdQrCard
 import com.example.ui.components.OfflineQrVerifierPanel
+import com.example.ui.components.RelockOnBackground
 import com.example.ui.components.UnverifiedQrLockedCard
+import com.example.ui.components.findFragmentActivity
 import com.example.ui.viewmodels.EventViewModel
 import com.example.utils.QRCodeGenerator
 import kotlinx.coroutines.Dispatchers
@@ -145,11 +149,14 @@ fun DigitalIdQrContent(
     language: String = "fr",
     isOnline: Boolean = true,
     defaultSecureWindow: Boolean = true,
+    requireBiometricUnlock: Boolean = true,
     onNavigateBack: () -> Unit,
     onOpenCameraScanner: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findHostActivity() }
+    val fragmentActivity = remember(context) { context.findFragmentActivity() }
+    val canAuthenticate = remember(context) { BiometricHelper.canAuthenticate(context) }
     val isFrench = language.equals("fr", ignoreCase = true)
 
     BackHandler(onBack = onNavigateBack)
@@ -158,6 +165,11 @@ fun DigitalIdQrContent(
     var selectedValidity by remember { mutableStateOf(OfflineQrValidity.OFFLINE_24H) }
     var disclosure by remember { mutableStateOf(OfflineQrDisclosure()) }
     var brightnessBoost by remember { mutableStateOf(false) }
+
+    var isBiometricUnlocked by remember(requireBiometricUnlock) { mutableStateOf(!requireBiometricUnlock) }
+    var isAuthenticating by remember { mutableStateOf(false) }
+    var biometricError by remember { mutableStateOf<String?>(null) }
+    var hasAutoPrompted by remember { mutableStateOf(false) }
 
     var signedQr by remember { mutableStateOf<SignedOfflineIdentityQr?>(null) }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -172,6 +184,67 @@ fun DigitalIdQrContent(
     val canIssueVerifiedQr = isVerified &&
         !isAccountSuspended &&
         !OfflineIdentityQrCodec.isRevokedOrSuspended(verificationStatus)
+
+    fun requestBiometricUnlock() {
+        if (!requireBiometricUnlock) {
+            isBiometricUnlocked = true
+            return
+        }
+        if (!canAuthenticate || fragmentActivity == null) {
+            isBiometricUnlocked = false
+            biometricError = if (isFrench) {
+                "Aucune authentification forte (biométrie ou code appareil) disponible."
+            } else {
+                "No strong authentication (biometric or device credential) is available."
+            }
+            return
+        }
+        isAuthenticating = true
+        biometricError = null
+        BiometricHelper.authenticate(
+            activity = fragmentActivity,
+            title = if (isFrench) "Déverrouiller la Carte QR" else "Unlock QR ID Card",
+            subtitle = if (isFrench) {
+                "Confirmez votre identité pour afficher votre carte QR signée."
+            } else {
+                "Confirm your identity to display your signed QR ID card."
+            },
+            onSuccess = {
+                isAuthenticating = false
+                biometricError = null
+                isBiometricUnlocked = true
+            },
+            onError = { error ->
+                isAuthenticating = false
+                isBiometricUnlocked = false
+                biometricError = error
+            }
+        )
+    }
+
+    RelockOnBackground(
+        enabled = requireBiometricUnlock && !isAuthenticating,
+        onRelock = {
+            isBiometricUnlocked = false
+            signedQr = null
+            qrBitmap = null
+            brightnessBoost = false
+        }
+    )
+
+    LaunchedEffect(selectedTab, canIssueVerifiedQr, isBiometricUnlocked) {
+        if (requireBiometricUnlock &&
+            selectedTab == DigitalIdQrTab.MY_CARD &&
+            canIssueVerifiedQr &&
+            !isBiometricUnlocked &&
+            !hasAutoPrompted &&
+            canAuthenticate &&
+            fragmentActivity != null
+        ) {
+            hasAutoPrompted = true
+            requestBiometricUnlock()
+        }
+    }
 
     // Optional FLAG_SECURE window protection while displaying live QR credentials
     DisposableEffect(activity, defaultSecureWindow) {
@@ -207,9 +280,10 @@ fun DigitalIdQrContent(
         }
     }
 
-    // Generate signed QR off the main thread whenever inputs or manual refresh change
+    // Generate signed QR off the main thread only after biometric unlock
     LaunchedEffect(
         canIssueVerifiedQr,
+        isBiometricUnlocked,
         memberId,
         fullName,
         verificationStatus,
@@ -220,7 +294,7 @@ fun DigitalIdQrContent(
         selectedValidity,
         refreshNonce
     ) {
-        if (!canIssueVerifiedQr) {
+        if (!canIssueVerifiedQr || !isBiometricUnlocked) {
             signedQr = null
             qrBitmap = null
             generationError = null
@@ -305,7 +379,24 @@ fun DigitalIdQrContent(
                     }
                 },
                 actions = {
-                    if (canIssueVerifiedQr && selectedTab == DigitalIdQrTab.MY_CARD) {
+                    if (canIssueVerifiedQr && isBiometricUnlocked && selectedTab == DigitalIdQrTab.MY_CARD) {
+                        if (requireBiometricUnlock) {
+                            IconButton(
+                                onClick = {
+                                    isBiometricUnlocked = false
+                                    signedQr = null
+                                    qrBitmap = null
+                                    brightnessBoost = false
+                                },
+                                modifier = Modifier.testTag("digital_id_qr_lock_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = if (isFrench) "Verrouiller la carte" else "Lock card",
+                                    tint = ScreenGoldSoft
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { brightnessBoost = !brightnessBoost },
                             modifier = Modifier.testTag("toggle_brightness_boost_button")
@@ -391,6 +482,25 @@ fun DigitalIdQrContent(
                                         isSuspended = isAccountSuspended || OfflineIdentityQrCodec.isRevokedOrSuspended(verificationStatus),
                                         isFrench = isFrench,
                                         onOpenVerifierTab = { selectedTab = DigitalIdQrTab.VERIFY_OFFLINE }
+                                    )
+                                } else if (!isBiometricUnlocked) {
+                                    BiometricLockCard(
+                                        title = if (isFrench) "Carte QR protégée" else "Protected QR ID Card",
+                                        subtitle = if (isFrench) {
+                                            "Authentifiez-vous par empreinte digitale, reconnaissance faciale ou code de l'appareil pour afficher votre carte d'identité signée."
+                                        } else {
+                                            "Authenticate with fingerprint, face unlock, or your device passcode to display your signed identity card."
+                                        },
+                                        unlockButtonLabel = if (isFrench) "Déverrouiller ma Carte QR" else "Unlock QR ID Card",
+                                        canAuthenticate = canAuthenticate,
+                                        isAuthenticating = isAuthenticating,
+                                        errorMessage = biometricError,
+                                        isFrench = isFrench,
+                                        onUnlockClick = { requestBiometricUnlock() },
+                                        secondaryActionLabel = if (isFrench) "Ouvrir le vérificateur hors-ligne" else "Open offline verifier",
+                                        onSecondaryAction = { selectedTab = DigitalIdQrTab.VERIFY_OFFLINE },
+                                        cardTestTag = "digital_id_qr_biometric_lock_card",
+                                        buttonTestTag = "digital_id_qr_unlock_button"
                                     )
                                 } else {
                                     DigitalIdQrCard(

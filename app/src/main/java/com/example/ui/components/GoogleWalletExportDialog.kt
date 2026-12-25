@@ -41,7 +41,7 @@ import com.example.utils.DigitalPassManager
 import com.example.utils.GoogleWalletManager
 import com.example.utils.GoogleWalletSaveResult
 import com.example.utils.HapticHelper
-import com.example.utils.BiometricHelper
+import com.example.security.BiometricHelper
 import kotlinx.coroutines.launch
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -704,12 +704,14 @@ fun GoogleWalletExportDialog(
                             HapticHelper.performClick(context, haptic)
                             if (activity != null) {
                                 coroutineScope.launch {
-                                    val session = com.example.network.ApiClient.getSessionManager()
-                                    val shouldAuth = session.isBiometricLockEnabled() && com.example.security.BiometricHelper.canAuthenticate(context)
-                                    val authSuccess = if (shouldAuth) {
-                                        BiometricHelper.authenticate(context)
-                                    } else {
-                                        true
+                                    val authSuccess = BiometricHelper.authenticate(
+                                        context = context,
+                                        title = "Export Google Wallet",
+                                        subtitle = "Confirmez votre identité pour exporter votre carte IDMuslim"
+                                    )
+                                    if (!authSuccess) {
+                                        statusMessage = "Authentification biométrique requise pour exporter la carte."
+                                        isSuccessMessage = false
                                     }
 
                                     if (authSuccess) {

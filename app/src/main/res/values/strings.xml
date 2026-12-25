@@ -16,4 +16,10 @@
     <string name="digital_wallet_empty_sensitive_desc">Conservez vos numéros médicaux d\'urgence, coordonnées bancaires IBAN ou codes confidentiels hors-ligne.</string>
     <string name="digital_wallet_rekey_button">Rotation de la Clé Maîtresse (Rekey)</string>
     <string name="digital_wallet_purge_button">Purge Cryptographique d\'Urgence</string>
+    <string name="biometric_lock_icon_cd">Authentification biométrique requise</string>
+    <string name="biometric_unavailable_message_fr">Aucune biométrie ni code d\'écran configuré sur cet appareil. Activez un verrouillage sécurisé dans les paramètres Android pour accéder à vos données sensibles.</string>
+    <string name="biometric_unavailable_message_en">No biometric or screen lock is configured on this device. Enable a secure screen lock in Android settings to access sensitive identity data.</string>
+    <string name="biometric_relock_cd_fr">Verrouiller les données sensibles</string>
+    <string name="biometric_relock_cd_en">Lock sensitive details</string>
+    <string name="community_badge_icon_cd">Badge communautaire et état de vérification cryptographique</string>
 </resources>

@@ -1793,10 +1793,25 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             "documentUrl" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
                             "createdAt" to timestamp
                         )
-                        FirebaseHelper.getFirestore(getApplication()).collection("verification_requests")
-                            .document(docId)
-                            .set(requestData)
-                        _verificationStep.value = "Document envoyé. En attente de validation..."
+                        val db = FirebaseHelper.getFirestore(getApplication())
+                        val requestRef = db.collection("verification_requests").document(docId)
+                        val batch = db.batch()
+                        batch.set(requestRef, requestData)
+                        val logEntry = stageBatchedActivityLog(
+                            db = db,
+                            batch = batch,
+                            actionType = "VERIFICATION_SUBMITTED",
+                            description = "Identity verification document submitted for review."
+                        )
+                        batch.commit()
+                            .addOnSuccessListener {
+                                persistLocalActivityLog(logEntry)
+                                _verificationStep.value = "Document envoyé. En attente de validation..."
+                            }
+                            .addOnFailureListener { e ->
+                                android.util.Log.w("EventViewModel", "Failed to submit verification request batch: ${e.message}")
+                                _verificationStep.value = "Échec d'enregistrement de la demande. Veuillez réessayer."
+                            }
                     }
                 }.addOnFailureListener {
                     setVerificationStatus("UNVERIFIED")
@@ -2372,8 +2387,24 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeFamilyMember(memberId: String) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-            .collection("family_members").document(memberId).delete()
+        val db = FirebaseHelper.getFirestore(getApplication())
+        val memberRef = db.collection("users").document(user.uid)
+            .collection("family_members").document(memberId)
+        val batch = db.batch()
+        batch.delete(memberRef)
+        val logEntry = stageBatchedActivityLog(
+            db = db,
+            batch = batch,
+            actionType = "INFO",
+            description = "Removed encrypted family member profile."
+        )
+        batch.commit()
+            .addOnSuccessListener {
+                persistLocalActivityLog(logEntry)
+            }
+            .addOnFailureListener { e ->
+                android.util.Log.w("EventViewModel", "Failed to remove family member: ${e.message}")
+            }
     }
 
     val allEvents: StateFlow<List<EventEntity>> = repository.allEvents.stateIn(
@@ -3803,8 +3834,24 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             }
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-                    .collection("received_payments").document(paymentId).delete()
+                val db = FirebaseHelper.getFirestore(getApplication())
+                val paymentRef = db.collection("users").document(user.uid)
+                    .collection("received_payments").document(paymentId)
+                val batch = db.batch()
+                batch.delete(paymentRef)
+                val logEntry = stageBatchedActivityLog(
+                    db = db,
+                    batch = batch,
+                    actionType = "PAYMENT_DELETED",
+                    description = "Deleted received payment record."
+                )
+                batch.commit()
+                    .addOnSuccessListener {
+                        persistLocalActivityLog(logEntry)
+                    }
+                    .addOnFailureListener { e ->
+                        android.util.Log.w("EventViewModel", "Failed to delete received payment batch: ${e.message}")
+                    }
             }
         }
     }

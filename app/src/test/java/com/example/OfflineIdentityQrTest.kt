@@ -198,6 +198,40 @@ class OfflineIdentityQrTest {
     }
 
     @Test
+    fun `verified member sees biometric lock gate by default and cannot bypass when unavailable`() {
+        composeTestRule.setContent {
+            IDMuslimTheme {
+                DigitalIdQrContent(
+                    memberId = "IDM-VER42",
+                    fullName = "Karim Mansouri",
+                    verificationStatus = "VERIFIED",
+                    tier = "EMERALD",
+                    isVerified = true,
+                    isAccountSuspended = false,
+                    community = "IDMuslim Global",
+                    dateOfBirth = "1992-01-15",
+                    residency = "Paris, France",
+                    language = "en",
+                    isOnline = false,
+                    defaultSecureWindow = false,
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("digital_id_qr_biometric_lock_card").assertExists()
+        composeTestRule.onNodeWithTag("digital_id_qr_image").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Karim Mansouri").assertDoesNotExist()
+
+        // Attempting unlock without enrolled biometric/device credential must fail closed.
+        composeTestRule.onNodeWithTag("digital_id_qr_unlock_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("digital_id_qr_biometric_lock_card").assertExists()
+        composeTestRule.onNodeWithTag("biometric_lock_error_banner").assertExists()
+        composeTestRule.onNodeWithTag("digital_id_qr_image").assertDoesNotExist()
+    }
+
+    @Test
     fun `verified member sees qr card and can self verify offline`() {
         composeTestRule.setContent {
             IDMuslimTheme {
@@ -214,6 +248,7 @@ class OfflineIdentityQrTest {
                     language = "en",
                     isOnline = false,
                     defaultSecureWindow = false,
+                    requireBiometricUnlock = false,
                     onNavigateBack = {}
                 )
             }
@@ -254,6 +289,7 @@ class OfflineIdentityQrTest {
                     isAccountSuspended = false,
                     language = "en",
                     defaultSecureWindow = false,
+                    requireBiometricUnlock = false,
                     onNavigateBack = {}
                 )
             }
@@ -261,5 +297,32 @@ class OfflineIdentityQrTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("qr_locked_status_card").assertExists()
         composeTestRule.onNodeWithText("Verification required").assertExists()
+    }
+
+    @Test
+    fun `verification token dialog fails closed and does not populate nfc payload without auth`() {
+        com.example.nfc.ProfileApduService.clearActivePayload()
+        composeTestRule.setContent {
+            IDMuslimTheme {
+                com.example.ui.components.VerificationTokenDialog(
+                    memberId = "IDM-VER42",
+                    fullName = "Karim Mansouri",
+                    verificationStatus = "VERIFIED",
+                    isFrench = false,
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("verification_token_lock_card").assertExists()
+        composeTestRule.onNodeWithTag("verification_token_qr_image").assertDoesNotExist()
+        assertEquals("{}", com.example.nfc.ProfileApduService.activePayload)
+
+        composeTestRule.onNodeWithTag("verification_token_unlock_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("verification_token_lock_card").assertExists()
+        composeTestRule.onNodeWithTag("biometric_lock_error_banner").assertExists()
+        composeTestRule.onNodeWithTag("verification_token_qr_image").assertDoesNotExist()
+        assertEquals("{}", com.example.nfc.ProfileApduService.activePayload)
     }
 }

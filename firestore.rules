@@ -144,7 +144,7 @@ service cloud.firestore {
           && (!('source' in request.resource.data) ||
               (request.resource.data.source is string
                && request.resource.data.source.size() <= 100
-               && !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC'])))
+               && !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC', 'CLOUD_FUNCTION_SOS'])))
           && validOptionalNumber(request.resource.data, 'timestamp')
           && validOptionalString(request.resource.data, 'actionType', 100)
           && validOptionalString(request.resource.data, 'description', 1000)
@@ -172,12 +172,23 @@ service cloud.firestore {
                               && validOptionalNumber(request.resource.data, 'updatedAt');
       }
 
-      // User privacy & app settings (strictly owner-only)
+      // User privacy & app settings (strictly owner-only, typed schema parity)
       match /settings/{settingId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 30
-                              && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
+                              && request.resource.data.keys().size() <= 15
+                              && validOptionalString(request.resource.data, 'profileVisibility', 40)
+                              && (!('showEmail' in request.resource.data) || request.resource.data.showEmail is bool)
+                              && (!('shareLocation' in request.resource.data) || request.resource.data.shareLocation is bool)
+                              && (!('shareData' in request.resource.data) || request.resource.data.shareData is bool)
+                              && (!('allowNotifications' in request.resource.data) || request.resource.data.allowNotifications is bool)
+                              && (!('shareLinkDob' in request.resource.data) || request.resource.data.shareLinkDob is bool)
+                              && (!('shareLinkResidency' in request.resource.data) || request.resource.data.shareLinkResidency is bool)
+                              && (!('shareLinkCommunity' in request.resource.data) || request.resource.data.shareLinkCommunity is bool)
+                              && (!('shareLinkStatus' in request.resource.data) || request.resource.data.shareLinkStatus is bool)
+                              && (!('shareLinkFullName' in request.resource.data) || request.resource.data.shareLinkFullName is bool)
+                              && (!('shareLinkPhoto' in request.resource.data) || request.resource.data.shareLinkPhoto is bool)
+                              && validOptionalNumber(request.resource.data, 'updatedAt');
       }
 
       // User payout configuration (strictly owner-only, bounded encrypted fields)
@@ -262,7 +273,12 @@ service cloud.firestore {
           && request.resource.data.keys().size() <= 20
           && validOptionalString(request.resource.data, 'name', 512)
           && validOptionalString(request.resource.data, 'url', 2048)
-          && validOptionalString(request.resource.data, 'storagePath', 512)
+          && (!('storagePath' in request.resource.data) ||
+              (request.resource.data.storagePath is string
+               && request.resource.data.storagePath.size() <= 512
+               && !request.resource.data.storagePath.matches('.*\\.\\..*')
+               && (request.resource.data.storagePath.matches('^encrypted_documents/' + userId + '/[A-Za-z0-9_-]+\\.enc$')
+                   || request.resource.data.storagePath.matches('^user_docs/' + userId + '/[A-Za-z0-9._-]+$'))))
           && validOptionalString(request.resource.data, 'docType', 100)
           && validOptionalString(request.resource.data, 'eccAlgorithm', 64)
           && validOptionalString(request.resource.data, 'eccFingerprint', 256)
@@ -392,7 +408,8 @@ service cloud.firestore {
         && request.resource.data.keys().size() <= 15
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['notifiedModerators', 'resolvedBy', 'resolvedAt', 'type'])
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
-        && validChangedOptionalString('status', 40)
+        && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
+            || (resource.data.status == 'ACTIVE' && request.resource.data.status in ['ACTIVE', 'RESOLVED', 'CANCELED']))
         && validChangedOptionalString('message', 1000)
         && validChangedOptionalString('location', 300)
       );

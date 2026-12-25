@@ -163,7 +163,11 @@ fun DigitalWalletScreen(
 
     val requestBiometricThen = { action: () -> Unit ->
         scope.launch {
-            val authenticated = com.example.utils.BiometricHelper.authenticate(context)
+            val authenticated = com.example.security.BiometricHelper.authenticate(
+                context = context,
+                title = "Portefeuille Chiffré IDMuslim",
+                subtitle = "Confirmez votre identité pour accéder à vos documents"
+            )
             if (authenticated) {
                 HapticHelper.performAuthSuccess(context, haptic)
                 action()

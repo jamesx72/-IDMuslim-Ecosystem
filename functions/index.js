@@ -2446,12 +2446,17 @@ exports.revokeMemberCard = sensitiveCallable(
   const reason = String(data?.reason || "USER_OR_ADMIN_REVOCATION").replace(/[\r\n]+/g, " ").slice(0, 200);
   const now = Date.now();
 
-  const activeTokens = await db.collection("verification_tokens")
+  const BATCH_LIMIT = 440;
+  const MAX_PAGES = 25;
+  let revokedTokensCount = 0;
+
+  // Fetch first page and atomically commit user revocation + audit log + first batch of tokens
+  const firstPage = await db.collection("verification_tokens")
     .where("uid", "==", targetUid)
     .where("revoked", "==", false)
+    .limit(BATCH_LIMIT)
     .get();
 
-  const BATCH_LIMIT = 440;
   const firstBatch = db.batch();
   firstBatch.set(db.collection("users").doc(targetUid), {
     isRevoked: true,
@@ -2461,29 +2466,41 @@ exports.revokeMemberCard = sensitiveCallable(
     membershipState: "MEMBERSHIP_INACTIVE",
     updatedAt: now,
   }, { merge: true });
-  activeTokens.docs.slice(0, BATCH_LIMIT).forEach((doc) => {
+  firstPage.docs.forEach((doc) => {
     firstBatch.update(doc.ref, { revoked: true, revokedAt: now, revokedBy: context.auth.uid });
   });
+  revokedTokensCount += firstPage.size;
+
+  let lastPageSize = firstPage.size;
   firstBatch.set(db.collection("admin_audit_logs").doc(), {
     action: "CARD_REVOKED",
     targetUid,
     actorUid: context.auth.uid,
     actorRole: callerRole,
     reason,
-    revokedTokensCount: activeTokens.size,
+    revokedTokensFirstBatch: firstPage.size,
     timestamp: admin.firestore.FieldValue.serverTimestamp(),
   });
   await firstBatch.commit();
 
-  for (let i = BATCH_LIMIT; i < activeTokens.docs.length; i += BATCH_LIMIT) {
+  // Drain any remaining active tokens in bounded pages
+  for (let page = 1; page < MAX_PAGES && lastPageSize === BATCH_LIMIT; page++) {
+    const nextPage = await db.collection("verification_tokens")
+      .where("uid", "==", targetUid)
+      .where("revoked", "==", false)
+      .limit(BATCH_LIMIT)
+      .get();
+    if (nextPage.empty) break;
     const batch = db.batch();
-    activeTokens.docs.slice(i, i + BATCH_LIMIT).forEach((doc) => {
+    nextPage.docs.forEach((doc) => {
       batch.update(doc.ref, { revoked: true, revokedAt: now, revokedBy: context.auth.uid });
     });
     await batch.commit();
+    revokedTokensCount += nextPage.size;
+    lastPageSize = nextPage.size;
   }
 
-  return { revoked: true, targetUid, revokedTokensCount: activeTokens.size };
+  return { revoked: true, targetUid, revokedTokensCount };
 });
 
 exports.setUserRole = sensitiveCallable(
