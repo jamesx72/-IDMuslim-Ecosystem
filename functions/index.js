@@ -2774,6 +2774,7 @@ exports.triggerSosAlert = sensitiveCallable(
       const modSnap = await db
         .collection("users")
         .where("role", "in", ["MODERATOR", "ADMIN", "SUPER_ADMIN"])
+        .select("fcmToken")
         .limit(50)
         .get();
       const tokens = [...new Set(

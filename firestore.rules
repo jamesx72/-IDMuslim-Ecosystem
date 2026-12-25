@@ -180,12 +180,30 @@ service cloud.firestore {
                               && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
       }
 
-      // User payout configuration (strictly owner-only)
+      // User payout configuration (strictly owner-only, bounded encrypted fields)
       match /payout_settings/{docId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 30
-                              && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is number);
+                              && request.resource.data.keys().size() <= 25
+                              && validOptionalString(request.resource.data, 'accountHolderName', 512)
+                              && validOptionalString(request.resource.data, 'iban', 512)
+                              && validOptionalString(request.resource.data, 'bicSwift', 512)
+                              && validOptionalString(request.resource.data, 'bankName', 512)
+                              && validOptionalString(request.resource.data, 'stripeAccountId', 512)
+                              && validOptionalString(request.resource.data, 'stripePaymentLink', 1024)
+                              && validOptionalString(request.resource.data, 'paypalEmail', 512)
+                              && validOptionalString(request.resource.data, 'paypalMeUsername', 512)
+                              && validOptionalString(request.resource.data, 'cryptoUsdtAddress', 512)
+                              && validOptionalString(request.resource.data, 'cryptoUsdtNetwork', 64)
+                              && validOptionalString(request.resource.data, 'cryptoBtcAddress', 512)
+                              && validOptionalString(request.resource.data, 'cryptoEthAddress', 512)
+                              && validOptionalString(request.resource.data, 'defaultCurrency', 16)
+                              && validOptionalString(request.resource.data, 'organizationType', 64)
+                              && validOptionalString(request.resource.data, 'encryptedWith', 32)
+                              && (!('instantQrEnabled' in request.resource.data) || request.resource.data.instantQrEnabled is bool)
+                              && (!('autoIssueReceipt' in request.resource.data) || request.resource.data.autoIssueReceipt is bool)
+                              && (!('isConfigured' in request.resource.data) || request.resource.data.isConfigured is bool)
+                              && validOptionalNumber(request.resource.data, 'updatedAt');
       }
 
       // User-recorded received payment ledger entries (strictly owner-only)
@@ -356,24 +374,26 @@ service cloud.firestore {
       );
     }
 
-    // 6. Emergency Declarations & SOS Broadcasts (strictly owner or moderator/admin read)
+    // 6. Emergency Declarations & SOS Broadcasts (strictly owner or moderator/admin read; server fields locked)
     match /emergency_declarations/{declId} {
       allow read: if isModerator() || (resource != null && isOwner(resource.data.userId));
       allow create: if isAuthenticated()
                     && request.resource.data.userId == request.auth.uid
-                    && request.resource.data.keys().size() <= 20
+                    && request.resource.data.keys().size() <= 15
+                    && !request.resource.data.keys().hasAny(['notifiedModerators', 'resolvedBy', 'resolvedAt'])
+                    && (!('status' in request.resource.data) || request.resource.data.status == 'ACTIVE')
                     && validOptionalNumber(request.resource.data, 'createdAt')
-                    && validOptionalString(request.resource.data, 'status', 40)
-                    && validOptionalString(request.resource.data, 'message', 2000)
+                    && validOptionalString(request.resource.data, 'message', 1000)
                     && validOptionalString(request.resource.data, 'location', 300);
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
         && request.resource.data.userId == resource.data.userId
-        && request.resource.data.keys().size() <= 20
+        && request.resource.data.keys().size() <= 15
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['notifiedModerators', 'resolvedBy', 'resolvedAt', 'type'])
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && validChangedOptionalString('status', 40)
-        && validChangedOptionalString('message', 2000)
+        && validChangedOptionalString('message', 1000)
         && validChangedOptionalString('location', 300)
       );
       allow delete: if isAdmin() || (

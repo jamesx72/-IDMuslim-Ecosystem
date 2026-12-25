@@ -997,6 +997,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun setupRealtimeSecurityStatusListener() {
         if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) return
         val user = FirebaseAuth.getInstance().currentUser ?: return
+        // Avoid attaching a duplicate listener when the consolidated users/{uid} sync listener is already active
+        if (userDocListenerRegistration != null && activeSyncUid == user.uid) return
         securityStatusListenerRegistration?.remove()
         securityStatusListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .addSnapshotListener { snapshot, error ->
@@ -2357,7 +2359,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             db = db,
             batch = batch,
             actionType = "INFO",
-            description = "Added family member: $fullName"
+            description = "Added encrypted family member profile."
         )
         batch.commit()
             .addOnSuccessListener {
@@ -3672,33 +3674,53 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 autoIssueReceipt = config.autoIssueReceipt
             )
             _payoutConfig.value = config.copy(isConfigured = true, updatedAt = System.currentTimeMillis())
-            logActivity("PAYOUT_CONFIG_UPDATED", "Paramètres de réception des paiements actualisés (${config.organizationType})")
 
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
+                fun enc(value: String): String =
+                    if (value.isBlank()) "" else (cryptoManager.encrypt(value) ?: "")
+
+                val db = FirebaseHelper.getFirestore(getApplication())
                 val configMap = mapOf(
-                    "accountHolderName" to config.accountHolderName,
-                    "iban" to config.iban,
-                    "bicSwift" to config.bicSwift,
-                    "bankName" to config.bankName,
-                    "stripeAccountId" to config.stripeAccountId,
-                    "stripePaymentLink" to config.stripePaymentLink,
-                    "paypalEmail" to config.paypalEmail,
-                    "paypalMeUsername" to config.paypalMeUsername,
-                    "cryptoUsdtAddress" to config.cryptoUsdtAddress,
+                    "accountHolderName" to enc(config.accountHolderName),
+                    "iban" to enc(config.iban),
+                    "bicSwift" to enc(config.bicSwift),
+                    "bankName" to enc(config.bankName),
+                    "stripeAccountId" to enc(config.stripeAccountId),
+                    "stripePaymentLink" to enc(config.stripePaymentLink),
+                    "paypalEmail" to enc(config.paypalEmail),
+                    "paypalMeUsername" to enc(config.paypalMeUsername),
+                    "cryptoUsdtAddress" to enc(config.cryptoUsdtAddress),
                     "cryptoUsdtNetwork" to config.cryptoUsdtNetwork,
-                    "cryptoBtcAddress" to config.cryptoBtcAddress,
-                    "cryptoEthAddress" to config.cryptoEthAddress,
+                    "cryptoBtcAddress" to enc(config.cryptoBtcAddress),
+                    "cryptoEthAddress" to enc(config.cryptoEthAddress),
                     "defaultCurrency" to config.defaultCurrency,
                     "organizationType" to config.organizationType,
                     "instantQrEnabled" to config.instantQrEnabled,
                     "autoIssueReceipt" to config.autoIssueReceipt,
                     "isConfigured" to true,
+                    "encryptedWith" to "AES-256-GCM",
                     "updatedAt" to System.currentTimeMillis()
                 )
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+                val batch = db.batch()
+                val payoutRef = db.collection("users").document(user.uid)
                     .collection("payout_settings").document("default")
-                    .set(configMap, com.google.firebase.firestore.SetOptions.merge())
+                batch.set(payoutRef, configMap, com.google.firebase.firestore.SetOptions.merge())
+                val logEntry = stageBatchedActivityLog(
+                    db = db,
+                    batch = batch,
+                    actionType = "PAYOUT_CONFIG_UPDATED",
+                    description = "Paramètres de réception des paiements actualisés (${config.organizationType})"
+                )
+                batch.commit()
+                    .addOnSuccessListener {
+                        persistLocalActivityLog(logEntry)
+                    }
+                    .addOnFailureListener { e ->
+                        android.util.Log.w("EventViewModel", "Failed to save payout config batch: ${e.message}")
+                    }
+            } else {
+                logActivity("PAYOUT_CONFIG_UPDATED", "Paramètres de réception des paiements actualisés (${config.organizationType})")
             }
 
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
