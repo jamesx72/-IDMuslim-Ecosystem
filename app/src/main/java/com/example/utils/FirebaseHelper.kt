@@ -19,6 +19,18 @@ object FirebaseHelper {
     @Volatile
     private var cachedDatabaseId: String? = null
 
+    @Volatile
+    private var appCheckInstalled: Boolean = false
+
+    private fun ensureAppCheckInstalled(context: Context) {
+        if (appCheckInstalled) return
+        synchronized(this) {
+            if (appCheckInstalled) return
+            AppCheckInstaller.install(context.applicationContext)
+            appCheckInstalled = true
+        }
+    }
+
     fun isValidFirebaseApiKey(apiKey: String): Boolean =
         apiKey.isNotBlank() &&
             !apiKey.contains("YOUR_FIREBASE", ignoreCase = true) &&
@@ -168,6 +180,7 @@ object FirebaseHelper {
         }
 
         if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+            ensureAppCheckInstalled(appContext)
             Log.d(TAG, "FirebaseApp already initialized.")
             return
         }
@@ -177,6 +190,7 @@ object FirebaseHelper {
         if (resourceOptions != null) {
             try {
                 FirebaseApp.initializeApp(appContext, resourceOptions)
+                ensureAppCheckInstalled(appContext)
                 Log.d(TAG, "FirebaseApp initialized successfully from google-services.json resources.")
                 return
             } catch (e: Exception) {
@@ -206,6 +220,7 @@ object FirebaseHelper {
                 .setStorageBucket("$projectId.firebasestorage.app")
                 .build()
             FirebaseApp.initializeApp(appContext, options)
+            ensureAppCheckInstalled(appContext)
             Log.d(TAG, "FirebaseApp initialized successfully from BuildConfig fallback.")
         } catch (e: Exception) {
             Log.e(TAG, "Error initializing Firebase: ${e.javaClass.simpleName}")

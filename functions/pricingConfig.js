@@ -129,27 +129,53 @@ function isValidConfiguredEnvValue(raw) {
   );
 }
 
+const PAYPAL_SUBSCRIPTION_PLAN_META = Object.freeze({
+  EMERALD_MONTHLY: Object.freeze({
+    envKey: "PAYPAL_PLAN_EMERALD_MONTHLY",
+    tier: "EMERALD",
+    billingCycle: "MONTHLY",
+    type: "EMERALD_MONTHLY",
+  }),
+  EMERALD_ANNUAL: Object.freeze({
+    envKey: "PAYPAL_PLAN_EMERALD_ANNUAL",
+    tier: "EMERALD",
+    billingCycle: "ANNUAL",
+    type: "EMERALD_ANNUAL",
+  }),
+  WAQF_MONTHLY: Object.freeze({
+    envKey: "PAYPAL_PLAN_WAQF_MONTHLY",
+    tier: "WAQF_PATRON",
+    billingCycle: "MONTHLY",
+    type: "WAQF_MONTHLY",
+  }),
+  WAQF_ANNUAL: Object.freeze({
+    envKey: "PAYPAL_PLAN_WAQF_ANNUAL",
+    tier: "WAQF_PATRON",
+    billingCycle: "ANNUAL",
+    type: "WAQF_ANNUAL",
+  }),
+});
+
 function resolvePayPalPlanIdForType(subscriptionTypeRaw, env = process.env) {
   const normalizedType = String(subscriptionTypeRaw || "").trim().toUpperCase();
-  if (normalizedType === "WAQF_ANNUAL") {
-    const envVal = String(env.PAYPAL_PLAN_WAQF_ANNUAL || "").trim();
-    return isValidConfiguredEnvValue(envVal) ? envVal : null;
+  const meta = PAYPAL_SUBSCRIPTION_PLAN_META[normalizedType];
+  if (!meta) {
+    return null;
   }
-  return null;
+  const envVal = String(env[meta.envKey] || "").trim();
+  return isValidConfiguredEnvValue(envVal) ? envVal : null;
 }
 
 function buildPayPalPlanIdMap(env = process.env) {
   const map = {};
-  const entries = [
-    ["PAYPAL_PLAN_EMERALD_MONTHLY", { tier: "EMERALD", billingCycle: "MONTHLY", type: "EMERALD_MONTHLY" }],
-    ["PAYPAL_PLAN_EMERALD_ANNUAL", { tier: "EMERALD", billingCycle: "ANNUAL", type: "EMERALD_ANNUAL" }],
-    ["PAYPAL_PLAN_WAQF_MONTHLY", { tier: "WAQF_PATRON", billingCycle: "MONTHLY", type: "WAQF_MONTHLY" }],
-    ["PAYPAL_PLAN_WAQF_ANNUAL", { tier: "WAQF_PATRON", billingCycle: "ANNUAL", type: "WAQF_ANNUAL" }],
-  ];
-  for (const [envKey, meta] of entries) {
-    const val = String(env[envKey] || "").trim();
+  for (const meta of Object.values(PAYPAL_SUBSCRIPTION_PLAN_META)) {
+    const val = String(env[meta.envKey] || "").trim();
     if (isValidConfiguredEnvValue(val)) {
-      map[val] = meta;
+      map[val] = {
+        tier: meta.tier,
+        billingCycle: meta.billingCycle,
+        type: meta.type,
+      };
     }
   }
   return map;
@@ -164,6 +190,7 @@ module.exports = {
   MEMBERSHIP_TIERS,
   DEFAULT_CURRENCY,
   WAQF_ANNUAL_PLAN_ID,
+  PAYPAL_SUBSCRIPTION_PLAN_META,
   normalizeCurrency,
   normalizeTier,
   normalizeCycle,

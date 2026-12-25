@@ -1,11 +1,15 @@
 "use strict";
 
 /**
- * Preflight verifier for PayPal Live Waqf Annual (P-9AV87381RR863301RNMVOINA).
+ * Preflight verifier for ALL 4 PayPal Live subscription plans:
+ * - EMERALD_MONTHLY  (PAYPAL_PLAN_EMERALD_MONTHLY)
+ * - EMERALD_ANNUAL   (PAYPAL_PLAN_EMERALD_ANNUAL)
+ * - WAQF_MONTHLY     (PAYPAL_PLAN_WAQF_MONTHLY)
+ * - WAQF_ANNUAL      (PAYPAL_PLAN_WAQF_ANNUAL)
  *
  * Uses built-in Node.js >=18 `fetch` (zero extra dependencies).
  * - Never prints secrets (`PAYPAL_CLIENT_SECRET`, access tokens).
- * - Never simulates a payment or marks the Live integration ready without real Live checks.
+ * - Never simulates a payment or marks Live ready without verifying all 4 plans + webhook events.
  *
  * Usage:
  *   npm --prefix functions run verify:paypal-live
@@ -15,7 +19,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { extractPayPalPlanPricing } = require("../paymentLogic");
-const { resolvePayPalPlanIdForType } = require("../pricingConfig");
+const { PAYPAL_SUBSCRIPTION_PLAN_META, resolvePayPalPlanIdForType } = require("../pricingConfig");
 
 const REQUIRED_WEBHOOK_EVENTS = [
   "BILLING.SUBSCRIPTION.ACTIVATED",
@@ -61,7 +65,6 @@ async function main() {
   const clientId = String(process.env.PAYPAL_CLIENT_ID || "").trim();
   const clientSecret = String(process.env.PAYPAL_CLIENT_SECRET || "").trim();
   const webhookId = String(process.env.PAYPAL_WEBHOOK_ID || "").trim();
-  const planId = resolvePayPalPlanIdForType("WAQF_ANNUAL", process.env);
 
   const missing = [];
   if (envName !== "live" && envName !== "production") {
@@ -70,14 +73,23 @@ async function main() {
   if (isPlaceholder(clientId)) missing.push("PAYPAL_CLIENT_ID");
   if (isPlaceholder(clientSecret)) missing.push("PAYPAL_CLIENT_SECRET");
   if (isPlaceholder(webhookId)) missing.push("PAYPAL_WEBHOOK_ID");
-  if (isPlaceholder(planId)) missing.push("PAYPAL_PLAN_WAQF_ANNUAL");
+
+  const resolvedPlans = [];
+  for (const [subType, meta] of Object.entries(PAYPAL_SUBSCRIPTION_PLAN_META)) {
+    const planId = resolvePayPalPlanIdForType(subType, process.env);
+    if (isPlaceholder(planId)) {
+      missing.push(meta.envKey);
+    } else {
+      resolvedPlans.push({ subType, planId, meta });
+    }
+  }
 
   if (missing.length > 0) {
     console.error("[FAIL] Missing or non-Live PayPal configuration:");
     for (const item of missing) {
       console.error(`  - ${item}`);
     }
-    console.error("[STATUS] PayPal Live is NOT verified / NOT operational.");
+    console.error("[STATUS] PayPal Live (4 plans) is NOT verified / NOT operational.");
     process.exitCode = 1;
     return;
   }
@@ -102,28 +114,37 @@ async function main() {
   const { access_token: accessToken } = await tokenResp.json();
   console.log("[PASS] PayPal Live OAuth2 token acquired.");
 
-  console.log(`[STEP 2/3] Inspecting PayPal Live Billing Plan ${planId}...`);
-  const planResp = await fetch(`${baseUrl}/v1/billing/plans/${encodeURIComponent(planId)}`, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-    },
-  });
-  if (!planResp.ok) {
-    console.error(`[FAIL] Plan lookup failed (HTTP ${planResp.status}).`);
+  console.log("[STEP 2/3] Inspecting all 4 PayPal Live Billing Plans...");
+  let anyPlanFailed = false;
+  for (const { subType, planId } of resolvedPlans) {
+    const planResp = await fetch(`${baseUrl}/v1/billing/plans/${encodeURIComponent(planId)}`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+    });
+    if (!planResp.ok) {
+      console.error(`[FAIL] ${subType} (${planId}) lookup failed (HTTP ${planResp.status}).`);
+      anyPlanFailed = true;
+      continue;
+    }
+    const planData = await planResp.json();
+    const parsedPlan = extractPayPalPlanPricing(planData);
+    if (!parsedPlan || parsedPlan.status !== "ACTIVE") {
+      console.error(
+        `[FAIL] ${subType} (${planId}) is missing pricing or not ACTIVE (status=${planData?.status || "UNKNOWN"}).`
+      );
+      anyPlanFailed = true;
+      continue;
+    }
+    console.log(
+      `[PASS] ${subType} (${parsedPlan.planId}) ACTIVE: ${parsedPlan.amountStr} ${parsedPlan.currency} / ${parsedPlan.intervalCount} ${parsedPlan.intervalUnit}.`
+    );
+  }
+  if (anyPlanFailed) {
     process.exitCode = 1;
     return;
   }
-  const planData = await planResp.json();
-  const parsedPlan = extractPayPalPlanPricing(planData);
-  if (!parsedPlan || parsedPlan.status !== "ACTIVE") {
-    console.error(`[FAIL] Plan ${planId} is missing pricing or not ACTIVE (status=${planData?.status || "UNKNOWN"}).`);
-    process.exitCode = 1;
-    return;
-  }
-  console.log(
-    `[PASS] Plan ${parsedPlan.planId} is ACTIVE: ${parsedPlan.amountStr} ${parsedPlan.currency} / ${parsedPlan.intervalCount} ${parsedPlan.intervalUnit}.`
-  );
 
   console.log(`[STEP 3/3] Verifying registered PayPal Live webhook (${webhookId})...`);
   const whResp = await fetch(`${baseUrl}/v1/notifications/webhooks`, {
@@ -158,7 +179,7 @@ async function main() {
   }
   console.log("[PASS] Webhook ID matches PayPal Live app and subscribes to all required events.");
   console.log(
-    "[NOTE] Preflight passed. To declare Live fully operational, complete 1 real Live subscription payment, confirm status in Firestore `users/{uid}/subscriptions/{subId}`, and confirm the signed webhook event is recorded as PROCESSED in `webhook_logs`."
+    "[NOTE] Preflight passed for all 4 plans. To declare Live fully operational, complete 1 real Live test per plan, confirm status in Firestore `users/{uid}/subscriptions/{subId}`, and confirm the signed webhook event is recorded as PROCESSED in `webhook_logs`."
   );
 }
 

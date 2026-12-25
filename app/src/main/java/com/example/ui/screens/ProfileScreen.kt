@@ -205,6 +205,8 @@ fun ProfileScreen(
     var showIdReadyAlert by remember { mutableStateOf(false) }
     var showNotificationsDialog by remember { mutableStateOf(false) }
     var showFaqDialog by remember { mutableStateOf(false) }
+    var showSosConfirmDialog by remember { mutableStateOf(false) }
+    var isSendingSos by remember { mutableStateOf(false) }
 
     val membershipTier by viewModel.membershipTier.collectAsState()
     val membershipStatus by viewModel.membershipStatus.collectAsState()
@@ -775,12 +777,7 @@ fun ProfileScreen(
                                     onPhotoClick = { showPhotoMenu = true },
                                     onDownloadPdfClick = { showSecurePdfDialog = true },
                                     onEmergencyClick = {
-                                        // Mock silent SOS alert
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            "SOS Silencieux Envoyé : Localisation (Lat: 48.8566, Lng: 2.3522) et infos médicales transmises via Firebase Messaging aux contacts d'urgence.",
-                                            android.widget.Toast.LENGTH_LONG
-                                        ).show()
+                                        showSosConfirmDialog = true
                                     }
                                 )
                             }
@@ -1875,6 +1872,54 @@ fun ProfileScreen(
             photoBase64 = profilePhoto,
             viewModel = viewModel,
             onDismiss = { showSecurePdfDialog = false }
+        )
+    }
+
+    if (showSosConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isSendingSos) showSosConfirmDialog = false },
+            title = { Text("Alerte SOS silencieuse") },
+            text = {
+                Text(
+                    if (com.example.sos.SosAlertManager.hasLocationPermission(context)) {
+                        "Votre position GPS réelle sera transmise au serveur IDMuslim (emergency_declarations) et aux modérateurs enregistrés via Firebase Messaging."
+                    } else {
+                        "La permission de localisation n'est pas accordée : l'alerte SOS sera transmise au serveur sans coordonnées GPS. Autorisez la localisation pour inclure votre position."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSendingSos,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        isSendingSos = true
+                        logoutScope.launch {
+                            val result = com.example.sos.SosAlertManager.sendSosAlert(context)
+                            isSendingSos = false
+                            showSosConfirmDialog = false
+                            val feedback = when (result) {
+                                is com.example.sos.SosDispatchResult.Sent -> {
+                                    val gpsNote = if (result.locationAttached) "avec position GPS réelle" else "sans GPS"
+                                    "SOS enregistré (${result.alertId.take(8)}) $gpsNote — ${result.notifiedModerators} modérateur(s) notifié(s)."
+                                }
+                                is com.example.sos.SosDispatchResult.Failed -> result.message
+                            }
+                            android.widget.Toast.makeText(context, feedback, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                ) {
+                    Text(if (isSendingSos) "Envoi..." else "Envoyer SOS")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSendingSos,
+                    onClick = { showSosConfirmDialog = false }
+                ) {
+                    Text("Annuler")
+                }
+            }
         )
     }
 

@@ -36,9 +36,17 @@ const {
   isValidAmountMatch,
   normalizeCurrency,
   normalizePaymentKind,
+  PAYPAL_SUBSCRIPTION_PLAN_META,
   resolvePayPalPlanIdForType,
   buildPayPalPlanIdMap,
 } = require("./pricingConfig");
+const {
+  isAppCheckVerified,
+  evaluateRateLimitWindow,
+  sanitizeSosPayload,
+  sanitizeEventId,
+  sanitizeMemberId,
+} = require("./securityGuards");
 const {
   DEFAULT_PROCESSING_TIMEOUT_MS,
   DEFAULT_MAX_WEBHOOK_RETRIES,
@@ -58,6 +66,90 @@ const MAX_WEBHOOK_RETRIES = DEFAULT_MAX_WEBHOOK_RETRIES;
 const PROCESSING_TIMEOUT_MS = DEFAULT_PROCESSING_TIMEOUT_MS;
 const ALLOWED_ROLES = new Set(["USER", "VERIFIED_MEMBER", "MODERATOR", "ADMIN", "SUPER_ADMIN"]);
 const QR_TOKEN_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Defense-in-depth App Check verification (in addition to `runWith({ enforceAppCheck: true })`).
+ */
+function assertAppCheck(context) {
+  if (!isAppCheckVerified(context, process.env)) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Firebase App Check token required."
+    );
+  }
+}
+
+/**
+ * Transactional Firestore-backed fixed-window rate limiter.
+ * Stores counters strictly in server-only `rate_limits/{key}`.
+ */
+async function enforceRateLimit(subjectKey, actionName, maxRequests, windowMs) {
+  const safeSubject = String(subjectKey || "anon").replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 80);
+  const safeAction = String(actionName || "default").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60);
+  const docId = `${safeAction}__${safeSubject}`;
+  const ref = db.collection("rate_limits").doc(docId);
+  const nowMs = Date.now();
+
+  const decision = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? (snap.data() || {}) : null;
+    const result = evaluateRateLimitWindow(existing, nowMs, windowMs, maxRequests);
+    if (result.allowed) {
+      tx.set(ref, {
+        action: safeAction,
+        count: result.count,
+        windowStartMs: result.windowStartMs,
+        resetAtMs: result.resetAtMs,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
+    return result;
+  });
+
+  if (!decision.allowed) {
+    throw new functions.https.HttpsError(
+      "resource-exhausted",
+      `Trop de requêtes. Veuillez réessayer dans ${decision.retryAfterSec} secondes.`,
+      { retryAfterSec: decision.retryAfterSec }
+    );
+  }
+  return decision;
+}
+
+/**
+ * Defensive hashed-IP burst rate limit for public HTTP webhook endpoints.
+ */
+async function enforceHttpRateLimit(req, res, actionName, maxRequests = 120, windowMs = 60000) {
+  const rawIp = String(req.headers["x-forwarded-for"] || req.ip || "unknown").split(",")[0].trim();
+  const ipHash = crypto.createHash("sha256").update(rawIp).digest("hex").slice(0, 24);
+  try {
+    await enforceRateLimit(`ip_${ipHash}`, actionName, maxRequests, windowMs);
+    return true;
+  } catch (err) {
+    if (err instanceof functions.https.HttpsError && err.code === "resource-exhausted") {
+      res.set("Retry-After", String(err.details?.retryAfterSec || 60));
+      res.status(429).json({ error: "Too many requests" });
+      return false;
+    }
+    console.warn(`Rate limiter error on ${actionName}:`, err.message);
+    return true;
+  }
+}
+
+/**
+ * Wrapper enforcing Firebase App Check + optional Auth + per-UID rate limit on callable functions.
+ */
+function sensitiveCallable({ action, maxRequests = 30, windowMs = 300000, requireAuth = true }, handler) {
+  return functions.runWith({ enforceAppCheck: true }).https.onCall(async (data, context) => {
+    assertAppCheck(context);
+    if (requireAuth && !context.auth) {
+      throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+    }
+    const subject = context.auth ? `uid_${context.auth.uid}` : `app_${context.app?.appId || "anon"}`;
+    await enforceRateLimit(subject, action, maxRequests, windowMs);
+    return handler(data, context);
+  });
+}
 
 function resolveAuthoritativePrice(tierRaw, cycleRaw, currencyRaw = "EUR") {
   const price = getAuthoritativePrice(tierRaw, cycleRaw, currencyRaw);
@@ -367,6 +459,9 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
+  if (!(await enforceHttpRateLimit(req, res, "stripe_webhook", 120, 60000))) {
+    return;
+  }
 
   if (!stripeClient || !stripeWebhookSecret) {
     console.error("Stripe webhook rejected: STRIPE_SECRET_KEY or STRIPE_WEBHOOK_SECRET is not configured.");
@@ -623,7 +718,9 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
 /**
  * 1b. HTTPS Callable: Create Stripe PaymentIntent with server-authoritative pricing & paymentKind
  */
-exports.createStripePaymentIntent = functions.https.onCall(async (data, context) => {
+exports.createStripePaymentIntent = sensitiveCallable(
+  { action: "stripe_payment_intent", maxRequests: 10, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -756,7 +853,9 @@ async function verifyPayPalWebhookSignature(req) {
 /**
  * 2a. HTTPS Callable: Create PayPal Order v2 (server-authoritative EUR/USD pricing & paymentKind)
  */
-exports.createPayPalOrder = functions.https.onCall(async (data, context) => {
+exports.createPayPalOrder = sensitiveCallable(
+  { action: "paypal_create_order", maxRequests: 15, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -825,7 +924,9 @@ exports.createPayPalOrder = functions.https.onCall(async (data, context) => {
 /**
  * 2b. HTTPS Callable: Capture Approved PayPal Order & Atomically Sync Entitlement
  */
-exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
+exports.capturePayPalOrder = sensitiveCallable(
+  { action: "paypal_capture_order", maxRequests: 15, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -938,7 +1039,9 @@ exports.capturePayPalOrder = functions.https.onCall(async (data, context) => {
  * Used by PayPal Hosted Checkout & return screens. Never accepts synthetic/invented IDs
  * and never activates paid membership unless PayPal confirms status COMPLETED.
  */
-exports.verifyPayPalOrder = functions.https.onCall(async (data, context) => {
+exports.verifyPayPalOrder = sensitiveCallable(
+  { action: "paypal_verify_order", maxRequests: 15, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -1180,7 +1283,9 @@ async function resolveSubscriptionContextFromBillingAgreement(billingAgreementId
 /**
  * 2c. HTTPS Callable: Fetch real PayPal Billing Plan details (price, currency, cycle, status)
  */
-exports.getPayPalPlanDetails = functions.https.onCall(async (data, context) => {
+exports.getPayPalPlanDetails = sensitiveCallable(
+  { action: "paypal_plan_details", maxRequests: 30, windowMs: 5 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -1208,24 +1313,35 @@ exports.getPayPalPlanDetails = functions.https.onCall(async (data, context) => {
 });
 
 /**
- * 2d. HTTPS Callable: Create a PayPal Live Billing Subscription for WAQF_ANNUAL
+ * 2d. HTTPS Callable: Create a PayPal Live Billing Subscription for any of the 4 configured plans
+ *     (EMERALD_MONTHLY, EMERALD_ANNUAL, WAQF_MONTHLY, WAQF_ANNUAL)
  */
-exports.createPayPalSubscription = functions.https.onCall(async (data, context) => {
+exports.createPayPalSubscription = sensitiveCallable(
+  { action: "paypal_create_sub", maxRequests: 10, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
   const uid = context.auth.uid;
   const subscriptionType = String(data?.subscriptionType || "WAQF_ANNUAL").trim().toUpperCase();
-  if (subscriptionType !== "WAQF_ANNUAL") {
-    throw new functions.https.HttpsError("invalid-argument", "Only WAQF_ANNUAL subscription is enabled.");
+  const planMeta = PAYPAL_SUBSCRIPTION_PLAN_META[subscriptionType];
+  if (!planMeta) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "Unsupported subscription type. Allowed: EMERALD_MONTHLY, EMERALD_ANNUAL, WAQF_MONTHLY, WAQF_ANNUAL."
+    );
   }
   const planId = resolvePayPalPlanIdForType(subscriptionType, process.env);
   if (!planId) {
-    throw new functions.https.HttpsError("failed-precondition", "PayPal plan ID is not configured.");
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      `PayPal plan ID (${planMeta.envKey}) is not configured on the server.`
+    );
   }
 
-  const trackingId = `WAQF-${crypto.randomUUID()}`;
-  const customId = `${uid}|WAQF_PATRON|ANNUAL|SUBSCRIPTION_PERIOD|${trackingId}`.slice(0, 127);
+  const trackingPrefix = planMeta.tier === "EMERALD" ? "EMR" : "WAQF";
+  const trackingId = `${trackingPrefix}-${crypto.randomUUID()}`;
+  const customId = `${uid}|${planMeta.tier}|${planMeta.billingCycle}|SUBSCRIPTION_PERIOD|${trackingId}`.slice(0, 127);
 
   try {
     const token = await getPayPalAccessToken();
@@ -1247,8 +1363,8 @@ exports.createPayPalSubscription = functions.https.onCall(async (data, context) 
           locale: "fr-FR",
           shipping_preference: "NO_SHIPPING",
           user_action: "SUBSCRIBE_NOW",
-          return_url: `${PAYPAL_SUBSCRIPTION_RETURN_URL}?type=WAQF_ANNUAL&tracking=${encodeURIComponent(trackingId)}`,
-          cancel_url: `${PAYPAL_SUBSCRIPTION_CANCEL_URL}?type=WAQF_ANNUAL&tracking=${encodeURIComponent(trackingId)}`,
+          return_url: `${PAYPAL_SUBSCRIPTION_RETURN_URL}?type=${encodeURIComponent(subscriptionType)}&tracking=${encodeURIComponent(trackingId)}`,
+          cancel_url: `${PAYPAL_SUBSCRIPTION_CANCEL_URL}?type=${encodeURIComponent(subscriptionType)}&tracking=${encodeURIComponent(trackingId)}`,
         },
       },
       {
@@ -1274,9 +1390,9 @@ exports.createPayPalSubscription = functions.https.onCall(async (data, context) 
       subscriptionId,
       {
         planId,
-        type: "WAQF_ANNUAL",
-        tier: "WAQF_PATRON",
-        billingCycle: "ANNUAL",
+        type: subscriptionType,
+        tier: planMeta.tier,
+        billingCycle: planMeta.billingCycle,
         trackingId,
         currency: planDetails?.currency || null,
         amount: planDetails?.amountNum || null,
@@ -1298,7 +1414,7 @@ exports.createPayPalSubscription = functions.https.onCall(async (data, context) 
       approvalUrl: approvalLink.href,
       status: String(subData.status || "APPROVAL_PENDING").toUpperCase(),
       planId,
-      type: "WAQF_ANNUAL",
+      type: subscriptionType,
       trackingId,
       currency: planDetails?.currency || null,
       amount: planDetails?.amountNum || null,
@@ -1315,7 +1431,9 @@ exports.createPayPalSubscription = functions.https.onCall(async (data, context) 
  * 2e. HTTPS Callable: Verify PayPal subscription status & completed payment directly with PayPal API.
  * Never trusts client status; requires a verified COMPLETED payment transaction before granting paid tier.
  */
-exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) => {
+exports.verifyPayPalSubscription = sensitiveCallable(
+  { action: "paypal_verify_sub", maxRequests: 10, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -1600,6 +1718,9 @@ exports.verifyPayPalSubscription = functions.https.onCall(async (data, context) 
 exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
+  }
+  if (!(await enforceHttpRateLimit(req, res, "paypal_webhook", 120, 60000))) {
+    return;
   }
 
   let webhookClaimRef = null;
@@ -1988,7 +2109,9 @@ exports.checkExpiredMembershipsCron = functions.pubsub
 /**
  * 5. HTTPS Callable: Server-side Gemini proxy (keeps GEMINI_API_KEY strictly off the client APK)
  */
-exports.askGemini = functions.https.onCall(async (data, context) => {
+exports.askGemini = sensitiveCallable(
+  { action: "ask_gemini", maxRequests: 20, windowMs: 5 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2086,7 +2209,9 @@ const EMAIL_TEMPLATES = {
   },
 };
 
-exports.sendTransactionalEmail = functions.https.onCall(async (data, context) => {
+exports.sendTransactionalEmail = sensitiveCallable(
+  { action: "send_email", maxRequests: 10, windowMs: 15 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2180,7 +2305,9 @@ function computeIndependentStates(userData) {
   return { idmuslimVerificationState, membershipState, isRevokedOrSuspended };
 }
 
-exports.issueVerificationQrToken = functions.https.onCall(async (_data, context) => {
+exports.issueVerificationQrToken = sensitiveCallable(
+  { action: "issue_qr_token", maxRequests: 30, windowMs: 5 * 60 * 1000 },
+  async (_data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2225,7 +2352,9 @@ exports.issueVerificationQrToken = functions.https.onCall(async (_data, context)
   };
 });
 
-exports.verifyMemberQrToken = functions.https.onCall(async (data, context) => {
+exports.verifyMemberQrToken = sensitiveCallable(
+  { action: "verify_qr_token", maxRequests: 60, windowMs: 5 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2298,7 +2427,9 @@ exports.verifyMemberQrToken = functions.https.onCall(async (data, context) => {
   };
 });
 
-exports.revokeMemberCard = functions.https.onCall(async (data, context) => {
+exports.revokeMemberCard = sensitiveCallable(
+  { action: "revoke_member_card", maxRequests: 20, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2355,7 +2486,9 @@ exports.revokeMemberCard = functions.https.onCall(async (data, context) => {
   return { revoked: true, targetUid, revokedTokensCount: activeTokens.size };
 });
 
-exports.setUserRole = functions.https.onCall(async (data, context) => {
+exports.setUserRole = sensitiveCallable(
+  { action: "set_user_role", maxRequests: 20, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2421,7 +2554,9 @@ async function deleteQueryBatch(queryRef) {
   }
 }
 
-exports.cancelMySubscription = functions.https.onCall(async (_data, context) => {
+exports.cancelMySubscription = sensitiveCallable(
+  { action: "cancel_subscription", maxRequests: 5, windowMs: 15 * 60 * 1000 },
+  async (_data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2495,7 +2630,9 @@ exports.cancelMySubscription = functions.https.onCall(async (_data, context) => 
   };
 });
 
-exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => {
+exports.exportMyPersonalData = sensitiveCallable(
+  { action: "export_personal_data", maxRequests: 3, windowMs: 60 * 60 * 1000 },
+  async (_data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2527,7 +2664,9 @@ exports.exportMyPersonalData = functions.https.onCall(async (_data, context) => 
   };
 });
 
-exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
+exports.deleteMyAccountData = sensitiveCallable(
+  { action: "delete_account_data", maxRequests: 3, windowMs: 60 * 60 * 1000 },
+  async (_data, context) => {
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -2568,6 +2707,7 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
   await deleteQueryBatch(db.collection("payment_intents").where("userId", "==", uid));
   await deleteQueryBatch(db.collection("emergency_declarations").where("userId", "==", uid));
   await deleteQueryBatch(db.collection("moderation_reports").where("reporterUid", "==", uid));
+  await deleteQueryBatch(db.collection("tickets").where("userId", "==", uid));
 
   await userRef.delete();
 
@@ -2580,3 +2720,345 @@ exports.deleteMyAccountData = functions.https.onCall(async (_data, context) => {
   await admin.auth().deleteUser(uid);
   return { deleted: true, uid };
 });
+
+// -----------------------------------------------------------------------------
+// 8. Real SOS Emergency Alert System (Firestore + FCM Moderator Dispatch)
+// -----------------------------------------------------------------------------
+
+exports.triggerSosAlert = sensitiveCallable(
+  { action: "trigger_sos", maxRequests: 5, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
+    const uid = context.auth.uid;
+    const now = Date.now();
+    const sanitized = sanitizeSosPayload(data || {});
+
+    const userSnap = await db.collection("users").doc(uid).get();
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const senderName = String(userData.fullName || context.auth.token?.name || "Membre IDMuslim")
+      .replace(/[\r\n]+/g, " ")
+      .slice(0, 120);
+
+    const alertRef = db.collection("emergency_declarations").doc();
+    const alertPayload = {
+      userId: uid,
+      senderName,
+      status: "ACTIVE",
+      type: "SILENT_SOS",
+      location: sanitized.locationLabel,
+      latitude: sanitized.latitude,
+      longitude: sanitized.longitude,
+      accuracyMeters: sanitized.accuracyMeters,
+      message: sanitized.message,
+      includeMedicalInfo: sanitized.includeMedicalInfo,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const batch = db.batch();
+    batch.set(alertRef, alertPayload);
+    batch.set(db.collection("users").doc(uid).collection("activity_logs").doc(), {
+      actionType: "SOS_ALERT_TRIGGERED",
+      description: sanitized.hasCoords
+        ? `Alerte SOS envoyée avec position GPS (${sanitized.locationLabel}).`
+        : "Alerte SOS envoyée (position GPS indisponible).",
+      location: sanitized.locationLabel,
+      status: "ACTIVE",
+      source: "CLOUD_FUNCTION_SOS",
+      timestamp: now,
+    });
+    await batch.commit();
+
+    // Notify active moderators/admins via FCM if valid tokens exist (never fake dispatch)
+    let notifiedModerators = 0;
+    try {
+      const modSnap = await db
+        .collection("users")
+        .where("role", "in", ["MODERATOR", "ADMIN", "SUPER_ADMIN"])
+        .limit(50)
+        .get();
+      const tokens = [...new Set(
+        modSnap.docs
+          .filter((d) => d.id !== uid)
+          .map((d) => String(d.data()?.fcmToken || "").trim())
+          .filter((t) => t.length >= 20)
+      )];
+
+      if (tokens.length > 0) {
+        const messagingResp = await admin.messaging().sendEachForMulticast({
+          tokens,
+          notification: {
+            title: "Alerte SOS IDMuslim",
+            body: sanitized.hasCoords
+              ? `${senderName} a déclenché une alerte SOS (${sanitized.locationLabel}).`
+              : `${senderName} a déclenché une alerte SOS (position indisponible).`,
+          },
+          data: {
+            type: "SOS_ALERT",
+            alertId: alertRef.id,
+            location: sanitized.locationLabel,
+          },
+          android: { priority: "high" },
+        });
+        notifiedModerators = messagingResp.successCount || 0;
+      }
+    } catch (fcmErr) {
+      console.warn("triggerSosAlert FCM dispatch warning:", fcmErr.message);
+    }
+
+    await alertRef.update({ notifiedModerators, updatedAt: Date.now() });
+
+    return {
+      alertId: alertRef.id,
+      status: "ACTIVE",
+      locationAttached: sanitized.hasCoords,
+      notifiedModerators,
+      createdAt: now,
+    };
+  }
+);
+
+exports.resolveSosAlert = sensitiveCallable(
+  { action: "resolve_sos", maxRequests: 10, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
+    const uid = context.auth.uid;
+    const role = resolveRoleFromClaims(context.auth.token);
+    const isMod = role === "MODERATOR" || role === "ADMIN" || role === "SUPER_ADMIN";
+    const alertId = sanitizeEventId(data?.alertId);
+    if (!alertId) {
+      throw new functions.https.HttpsError("invalid-argument", "Identifiant d'alerte invalide.");
+    }
+
+    const alertRef = db.collection("emergency_declarations").doc(alertId);
+    const snap = await alertRef.get();
+    if (!snap.exists) {
+      throw new functions.https.HttpsError("not-found", "Alerte SOS introuvable.");
+    }
+    const existing = snap.data() || {};
+    if (existing.userId !== uid && !isMod) {
+      throw new functions.https.HttpsError("permission-denied", "Accès refusé à cette alerte SOS.");
+    }
+
+    const now = Date.now();
+    await alertRef.update({
+      status: "RESOLVED",
+      resolvedBy: uid,
+      resolvedAt: now,
+      updatedAt: now,
+    });
+
+    return { alertId, status: "RESOLVED", resolvedAt: now };
+  }
+);
+
+// -----------------------------------------------------------------------------
+// 9. Real Events Backend (Atomic Firestore Transactions, Tickets & Waitlist)
+// -----------------------------------------------------------------------------
+
+exports.registerForEvent = sensitiveCallable(
+  { action: "register_event", maxRequests: 15, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
+    const uid = context.auth.uid;
+    const eventId = sanitizeEventId(data?.eventId);
+    if (!eventId) {
+      throw new functions.https.HttpsError("invalid-argument", "eventId invalide.");
+    }
+    const memberId = sanitizeMemberId(data?.memberId, uid);
+    const userSnap = await db.collection("users").doc(uid).get();
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    if (userData.isRevoked || userData.isSuspended) {
+      throw new functions.https.HttpsError("permission-denied", "Compte suspendu ou révoqué.");
+    }
+    if (userData.isVerified !== true) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Votre identité doit être vérifiée côté serveur pour vous inscrire à un événement."
+      );
+    }
+
+    const eventRef = db.collection("events").doc(eventId);
+    const regRef = eventRef.collection("registrations").doc(uid);
+    const waitRef = eventRef.collection("waitlist").doc(uid);
+    const now = Date.now();
+
+    return db.runTransaction(async (tx) => {
+      const [eventSnap, regSnap, waitSnap] = await Promise.all([
+        tx.get(eventRef),
+        tx.get(regRef),
+        tx.get(waitRef),
+      ]);
+
+      if (!eventSnap.exists) {
+        throw new functions.https.HttpsError("not-found", "Événement introuvable sur le serveur.");
+      }
+
+      if (regSnap.exists && String(regSnap.data()?.status || "").toUpperCase() === "CONFIRMED") {
+        const existingReg = regSnap.data() || {};
+        return {
+          registered: true,
+          alreadyRegistered: true,
+          status: "CONFIRMED",
+          eventId,
+          ticketId: existingReg.ticketId || "",
+          scanCode: existingReg.scanCode || "",
+        };
+      }
+
+      const eventData = eventSnap.data() || {};
+      const maxTickets = Number(eventData.maxTickets || 0);
+      const registeredCount = Number(eventData.registeredCount || 0);
+      const availableTickets = Number(
+        eventData.availableTickets !== undefined ? eventData.availableTickets : Math.max(0, maxTickets - registeredCount)
+      );
+
+      if (maxTickets > 0 && availableTickets <= 0) {
+        if (!waitSnap.exists) {
+          tx.set(waitRef, {
+            userId: uid,
+            memberId,
+            status: "WAITLISTED",
+            joinedAt: now,
+          });
+        }
+        return {
+          registered: false,
+          waitlisted: true,
+          status: "WAITLISTED",
+          eventId,
+          ticketId: "",
+          scanCode: "",
+        };
+      }
+
+      const ticketRef = db.collection("tickets").doc();
+      const rawCode = `EVT-${eventId}-${ticketRef.id}-${crypto.randomBytes(6).toString("hex")}`;
+      const scanCode = qrSigningSecret && qrSigningSecret !== "YOUR_QR_SIGNING_SECRET" && qrSigningSecret.length >= 16
+        ? `${rawCode}.${crypto.createHmac("sha256", qrSigningSecret).update(rawCode).digest("base64url").slice(0, 16)}`
+        : rawCode;
+
+      tx.set(ticketRef, {
+        eventId,
+        userId: uid,
+        memberId,
+        scanCode,
+        status: "VALID",
+        eventTitle: String(eventData.title || "").slice(0, 200),
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      tx.set(regRef, {
+        userId: uid,
+        memberId,
+        ticketId: ticketRef.id,
+        scanCode,
+        status: "CONFIRMED",
+        registeredAt: now,
+      });
+
+      if (waitSnap.exists) {
+        tx.delete(waitRef);
+      }
+
+      const updateFields = {
+        registeredCount: admin.firestore.FieldValue.increment(1),
+        updatedAt: now,
+      };
+      if (maxTickets > 0) {
+        updateFields.availableTickets = Math.max(0, availableTickets - 1);
+      }
+      tx.update(eventRef, updateFields);
+
+      return {
+        registered: true,
+        waitlisted: false,
+        status: "CONFIRMED",
+        eventId,
+        ticketId: ticketRef.id,
+        scanCode,
+      };
+    });
+  }
+);
+
+exports.cancelEventRegistration = sensitiveCallable(
+  { action: "cancel_event", maxRequests: 15, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
+    const uid = context.auth.uid;
+    const eventId = sanitizeEventId(data?.eventId);
+    if (!eventId) {
+      throw new functions.https.HttpsError("invalid-argument", "eventId invalide.");
+    }
+
+    const eventRef = db.collection("events").doc(eventId);
+    const regRef = eventRef.collection("registrations").doc(uid);
+    const now = Date.now();
+
+    return db.runTransaction(async (tx) => {
+      const [eventSnap, regSnap] = await Promise.all([tx.get(eventRef), tx.get(regRef)]);
+      if (!eventSnap.exists) {
+        throw new functions.https.HttpsError("not-found", "Événement introuvable.");
+      }
+      if (!regSnap.exists || String(regSnap.data()?.status || "").toUpperCase() !== "CONFIRMED") {
+        return { canceled: false, reason: "NOT_REGISTERED" };
+      }
+
+      const regData = regSnap.data() || {};
+      if (regData.ticketId) {
+        tx.update(db.collection("tickets").doc(regData.ticketId), {
+          status: "CANCELLED",
+          updatedAt: now,
+        });
+      }
+      tx.update(regRef, { status: "CANCELLED", canceledAt: now });
+
+      const eventData = eventSnap.data() || {};
+      const maxTickets = Number(eventData.maxTickets || 0);
+      const nextWaitSnap = await tx.get(
+        eventRef.collection("waitlist").orderBy("joinedAt", "asc").limit(1)
+      );
+
+      if (!nextWaitSnap.empty) {
+        const promotedDoc = nextWaitSnap.docs[0];
+        const promotedData = promotedDoc.data() || {};
+        const promotedTicketRef = db.collection("tickets").doc();
+        const rawCode = `EVT-${eventId}-${promotedTicketRef.id}-${crypto.randomBytes(6).toString("hex")}`;
+        const scanCode = qrSigningSecret && qrSigningSecret !== "YOUR_QR_SIGNING_SECRET" && qrSigningSecret.length >= 16
+          ? `${rawCode}.${crypto.createHmac("sha256", qrSigningSecret).update(rawCode).digest("base64url").slice(0, 16)}`
+          : rawCode;
+
+        tx.set(promotedTicketRef, {
+          eventId,
+          userId: promotedDoc.id,
+          memberId: promotedData.memberId || promotedDoc.id,
+          scanCode,
+          status: "VALID",
+          eventTitle: String(eventData.title || "").slice(0, 200),
+          promotedFromWaitlist: true,
+          createdAt: now,
+          updatedAt: now,
+        });
+        tx.set(eventRef.collection("registrations").doc(promotedDoc.id), {
+          userId: promotedDoc.id,
+          memberId: promotedData.memberId || promotedDoc.id,
+          ticketId: promotedTicketRef.id,
+          scanCode,
+          status: "CONFIRMED",
+          registeredAt: now,
+        });
+        tx.delete(promotedDoc.ref);
+        tx.update(eventRef, { updatedAt: now });
+        return { canceled: true, promotedUid: promotedDoc.id };
+      }
+
+      const updateFields = {
+        registeredCount: Math.max(0, Number(eventData.registeredCount || 1) - 1),
+        updatedAt: now,
+      };
+      if (maxTickets > 0) {
+        updateFields.availableTickets = Math.min(maxTickets, Number(eventData.availableTickets || 0) + 1);
+      }
+      tx.update(eventRef, updateFields);
+      return { canceled: true, promotedUid: null };
+    });
+  }
+);

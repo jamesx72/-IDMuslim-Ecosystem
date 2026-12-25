@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 import android.net.Uri
@@ -2434,46 +2435,85 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun registerMemberForEvent(eventId: Int, memberId: String, memberEmail: String = "", onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            // Early verification check using our Secure Authentication Middleware equivalent locally 
+            // Early verification check locally before hitting the Cloud Function
             if (!com.example.network.ApiClient.getSessionManager().isUserVerified()) {
-                println("Blocked by Middleware: Unverified member attempted registration.")
+                android.util.Log.w("EventViewModel", "Blocked: Unverified member attempted registration.")
+                onResult(false)
+                return@launch
+            }
+            val currentUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+            if (currentUser == null) {
+                android.util.Log.w("EventViewModel", "Blocked: Unauthenticated event registration attempt.")
                 onResult(false)
                 return@launch
             }
 
             try {
-                // Simulate backend API call going through the AuthInterceptor
-                com.example.network.ApiClient.backendApi.registerForEvent(
-                    eventId = eventId,
-                    request = com.example.network.RegistrationRequest(
-                        eventId = eventId,
-                        memberId = memberId,
-                        memberEmail = memberEmail
-                    )
+                val payload = hashMapOf(
+                    "eventId" to eventId.toString(),
+                    "memberId" to memberId
                 )
-            } catch (e: Exception) {
-                // Since our backend logic is mocked with a fake URL, it will fail here.
-                // We'll proceed with local database registration anyway for prototype flow purposes.
-                println("Backend API interceptor / call result: ${e.message}")
-            }
+                val response = com.google.firebase.functions.FirebaseFunctions.getInstance()
+                    .getHttpsCallable("registerForEvent")
+                    .call(payload)
+                    .await()
 
-            val ticket = TicketEntity(
-                eventId = eventId,
-                memberId = memberId,
-                scanCode = UUID.randomUUID().toString(),
-                status = "Valid"
-            )
-            val success = repository.registerForEvent(ticket)
-            if (success) {
-                // Find event to get the title
-                val event = repository.getEventById(eventId)
-                event?.let {
-                    if (memberEmail.isNotBlank()) {
-                        EmailService.sendConfirmationEmail(memberEmail, it.title)
+                @Suppress("UNCHECKED_CAST")
+                val resultData = response.data as? Map<String, Any?>
+                val status = (resultData?.get("status") as? String).orEmpty().uppercase()
+                val registered = resultData?.get("registered") as? Boolean ?: false
+                val scanCode = (resultData?.get("scanCode") as? String).orEmpty()
+
+                if (!registered || status != "CONFIRMED" || scanCode.isBlank()) {
+                    if (status == "WAITLISTED") {
+                        repository.joinWaitlist(eventId, memberId)
+                    }
+                    onResult(false)
+                    return@launch
+                }
+
+                val ticket = TicketEntity(
+                    eventId = eventId,
+                    memberId = memberId,
+                    scanCode = scanCode,
+                    status = "Valid"
+                )
+                val success = repository.registerForEvent(ticket)
+                if (success) {
+                    val event = repository.getEventById(eventId)
+                    event?.let {
+                        if (memberEmail.isNotBlank()) {
+                            EmailService.sendConfirmationEmail(memberEmail, it.title)
+                        }
                     }
                 }
+                onResult(success)
+            } catch (e: Exception) {
+                android.util.Log.e("EventViewModel", "registerForEvent Cloud Function failed: ${e.message}")
+                onResult(false)
             }
-            onResult(success)
+        }
+    }
+
+    fun cancelEventRegistration(eventId: Int, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val currentUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+            if (currentUser == null) {
+                onResult(false)
+                return@launch
+            }
+            try {
+                val response = com.google.firebase.functions.FirebaseFunctions.getInstance()
+                    .getHttpsCallable("cancelEventRegistration")
+                    .call(hashMapOf("eventId" to eventId.toString()))
+                    .await()
+                @Suppress("UNCHECKED_CAST")
+                val data = response.data as? Map<String, Any?>
+                onResult(data?.get("canceled") as? Boolean ?: false)
+            } catch (e: Exception) {
+                android.util.Log.e("EventViewModel", "cancelEventRegistration failed: ${e.message}")
+                onResult(false)
+            }
         }
     }
 

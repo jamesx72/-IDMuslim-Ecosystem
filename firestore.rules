@@ -408,6 +408,32 @@ service cloud.firestore {
       allow update, delete: if isModerator();
     }
 
+    // 9. Server-only rate limiter counters (Cloud Functions Admin SDK only)
+    match /rate_limits/{limitKey} {
+      allow read, write: if false;
+    }
+
+    // 10. Real Events Backend (public catalog read; admin create/update; Cloud Functions registrations & tickets)
+    match /events/{eventId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+
+      match /registrations/{uid} {
+        allow read: if isOwner(uid) || isModerator();
+        allow write: if false;
+      }
+
+      match /waitlist/{uid} {
+        allow read: if isOwner(uid) || isModerator();
+        allow write: if false;
+      }
+    }
+
+    match /tickets/{ticketId} {
+      allow read: if isModerator() || (resource != null && isOwner(resource.data.userId));
+      allow write: if false;
+    }
+
     // Default deny
     match /{document=**} {
       allow read, write: if false;
