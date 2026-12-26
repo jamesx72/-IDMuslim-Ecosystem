@@ -296,12 +296,13 @@ fun ProfileScreen(
 
     fun requestProfileUnlock() {
         val hostActivity = profileFragmentActivity
+        val methodsLabel = com.example.security.BiometricHelper.getSupportedMethodsLabel(context, isFrenchProfile)
         if (!canBiometricAuthenticate || hostActivity == null) {
             isAuthenticated = false
             biometricAuthError = if (isFrenchProfile) {
-                "Aucune authentification forte (biométrie ou code appareil) disponible."
+                "Aucune authentification sécurisée (empreinte, visage ou code appareil) disponible."
             } else {
-                "No strong authentication (biometric or device credential) is available."
+                "No secure authentication (fingerprint, face, or device credential) is available."
             }
             return
         }
@@ -309,11 +310,11 @@ fun ProfileScreen(
         biometricAuthError = null
         com.example.security.BiometricHelper.authenticate(
             activity = hostActivity,
-            title = if (isFrenchProfile) "Déverrouiller votre profil IDMuslim" else "Unlock IDMuslim Profile",
+            title = if (isFrenchProfile) "Déverrouiller votre carte IDMuslim" else "Unlock IDMuslim Card",
             subtitle = if (isFrenchProfile) {
-                "Confirmez votre identité (empreinte, visage ou code) pour afficher vos données."
+                "Confirmez votre identité ($methodsLabel) pour afficher votre carte."
             } else {
-                "Confirm your identity (fingerprint, face, or device code) to view your details."
+                "Confirm your identity ($methodsLabel) to view your card."
             },
             onSuccess = {
                 isBiometricAuthenticating = false

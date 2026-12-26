@@ -5,6 +5,21 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.network.ApiClient
 import com.example.network.EmailService
@@ -12,13 +27,21 @@ import com.example.nfc.ProfileApduService
 import com.example.payment.PayPalSubscriptionReturnBus
 import com.example.security.BiometricHelper
 import com.example.ui.IDMuslimApp
+import com.example.ui.components.BiometricLockCard
+import com.example.ui.screens.signOutWithCredentialManager
+import com.example.ui.theme.IDMuslimTheme
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 
 class MainActivity : FragmentActivity() {
   private var lastInteractionTime: Long = System.currentTimeMillis()
-  private var isBiometricPromptShowing = false
-  private val TIMEOUT_MILLIS = 30 * 1000L
+  private var leftForegroundAt: Long = 0L
+  private var isBiometricPromptShowing by mutableStateOf(false)
+  private var isSessionLocked by mutableStateOf(false)
+  private var sessionLockError by mutableStateOf<String?>(null)
+  private var hasAutoPromptedForLock = false
 
   @kotlin.OptIn(com.google.accompanist.permissions.ExperimentalPermissionsApi::class)
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,6 +53,15 @@ class MainActivity : FragmentActivity() {
     EmailService.initialize(ApiClient.getSessionManager())
     applyScreenSecurityFlag()
 
+    // Lock immediately on cold start when biometric lock is enabled for an active session
+    val sessionManager = ApiClient.getSessionManager()
+    if (savedInstanceState == null && isUserAuthenticated() && sessionManager.isBiometricLockEnabled()) {
+      isSessionLocked = true
+      ProfileApduService.clearActivePayload()
+    } else if (savedInstanceState != null) {
+      isSessionLocked = savedInstanceState.getBoolean(STATE_SESSION_LOCKED, false)
+    }
+
     enableEdgeToEdge()
     handlePayPalReturnIntent(intent)
     setContent {
@@ -37,15 +69,76 @@ class MainActivity : FragmentActivity() {
         val permissionState = rememberPermissionState(
           android.Manifest.permission.POST_NOTIFICATIONS
         )
-        androidx.compose.runtime.LaunchedEffect(Unit) {
+        LaunchedEffect(Unit) {
           if (!permissionState.status.isGranted) {
             permissionState.launchPermissionRequest()
           }
         }
       }
       val startRoute = if (intent?.action == "OPEN_DIGITAL_ID") "profile" else "auth"
-      IDMuslimApp(startRoute)
+      val lockScope = rememberCoroutineScope()
+      val isFrench = remember {
+        ApiClient.getSessionManager().getLanguage().equals("fr", ignoreCase = true)
+      }
+      val canAuth = remember(isSessionLocked) { BiometricHelper.canAuthenticate(this) }
+      val methodsLabel = remember(isSessionLocked, isFrench) {
+        BiometricHelper.getSupportedMethodsLabel(this, isFrench)
+      }
+
+      Box(modifier = Modifier.fillMaxSize()) {
+        IDMuslimApp(startRoute)
+
+        if (isSessionLocked) {
+          IDMuslimTheme {
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(24.dp),
+              contentAlignment = Alignment.Center
+            ) {
+              BiometricLockCard(
+                title = if (isFrench) "Session IDMuslim verrouillée" else "IDMuslim Session Locked",
+                subtitle = if (isFrench) {
+                  "Déverrouillez votre identité numérique ($methodsLabel)."
+                } else {
+                  "Unlock your digital identity ($methodsLabel)."
+                },
+                unlockButtonLabel = if (isFrench) "Déverrouiller" else "Unlock",
+                canAuthenticate = canAuth,
+                isAuthenticating = isBiometricPromptShowing,
+                errorMessage = sessionLockError,
+                isFrench = isFrench,
+                onUnlockClick = { triggerBiometricReAuth() },
+                secondaryActionLabel = if (isFrench) "Se déconnecter" else "Sign out",
+                onSecondaryAction = {
+                  signOutWithCredentialManager(
+                    context = this@MainActivity,
+                    scope = lockScope,
+                    onSignOutComplete = {
+                      ApiClient.getSessionManager().logout()
+                      ProfileApduService.clearActivePayload()
+                      isSessionLocked = false
+                      sessionLockError = null
+                      hasAutoPromptedForLock = false
+                      recreate()
+                    }
+                  )
+                },
+                cardTestTag = "session_biometric_lock_card",
+                buttonTestTag = "session_biometric_unlock_button",
+                modifier = Modifier.widthIn(max = 460.dp)
+              )
+            }
+          }
+        }
+      }
     }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(STATE_SESSION_LOCKED, isSessionLocked)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -56,8 +149,7 @@ class MainActivity : FragmentActivity() {
 
   override fun onUserInteraction() {
     super.onUserInteraction()
-    checkTimeoutAndAuthenticate()
-    if (!isBiometricPromptShowing) {
+    if (!isSessionLocked && !isBiometricPromptShowing) {
       lastInteractionTime = System.currentTimeMillis()
     }
   }
@@ -65,7 +157,11 @@ class MainActivity : FragmentActivity() {
   override fun onResume() {
     super.onResume()
     applyScreenSecurityFlag()
-    checkTimeoutAndAuthenticate()
+    checkTimeoutAndLock(returningFromBackground = leftForegroundAt > 0L)
+    if (isSessionLocked && !isBiometricPromptShowing && !hasAutoPromptedForLock) {
+      hasAutoPromptedForLock = true
+      triggerBiometricReAuth()
+    }
     if (!PayPalSubscriptionReturnBus.hasPendingReturn()) {
       PayPalSubscriptionReturnBus.awaitingSubscriptionId?.let { subId ->
         PayPalSubscriptionReturnBus.notifyReturn(
@@ -104,6 +200,22 @@ class MainActivity : FragmentActivity() {
     ProfileApduService.clearActivePayload()
   }
 
+  override fun onStop() {
+    super.onStop()
+    if (!isBiometricPromptShowing) {
+      leftForegroundAt = System.currentTimeMillis()
+    }
+  }
+
+  private fun isUserAuthenticated(): Boolean {
+    val sessionManager = ApiClient.getSessionManager()
+    val hasToken = !sessionManager.getAuthToken().isNullOrBlank()
+    val hasFirebaseUser = runCatching {
+      FirebaseApp.getApps(this).isNotEmpty() && FirebaseAuth.getInstance().currentUser != null
+    }.getOrDefault(false)
+    return hasToken || hasFirebaseUser
+  }
+
   private fun applyScreenSecurityFlag() {
     if (ApiClient.getSessionManager().isScreenSecurityEnabled()) {
       window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -112,35 +224,67 @@ class MainActivity : FragmentActivity() {
     }
   }
 
-  private fun checkTimeoutAndAuthenticate() {
+  private fun checkTimeoutAndLock(returningFromBackground: Boolean) {
     val sessionManager = ApiClient.getSessionManager()
-    if (!isBiometricPromptShowing && sessionManager.getAuthToken() != null && sessionManager.isBiometricLockEnabled()) {
-      val currentTime = System.currentTimeMillis()
-      if (currentTime - lastInteractionTime > TIMEOUT_MILLIS) {
-        triggerBiometricReAuth()
-      }
+    val shouldLock = BiometricHelper.shouldLockSession(
+      isLockEnabled = sessionManager.isBiometricLockEnabled(),
+      isAuthenticated = isUserAuthenticated(),
+      lastActiveMillis = if (leftForegroundAt > 0L) leftForegroundAt else lastInteractionTime,
+      nowMillis = System.currentTimeMillis(),
+      timeoutLabel = sessionManager.getAutoLockTimeout(),
+      returningFromBackground = returningFromBackground
+    )
+    leftForegroundAt = 0L
+    if (shouldLock && !isSessionLocked) {
+      isSessionLocked = true
+      sessionLockError = null
+      hasAutoPromptedForLock = false
+      ProfileApduService.clearActivePayload()
     }
   }
 
   private fun triggerBiometricReAuth() {
-    if (BiometricHelper.canAuthenticate(this)) {
-      isBiometricPromptShowing = true
+    val isFrench = ApiClient.getSessionManager().getLanguage().equals("fr", ignoreCase = true)
+    if (!BiometricHelper.canAuthenticate(this)) {
+      isBiometricPromptShowing = false
+      sessionLockError = if (isFrench) {
+        "Aucune empreinte, reconnaissance faciale ou code d'écran configuré sur cet appareil."
+      } else {
+        "No fingerprint, face recognition, or screen lock is configured on this device."
+      }
       ProfileApduService.clearActivePayload()
-      BiometricHelper.authenticate(
-        activity = this,
-        title = "Session Verrouillée",
-        subtitle = "Veuillez vous réauthentifier pour continuer",
-        onSuccess = {
-          isBiometricPromptShowing = false
-          lastInteractionTime = System.currentTimeMillis()
-          ProfileApduService.markFreshAuthenticationNow()
-        },
-        onError = {
-          // Do NOT reset lastInteractionTime on cancel/failure — keep session locked
-          isBiometricPromptShowing = false
-          ProfileApduService.clearActivePayload()
-        }
-      )
+      return
     }
+    isBiometricPromptShowing = true
+    sessionLockError = null
+    ProfileApduService.clearActivePayload()
+    BiometricHelper.authenticate(
+      activity = this,
+      title = if (isFrench) "Session Verrouillée" else "Session Locked",
+      subtitle = if (isFrench) {
+        "Confirmez avec votre empreinte, visage ou code appareil"
+      } else {
+        "Confirm with your fingerprint, face, or device passcode"
+      },
+      onSuccess = {
+        isBiometricPromptShowing = false
+        isSessionLocked = false
+        sessionLockError = null
+        hasAutoPromptedForLock = false
+        lastInteractionTime = System.currentTimeMillis()
+        ProfileApduService.markFreshAuthenticationNow()
+      },
+      onError = { err ->
+        // Keep session locked on cancel or failure — never unlock silently
+        isBiometricPromptShowing = false
+        isSessionLocked = true
+        sessionLockError = err
+        ProfileApduService.clearActivePayload()
+      }
+    )
+  }
+
+  companion object {
+    private const val STATE_SESSION_LOCKED = "state_session_locked"
   }
 }

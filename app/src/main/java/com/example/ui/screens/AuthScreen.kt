@@ -37,6 +37,9 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.network.ApiClient
+import com.example.security.BiometricHelper
+import com.example.ui.components.BiometricLockCard
+import com.example.ui.components.findFragmentActivity
 import com.example.ui.locales.Translations
 import com.example.utils.FirebaseHelper
 import com.example.utils.HapticHelper
@@ -136,11 +139,16 @@ private fun attemptAutoSignIn(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     onAuthSuccess: () -> Unit,
+    onRequireBiometric: () -> Unit,
     onUnauthenticated: () -> Unit
 ) {
     val auth = FirebaseAuth.getInstance()
     if (auth.currentUser != null) {
-        onAuthSuccess()
+        if (ApiClient.getSessionManager().isBiometricLockEnabled()) {
+            onRequireBiometric()
+        } else {
+            onAuthSuccess()
+        }
         return
     }
     val activity = context.findActivity() ?: run {
@@ -363,10 +371,49 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
 
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val fragmentActivity = remember(context) { context.findFragmentActivity() }
+    val canBiometricAuth = remember(context) { BiometricHelper.canAuthenticate(context) }
+    val biometricMethodsLabel = remember(context, isFrench) {
+        BiometricHelper.getSupportedMethodsLabel(context, isFrench)
+    }
 
     var isLoading by remember { mutableStateOf(false) }
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
+    var requiresBiometricUnlock by remember { mutableStateOf(false) }
+    var isBiometricAuthenticating by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun launchBiometricLogin() {
+        val host = fragmentActivity
+        if (host == null || !canBiometricAuth) {
+            errorMessage = if (isFrench) {
+                "Aucune empreinte, reconnaissance faciale ou code d'écran configuré sur cet appareil."
+            } else {
+                "No fingerprint, face recognition, or screen lock is configured on this device."
+            }
+            return
+        }
+        isBiometricAuthenticating = true
+        errorMessage = null
+        BiometricHelper.authenticate(
+            activity = host,
+            title = if (isFrench) "Connexion IDMuslim" else "IDMuslim Sign-In",
+            subtitle = if (isFrench) {
+                "Confirmez votre identité ($biometricMethodsLabel)"
+            } else {
+                "Confirm your identity ($biometricMethodsLabel)"
+            },
+            onSuccess = {
+                isBiometricAuthenticating = false
+                requiresBiometricUnlock = false
+                onAuthSuccess()
+            },
+            onError = { err ->
+                isBiometricAuthenticating = false
+                errorMessage = err
+            }
+        )
+    }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -376,6 +423,13 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
             onAuthSuccess = {
                 isCheckingAutoSignIn = false
                 onAuthSuccess()
+            },
+            onRequireBiometric = {
+                isCheckingAutoSignIn = false
+                requiresBiometricUnlock = true
+                if (canBiometricAuth && fragmentActivity != null) {
+                    launchBiometricLogin()
+                }
             },
             onUnauthenticated = {
                 isCheckingAutoSignIn = false
@@ -443,6 +497,35 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                     modifier = Modifier.padding(bottom = 28.dp)
                 )
 
+                if (requiresBiometricUnlock) {
+                    BiometricLockCard(
+                        title = if (isFrench) "Connexion biométrique" else "Biometric sign-in",
+                        subtitle = if (isFrench) {
+                            "Déverrouillez votre session active ($biometricMethodsLabel)."
+                        } else {
+                            "Unlock your active session ($biometricMethodsLabel)."
+                        },
+                        unlockButtonLabel = if (isFrench) "Se connecter par biométrie" else "Sign in with biometrics",
+                        canAuthenticate = canBiometricAuth,
+                        isAuthenticating = isBiometricAuthenticating,
+                        errorMessage = errorMessage,
+                        isFrench = isFrench,
+                        onUnlockClick = { launchBiometricLogin() },
+                        secondaryActionLabel = if (isFrench) "Changer de compte" else "Switch account",
+                        onSecondaryAction = {
+                            signOutWithCredentialManager(
+                                context = context,
+                                scope = coroutineScope,
+                                onSignOutComplete = {
+                                    requiresBiometricUnlock = false
+                                    errorMessage = null
+                                }
+                            )
+                        },
+                        cardTestTag = "auth_biometric_lock_card",
+                        buttonTestTag = "auth_biometric_unlock_button"
+                    )
+                } else {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
@@ -596,6 +679,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                             )
                         }
                     }
+                }
                 }
             }
         }

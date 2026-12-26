@@ -1,4 +1,5 @@
 package com.example.ui.screens
+import android.widget.Toast
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Storage
@@ -65,6 +66,9 @@ import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.AccountBalance
+import com.example.security.BiometricAvailability
+import com.example.security.BiometricHelper
+import com.example.ui.components.findFragmentActivity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -560,7 +564,13 @@ fun SettingsScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
-                    // Biometric Lock Toggle
+                    // Biometric Lock Toggle with live hardware status & confirmation prompt
+                    val biometricStatus = remember(context) { BiometricHelper.getBiometricStatus(context) }
+                    val isFrenchSettings = language.equals("fr", ignoreCase = true)
+                    val biometricMethods = remember(context, isFrenchSettings) {
+                        BiometricHelper.getSupportedMethodsLabel(context, isFrenchSettings)
+                    }
+                    val settingsHostActivity = remember(context) { context.findFragmentActivity() }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -570,13 +580,76 @@ fun SettingsScreen(
                             Icon(Icons.Default.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(16.dp))
                             Column {
-                                Text("Verrouillage Biométrique / PIN", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                                Text("Sécurise l'accès aux justificatifs et pièces d'identité", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (isFrenchSettings) "Verrouillage Biométrique / PIN" else "Biometric / PIN Lock",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    when (biometricStatus) {
+                                        BiometricAvailability.READY -> if (isFrenchSettings) {
+                                            "$biometricMethods — prêt pour la connexion et la carte"
+                                        } else {
+                                            "$biometricMethods — ready for sign-in and ID card"
+                                        }
+                                        BiometricAvailability.NONE_ENROLLED -> if (isFrenchSettings) {
+                                            "Configurez une empreinte, visage ou code dans Android"
+                                        } else {
+                                            "Set up fingerprint, face, or screen lock in Android"
+                                        }
+                                        BiometricAvailability.UNAVAILABLE -> if (isFrenchSettings) {
+                                            "Biométrie indisponible sur cet appareil"
+                                        } else {
+                                            "Biometrics unavailable on this device"
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (biometricStatus == BiometricAvailability.READY) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
                             }
                         }
                         Switch(
                             checked = biometricLockEnabled,
-                            onCheckedChange = { viewModel.updateBiometricLock(it) }
+                            onCheckedChange = { targetEnabled ->
+                                val host = settingsHostActivity
+                                if (biometricStatus != BiometricAvailability.READY || host == null) {
+                                    if (targetEnabled) {
+                                        Toast.makeText(
+                                            context,
+                                            if (isFrenchSettings) {
+                                                "Configurez d'abord une empreinte, reconnaissance faciale ou code d'écran dans Android."
+                                            } else {
+                                                "First set up fingerprint, face recognition, or a screen lock in Android settings."
+                                            },
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    } else {
+                                        viewModel.updateBiometricLock(false)
+                                    }
+                                } else {
+                                    BiometricHelper.authenticate(
+                                        activity = host,
+                                        title = if (targetEnabled) {
+                                            if (isFrenchSettings) "Activer la biométrie" else "Enable biometrics"
+                                        } else {
+                                            if (isFrenchSettings) "Désactiver la biométrie" else "Disable biometrics"
+                                        },
+                                        subtitle = if (isFrenchSettings) {
+                                            "Confirmez avec votre empreinte, visage ou code ($biometricMethods)"
+                                        } else {
+                                            "Confirm with your fingerprint, face, or passcode ($biometricMethods)"
+                                        },
+                                        onSuccess = { viewModel.updateBiometricLock(targetEnabled) },
+                                        onError = { err ->
+                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                }
+                            }
                         )
                     }
 

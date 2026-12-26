@@ -2,6 +2,7 @@ package com.example.security
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -12,19 +13,78 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
+enum class BiometricAvailability {
+    READY,
+    NONE_ENROLLED,
+    UNAVAILABLE
+}
+
 /**
  * Single canonical biometric authentication helper for IDMuslim.
- * Uses BIOMETRIC_STRONG or DEVICE_CREDENTIAL and fails closed whenever
- * hardware/credentials are unavailable or authentication is canceled/failed.
+ * Supports fingerprint, face recognition (Class 2/3), or device credential (PIN/pattern/password)
+ * and fails closed whenever hardware/credentials are unavailable or authentication is canceled/failed.
  */
 object BiometricHelper {
 
+    // Supports Class 3 fingerprint, Class 3/Class 2 face recognition, and device credential fallback.
     private const val ALLOWED_AUTHENTICATORS =
-        BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    private const val DEFAULT_TIMEOUT_MILLIS = 5 * 60 * 1000L
+
+    fun resolveAutoLockTimeoutMillis(timeoutLabel: String): Long? = when (timeoutLabel.trim()) {
+        "Immédiat", "Immediate" -> 0L
+        "1 min" -> 60_000L
+        "5 min" -> 5 * 60_000L
+        "15 min" -> 15 * 60_000L
+        "Jamais", "Never" -> null
+        else -> DEFAULT_TIMEOUT_MILLIS
+    }
+
+    fun shouldLockSession(
+        isLockEnabled: Boolean,
+        isAuthenticated: Boolean,
+        lastActiveMillis: Long,
+        nowMillis: Long,
+        timeoutLabel: String,
+        returningFromBackground: Boolean = false
+    ): Boolean {
+        if (!isLockEnabled || !isAuthenticated) return false
+        val timeoutMs = resolveAutoLockTimeoutMillis(timeoutLabel) ?: return false
+        if (timeoutMs == 0L) return returningFromBackground
+        return (nowMillis - lastActiveMillis) >= timeoutMs
+    }
+
+    fun getBiometricStatus(context: Context): BiometricAvailability {
+        val biometricManager = BiometricManager.from(context)
+        return when (biometricManager.canAuthenticate(ALLOWED_AUTHENTICATORS)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.READY
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
+            else -> BiometricAvailability.UNAVAILABLE
+        }
+    }
+
+    fun hasFingerprintHardware(context: Context): Boolean =
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+
+    fun hasFaceHardware(context: Context): Boolean =
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_FACE)
+
+    fun getSupportedMethodsLabel(context: Context, isFrench: Boolean): String {
+        val hasFp = hasFingerprintHardware(context)
+        val hasFace = hasFaceHardware(context)
+        return when {
+            hasFp && hasFace -> if (isFrench) "Empreinte digitale, visage ou code" else "Fingerprint, Face or passcode"
+            hasFp -> if (isFrench) "Empreinte digitale ou code appareil" else "Fingerprint or device passcode"
+            hasFace -> if (isFrench) "Reconnaissance faciale ou code" else "Face recognition or passcode"
+            else -> if (isFrench) "Biométrie ou code de l'appareil" else "Biometrics or device passcode"
+        }
+    }
 
     fun canAuthenticate(context: Context): Boolean {
-        val biometricManager = BiometricManager.from(context)
-        return biometricManager.canAuthenticate(ALLOWED_AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
+        return getBiometricStatus(context) == BiometricAvailability.READY
     }
 
     fun authenticate(
@@ -36,7 +96,7 @@ object BiometricHelper {
     ) {
         if (!canAuthenticate(activity)) {
             HapticHelper.performAuthError(activity)
-            onError("Aucune authentification forte (biométrie ou code appareil) disponible.")
+            onError("Aucune authentification sécurisée (empreinte, visage ou code appareil) disponible.")
             return
         }
 
@@ -72,13 +132,18 @@ object BiometricHelper {
             .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
             .build()
 
-        biometricPrompt.authenticate(promptInfo)
+        runCatching {
+            biometricPrompt.authenticate(promptInfo)
+        }.onFailure { err ->
+            HapticHelper.performAuthError(activity)
+            onError(err.localizedMessage ?: "Erreur lors du lancement de la biométrie.")
+        }
     }
 
     suspend fun authenticate(
         context: Context,
         title: String = "Accès Sécurisé IDMuslim",
-        subtitle: String = "Veuillez confirmer votre identité pour continuer"
+        subtitle: String = "Confirmez avec votre empreinte, visage ou code appareil"
     ): Boolean = suspendCancellableCoroutine { continuation ->
         val activity = context.findFragmentActivity()
         if (activity == null || !canAuthenticate(context)) {
