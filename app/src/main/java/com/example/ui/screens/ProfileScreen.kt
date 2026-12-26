@@ -2431,37 +2431,39 @@ fun ProfileQrSection(
             "sig-failed-pki"
         }
         
-        val hashInt = java.lang.Math.abs(memberId.hashCode().toLong())
-        val hex1 = (hashInt and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-        val hex2 = ((hashInt shr 16) and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-        val hex3 = ((hashInt shr 32) and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-        val cHash = "SHA256:$hex1-$hex2-$hex3"
-        val hash = java.lang.Math.abs(memberId.hashCode())
-        val b1 = (hash and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val b2 = ((hash shr 8) and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val b3 = ((hash shr 16) and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val b4 = ((hash shr 24) and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val nUid = "04:$b1:$b2:$b3:$b4"
+        val digestBytes = try {
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(payloadRaw.toByteArray(Charsets.UTF_8))
+        } catch (_: Exception) {
+            ByteArray(16)
+        }
+        val cHashHex = digestBytes.take(6).joinToString("") { "%02X".format(it) }
+        val cHash = "SHA256:${cHashHex.chunked(4).joinToString("-")}"
+        val nUid = "04:${digestBytes.take(4).joinToString(":") { "%02X".format(it) }}"
 
-        securePayload = """
-            {
-              "id": "$memberId",
-              "status": "$vStat",
-              "name": "$vName",
-              "dob": "$vDob",
-              "residency": "$vRes",
-              "community": "$vCom",
-              "photoAttached": $shareLinkPhoto,
-              "issuedAt": $timestamp,
-              "sig": "$currentSignature",
-              "algorithm": "SHA-256",
-              "nfcUid": "$nUid",
-              "cryptoHash": "$cHash"
-            }
-        """.trimIndent()
-        
+        securePayload = org.json.JSONObject().apply {
+            put("id", memberId)
+            put("status", vStat)
+            put("name", vName)
+            put("dob", vDob)
+            put("residency", vRes)
+            put("community", vCom)
+            put("photoAttached", shareLinkPhoto)
+            put("issuedAt", timestamp)
+            put("sig", currentSignature)
+            put("algorithm", "SHA-256")
+            put("nfcUid", nUid)
+            put("cryptoHash", cHash)
+        }.toString()
+
         qrBitmapState = QRCodeGenerator.generateQRCode(securePayload, 512)
-        com.example.nfc.ProfileApduService.activePayload = securePayload
+        val isRevokedOrSuspended = verificationStatus.equals("SUSPENDED", ignoreCase = true) ||
+            verificationStatus.equals("REVOKED", ignoreCase = true)
+        if (isVerified && !isRevokedOrSuspended) {
+            com.example.nfc.ProfileApduService.activePayload = securePayload
+        } else {
+            com.example.nfc.ProfileApduService.clearActivePayload()
+        }
     }
 
     if (isDynamicMode) {
@@ -2481,41 +2483,44 @@ fun ProfileQrSection(
     } else {
         LaunchedEffect(memberId, isVerified) {
             val timestamp = System.currentTimeMillis() / 1000
-            val payloadRaw = "$memberId-${verificationStatus.ifEmpty { "UNVERIFIED" }}-$fullName-$dateOfBirth-$residency-$communityAffiliation"
-            currentSignature = try {
-                val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(payloadRaw.toByteArray())
-                bytes.joinToString("") { "%02x".format(it) }.take(24)
-            } catch (e: Exception) {
+            val vStat = verificationStatus.ifEmpty { "UNVERIFIED" }
+            val payloadRaw = "$memberId-$vStat-$fullName-$dateOfBirth-$residency-$communityAffiliation"
+            val digestBytes = try {
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(payloadRaw.toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+                ByteArray(16)
+            }
+            currentSignature = if (digestBytes.any { it != 0.toByte() }) {
+                digestBytes.joinToString("") { "%02x".format(it) }.take(24)
+            } else {
                 "sig-failed-pki"
             }
-            val hashInt = java.lang.Math.abs(memberId.hashCode().toLong())
-            val hex1 = (hashInt and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-            val hex2 = ((hashInt shr 16) and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-            val hex3 = ((hashInt shr 32) and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-            val cHash = "SHA256:$hex1-$hex2-$hex3"
-            val hash = java.lang.Math.abs(memberId.hashCode())
-            val b1 = (hash and 0xFF).toString(16).padStart(2, '0').uppercase()
-            val b2 = ((hash shr 8) and 0xFF).toString(16).padStart(2, '0').uppercase()
-            val b3 = ((hash shr 16) and 0xFF).toString(16).padStart(2, '0').uppercase()
-            val b4 = ((hash shr 24) and 0xFF).toString(16).padStart(2, '0').uppercase()
-            val nUid = "04:$b1:$b2:$b3:$b4"
+            val cHashHex = digestBytes.take(6).joinToString("") { "%02X".format(it) }
+            val cHash = "SHA256:${cHashHex.chunked(4).joinToString("-")}"
+            val nUid = "04:${digestBytes.take(4).joinToString(":") { "%02X".format(it) }}"
 
-            securePayload = """
-                {
-                  "id": "$memberId",
-                  "status": "${verificationStatus.ifEmpty { "UNVERIFIED" }}",
-                  "name": "$fullName",
-                  "dob": "$dateOfBirth",
-                  "residency": "$residency",
-                  "community": "$communityAffiliation",
-                  "sig": "$currentSignature",
-                  "mode": "static",
-                  "nfcUid": "$nUid",
-                  "cryptoHash": "$cHash"
-                }
-            """.trimIndent()
+            securePayload = org.json.JSONObject().apply {
+                put("id", memberId)
+                put("status", vStat)
+                put("name", fullName)
+                put("dob", dateOfBirth)
+                put("residency", residency)
+                put("community", communityAffiliation)
+                put("issuedAt", timestamp)
+                put("sig", currentSignature)
+                put("mode", "static")
+                put("nfcUid", nUid)
+                put("cryptoHash", cHash)
+            }.toString()
             qrBitmapState = QRCodeGenerator.generateQRCode(securePayload, 512)
-            com.example.nfc.ProfileApduService.activePayload = securePayload
+            val isRevokedOrSuspended = verificationStatus.equals("SUSPENDED", ignoreCase = true) ||
+                verificationStatus.equals("REVOKED", ignoreCase = true)
+            if (isVerified && !isRevokedOrSuspended) {
+                com.example.nfc.ProfileApduService.activePayload = securePayload
+            } else {
+                com.example.nfc.ProfileApduService.clearActivePayload()
+            }
         }
     }
 

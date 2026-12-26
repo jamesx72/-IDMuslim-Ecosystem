@@ -1,5 +1,6 @@
 package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Delete
@@ -31,7 +32,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import com.example.ui.viewmodels.EventViewModel
 import com.example.ui.locales.Translations
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,14 +72,15 @@ fun EditProfileScreen(
     var docExpiryDate by remember { mutableStateOf(currentExpiryDate ?: "") }
 
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    
+    var isProcessingPhoto by remember { mutableStateOf(false) }
+
     val decodedBitmap by remember(profilePhotoBase64) {
         derivedStateOf {
             if (!profilePhotoBase64.isNullOrEmpty()) {
                 try {
                     val decodedString = android.util.Base64.decode(profilePhotoBase64, android.util.Base64.DEFAULT)
                     android.graphics.BitmapFactory.decodeByteArray(decodedString, 0, decodedString.size)
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     null
                 }
             } else {
@@ -82,65 +88,85 @@ fun EditProfileScreen(
             }
         }
     }
-    
-    val processImageUri = { uri: android.net.Uri ->
-        try {
-            val resolver = context.contentResolver
-            val orientation = try {
-                resolver.openInputStream(uri)?.use { stream ->
-                    val exifInterface = android.media.ExifInterface(stream)
-                    exifInterface.getAttributeInt(
-                        android.media.ExifInterface.TAG_ORIENTATION,
+
+    val processImageUri: (android.net.Uri) -> Unit = { uri ->
+        coroutineScope.launch {
+            isProcessingPhoto = true
+            errorMessage = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = context.contentResolver
+                    val orientation = try {
+                        resolver.openInputStream(uri)?.use { stream ->
+                            val exifInterface = android.media.ExifInterface(stream)
+                            exifInterface.getAttributeInt(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_UNDEFINED
+                            )
+                        } ?: android.media.ExifInterface.ORIENTATION_UNDEFINED
+                    } catch (_: Exception) {
                         android.media.ExifInterface.ORIENTATION_UNDEFINED
-                    )
-                } ?: android.media.ExifInterface.ORIENTATION_UNDEFINED
-            } catch (e: Exception) {
-                android.media.ExifInterface.ORIENTATION_UNDEFINED
-            }
-            
-            @Suppress("DEPRECATION")
-            val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                val source = android.graphics.ImageDecoder.createSource(resolver, uri)
-                android.graphics.ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.isMutableRequired = true
+                    }
+
+                    @Suppress("DEPRECATION")
+                    val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        val source = android.graphics.ImageDecoder.createSource(resolver, uri)
+                        android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                            decoder.isMutableRequired = true
+                            val maxDim = maxOf(info.size.width, info.size.height)
+                            if (maxDim > 1600) {
+                                val factor = (maxDim / 1600f).toInt().coerceAtLeast(1)
+                                decoder.setTargetSampleSize(factor)
+                            }
+                        }
+                    } else {
+                        android.provider.MediaStore.Images.Media.getBitmap(resolver, uri)
+                    }
+
+                    val matrix = android.graphics.Matrix()
+                    when (orientation) {
+                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                    }
+                    val orientedBitmap = if (!matrix.isIdentity) {
+                        android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    } else {
+                        bitmap
+                    }
+
+                    val size = minOf(orientedBitmap.width, orientedBitmap.height)
+                    val x = (orientedBitmap.width - size) / 2
+                    val y = (orientedBitmap.height - size) / 2
+                    var squaredBitmap = android.graphics.Bitmap.createBitmap(orientedBitmap, x, y, size, size)
+                    if (squaredBitmap.config != android.graphics.Bitmap.Config.ARGB_8888) {
+                        squaredBitmap = squaredBitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+                    }
+
+                    val scaledBitmap = android.graphics.Bitmap.createScaledBitmap(squaredBitmap, 800, 800, true)
+                    val outputStream = java.io.ByteArrayOutputStream()
+                    scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, outputStream)
+                    android.util.Base64.encodeToString(outputStream.toByteArray(), android.util.Base64.NO_WRAP)
                 }
-            } else {
-                android.provider.MediaStore.Images.Media.getBitmap(resolver, uri)
             }
-            
-            val matrix = android.graphics.Matrix()
-            when (orientation) {
-                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            }
-            val orientedBitmap = if (!matrix.isIdentity()) {
-                android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-            } else {
-                bitmap
-            }
-            
-            val size = Math.min(orientedBitmap.width, orientedBitmap.height)
-            val x = (orientedBitmap.width - size) / 2
-            val y = (orientedBitmap.height - size) / 2
-            var squaredBitmap = android.graphics.Bitmap.createBitmap(orientedBitmap, x, y, size, size)
-            if (squaredBitmap.config != android.graphics.Bitmap.Config.ARGB_8888) {
-                squaredBitmap = squaredBitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
-            }
-            
-            val scaledBitmap = android.graphics.Bitmap.createScaledBitmap(squaredBitmap, 800, 800, true)
-            val outputStream = java.io.ByteArrayOutputStream()
-            scaledBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, outputStream)
-            val base64 = android.util.Base64.encodeToString(outputStream.toByteArray(), android.util.Base64.DEFAULT)
-            viewModel.updateProfilePhoto(base64)
-        } catch (e: Exception) {
-            e.printStackTrace()
+            isProcessingPhoto = false
+            result
+                .onSuccess { base64 ->
+                    viewModel.updateProfilePhoto(base64)
+                }
+                .onFailure {
+                    errorMessage = if (language.equals("fr", true)) {
+                        "Impossible de traiter la photo sélectionnée. Veuillez réessayer."
+                    } else {
+                        "Unable to process the selected photo. Please try again."
+                    }
+                }
         }
     }
 
-    val galleryLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
     ) { uri: android.net.Uri? ->
         if (uri != null) {
             processImageUri(uri)
@@ -148,7 +174,7 @@ fun EditProfileScreen(
     }
 
     val docOcrLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.PickVisualMedia()
     ) { uri: android.net.Uri? ->
         if (uri != null) {
             coroutineScope.launch {
@@ -236,7 +262,12 @@ fun EditProfileScreen(
                         .size(120.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { galleryLauncher.launch("image/*") },
+                        .clickable(enabled = !isProcessingPhoto) {
+                            galleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .testTag("edit_profile_photo_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     if (decodedBitmap != null) {
@@ -254,20 +285,28 @@ fun EditProfileScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    
-                    // Camera overlay icon
+
+                    // Camera overlay icon or progress indicator
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.3f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.CameraAlt,
-                            contentDescription = "Change Photo",
-                            tint = androidx.compose.ui.graphics.Color.White,
-                            modifier = Modifier.size(32.dp)
-                        )
+                        if (isProcessingPhoto) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                color = androidx.compose.ui.graphics.Color.White,
+                                strokeWidth = 2.5.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = "Change Photo",
+                                tint = androidx.compose.ui.graphics.Color.White,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -312,9 +351,16 @@ fun EditProfileScreen(
                         }
                     }
                     Button(
-                        onClick = { docOcrLauncher.launch("image/*") },
+                        onClick = {
+                            docOcrLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("edit_profile_ocr_button")
                     ) {
                         Text("Scanner", fontSize = 12.sp)
                     }
@@ -396,7 +442,7 @@ fun EditProfileScreen(
                         isSearchingCommunity = false
                     },
                     label = { Text(Translations.get(language, "community_affiliation")) },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).menuAnchor(MenuAnchorType.PrimaryNotEditable, true),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).menuAnchor(MenuAnchorType.PrimaryEditable, true),
                     shape = RoundedCornerShape(12.dp)
                 )
                 ExposedDropdownMenu(
@@ -579,7 +625,7 @@ fun EditProfileScreen(
             
             Button(
                 onClick = { docPickerLauncher.launch("application/pdf") },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 24.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer),
                 shape = RoundedCornerShape(12.dp),
                 enabled = !isUploadingDoc
@@ -606,55 +652,69 @@ fun EditProfileScreen(
 
             Button(
                 onClick = {
-                    if (fullName.isBlank() || dob.isBlank() || residency.isBlank() || community.isBlank()) {
+                    val trimmedName = fullName.trim()
+                    val trimmedDob = dob.trim()
+                    val trimmedResidency = residency.trim()
+                    val trimmedCommunity = community.trim()
+                    val trimmedPassport = passportNumber.trim()
+                    val trimmedLicense = licenseNumber.trim()
+                    val trimmedDocType = docType.trim()
+                    val trimmedDocNumber = docNumber.trim()
+                    val trimmedIssuingCountry = issuingCountry.trim()
+                    val trimmedExpiry = docExpiryDate.trim()
+
+                    if (trimmedName.isBlank() || trimmedDob.isBlank() || trimmedResidency.isBlank() || trimmedCommunity.isBlank()) {
                         errorMessage = Translations.get(language, "error_required_fields")
                         return@Button
                     }
-                    val dateRegex = Regex("^\\d{2}/\\d{2}/\\d{4}$")
-                    if (!dateRegex.matches(dob)) {
+                    if (!isStrictDateValid(trimmedDob)) {
                         errorMessage = Translations.get(language, "error_invalid_date")
                         return@Button
                     }
-                    if (docExpiryDate.isNotEmpty() && !dateRegex.matches(docExpiryDate)) {
-                        errorMessage = "La date d'expiration doit être au format JJ/MM/AAAA"
+                    if (trimmedExpiry.isNotEmpty() && !isStrictDateValid(trimmedExpiry)) {
+                        errorMessage = if (language.equals("fr", true)) {
+                            "La date d'expiration doit être une date valide au format JJ/MM/AAAA"
+                        } else {
+                            "Expiry date must be a valid date in DD/MM/YYYY format"
+                        }
                         return@Button
                     }
                     errorMessage = null
 
-                    val hasChanged = (fullName != currentFullName) ||
-                                     (dob != currentDob) ||
-                                     (residency != currentResidency) ||
-                                     (community != currentCommunity) ||
-                                     (passportNumber != currentPassport) ||
-                                     (licenseNumber != currentLicense) ||
-                                     (docType != currentDocType) ||
-                                     (docNumber != currentDocNumber) ||
-                                     (issuingCountry != currentIssuingCountry) ||
-                                     (docExpiryDate != currentExpiryDate)
-                                     
+                    val hasChanged = (trimmedName != currentFullName.orEmpty().trim()) ||
+                        (trimmedDob != currentDob.orEmpty().trim()) ||
+                        (trimmedResidency != currentResidency.orEmpty().trim()) ||
+                        (trimmedCommunity != currentCommunity.orEmpty().trim()) ||
+                        (trimmedPassport != currentPassport.orEmpty().trim()) ||
+                        (trimmedLicense != currentLicense.orEmpty().trim()) ||
+                        (trimmedDocType != currentDocType.orEmpty().trim()) ||
+                        (trimmedDocNumber != currentDocNumber.orEmpty().trim()) ||
+                        (trimmedIssuingCountry != currentIssuingCountry.orEmpty().trim()) ||
+                        (trimmedExpiry != currentExpiryDate.orEmpty().trim())
+
                     if (hasChanged) {
-                        viewModel.updateProfileFullName(fullName)
-                        viewModel.updateProfileDob(dob)
-                        viewModel.updateProfileResidency(residency)
-                        viewModel.updateProfileCommunityAffiliation(community)
-                        viewModel.updateProfilePassportNumber(passportNumber)
-                        viewModel.updateProfileLicenseNumber(licenseNumber)
-                        viewModel.updateProfileDocType(docType)
-                        viewModel.updateProfileDocNumber(docNumber)
-                        viewModel.updateProfileIssuingCountry(issuingCountry)
-                        viewModel.updateProfileExpiryDate(docExpiryDate)
-                        
+                        viewModel.updateProfileFullName(trimmedName)
+                        viewModel.updateProfileDob(trimmedDob)
+                        viewModel.updateProfileResidency(trimmedResidency)
+                        viewModel.updateProfileCommunityAffiliation(trimmedCommunity)
+                        viewModel.updateProfilePassportNumber(trimmedPassport)
+                        viewModel.updateProfileLicenseNumber(trimmedLicense)
+                        viewModel.updateProfileDocType(trimmedDocType)
+                        viewModel.updateProfileDocNumber(trimmedDocNumber)
+                        viewModel.updateProfileIssuingCountry(trimmedIssuingCountry)
+                        viewModel.updateProfileExpiryDate(trimmedExpiry)
+
                         viewModel.saveProfileToFirestore(
-                            fullName = fullName,
-                            dob = dob,
-                            residency = residency,
-                            community = community,
-                            passportNumber = passportNumber,
-                            licenseNumber = licenseNumber,
-                            docType = docType,
-                            docNumber = docNumber,
-                            issuingCountry = issuingCountry,
-                            expiryDate = docExpiryDate
+                            fullName = trimmedName,
+                            dob = trimmedDob,
+                            residency = trimmedResidency,
+                            community = trimmedCommunity,
+                            passportNumber = trimmedPassport,
+                            licenseNumber = trimmedLicense,
+                            docType = trimmedDocType,
+                            docNumber = trimmedDocNumber,
+                            issuingCountry = trimmedIssuingCountry,
+                            expiryDate = trimmedExpiry
                         )
 
                         viewModel.invalidateVerification() // Triggers re-verification
@@ -662,7 +722,8 @@ fun EditProfileScreen(
                     }
                     onNavigateBack()
                 },
-                modifier = Modifier.fillMaxWidth().testTag("profile_save_button"),
+                enabled = !isProcessingPhoto,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_save_button"),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text(Translations.get(language, "save_changes"), modifier = Modifier.padding(8.dp))
@@ -678,3 +739,16 @@ fun EditProfileScreen(
         }
     }
 }
+
+private fun isStrictDateValid(input: String): Boolean {
+    if (!Regex("^\\d{2}/\\d{2}/\\d{4}$").matches(input)) return false
+    return try {
+        val formatter = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply {
+            isLenient = false
+        }
+        formatter.parse(input) != null
+    } catch (_: Exception) {
+        false
+    }
+}
+

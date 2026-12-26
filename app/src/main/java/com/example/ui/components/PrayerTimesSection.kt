@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
@@ -45,18 +46,28 @@ fun PrayerTimesSection() {
     var isLocating by remember { mutableStateOf(false) }
     var showAdhanSettingsDialog by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var methodId by remember { mutableIntStateOf(sessionManager.getPrayerCalculationMethod()) }
+    var madhab by remember { mutableStateOf(sessionManager.getPrayerMadhab()) }
+    var highLatitudeRule by remember { mutableStateOf(sessionManager.getPrayerHighLatitudeRule()) }
 
     val fusedLocationClient = remember(context) {
         LocationServices.getFusedLocationProviderClient(context)
     }
 
-    val schedule: PrayerScheduleResult = remember(latitude, longitude, nowMillis / 60_000L) {
+    val schedule: PrayerScheduleResult = remember(
+        latitude,
+        longitude,
+        methodId,
+        madhab,
+        highLatitudeRule,
+        nowMillis / 60_000L
+    ) {
         PrayerTimesCalculator.calculateSchedule(
             latitude = latitude,
             longitude = longitude,
-            methodId = sessionManager.getPrayerCalculationMethod(),
-            madhab = sessionManager.getPrayerMadhab(),
-            highLatitudeRule = sessionManager.getPrayerHighLatitudeRule(),
+            methodId = methodId,
+            madhab = madhab,
+            highLatitudeRule = highLatitudeRule,
             nowMillis = nowMillis
         )
     }
@@ -280,6 +291,39 @@ fun PrayerTimesSection() {
                     )
                 }
 
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("prayer_section_qibla_summary"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Explore,
+                            contentDescription = if (isFr) "Direction de la Qibla" else "Qibla direction",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isFr) "Direction Qibla (Adhan)" else "Qibla Direction (Adhan)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    val distanceKm = schedule.distanceToKaabaKm.toInt()
+                    Text(
+                        text = "${schedule.qiblaBearing.toInt()}° · $distanceKm km",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 if (locationSource == PrayerLocationSource.DEFAULT && !PrayerLocationHelper.hasLocationPermission(context)) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -300,7 +344,19 @@ fun PrayerTimesSection() {
         AdhanSettingsDialog(
             onDismiss = {
                 showAdhanSettingsDialog = false
-                val timings = schedule.toTimings()
+                methodId = sessionManager.getPrayerCalculationMethod()
+                madhab = sessionManager.getPrayerMadhab()
+                highLatitudeRule = sessionManager.getPrayerHighLatitudeRule()
+                nowMillis = System.currentTimeMillis()
+                val updated = PrayerTimesCalculator.calculateSchedule(
+                    latitude = latitude,
+                    longitude = longitude,
+                    methodId = methodId,
+                    madhab = madhab,
+                    highLatitudeRule = highLatitudeRule,
+                    nowMillis = nowMillis
+                )
+                val timings = updated.toTimings()
                 if (sessionManager.getPrayerNotifications()) {
                     PrayerNotificationScheduler.schedulePrayerNotifications(context, timings)
                 } else {

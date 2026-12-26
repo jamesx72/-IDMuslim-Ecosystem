@@ -245,6 +245,10 @@ fun DigitalIdCard(
         }
     }
 
+    LaunchedEffect(userLatitude, userLongitude) {
+        compassManager.updateLocation(userLatitude, userLongitude)
+    }
+
     val qiblaBearing = remember(userLatitude, userLongitude) {
         QiblaCompassManager.calculateQiblaBearing(userLatitude, userLongitude)
     }
@@ -279,22 +283,24 @@ fun DigitalIdCard(
     )
     val blurModifier = if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier
 
-    // Deterministic cryptographic hash and NFC UID derived from memberId
-    val cryptoHash = remember(memberId) {
-        val hashInt = abs(memberId.hashCode().toLong())
-        val hex1 = (hashInt and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-        val hex2 = ((hashInt shr 16) and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-        val hex3 = ((hashInt shr 32) and 0xFFFF).toString(16).padStart(4, '0').uppercase()
-        "SHA256:$hex1-$hex2-$hex3"
+    // Real SHA-256 digest and deterministic NFC UID derived from memberId
+    val memberShaBytes = remember(memberId, verificationStatus) {
+        try {
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest("$memberId|${verificationStatus.ifBlank { "UNVERIFIED" }}".toByteArray(Charsets.UTF_8))
+        } catch (_: Exception) {
+            ByteArray(16)
+        }
     }
-    
-    val nfcChipUid = remember(memberId) {
-        val hash = abs(memberId.hashCode())
-        val b1 = (hash and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val b2 = ((hash shr 8) and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val b3 = ((hash shr 16) and 0xFF).toString(16).padStart(2, '0').uppercase()
-        val b4 = ((hash shr 24) and 0xFF).toString(16).padStart(2, '0').uppercase()
-        "04:$b1:$b2:$b3:$b4"
+
+    val cryptoHash = remember(memberShaBytes) {
+        val hex = memberShaBytes.take(6).joinToString("") { "%02X".format(it) }
+        "SHA256:${hex.chunked(4).joinToString("-")}"
+    }
+
+    val nfcChipUid = remember(memberShaBytes) {
+        val b = memberShaBytes.take(4).joinToString(":") { "%02X".format(it) }
+        "04:$b"
     }
 
     // Realistic ICAO 9303 / TD1 Machine Readable Zone (MRZ) formatted 3-line string
@@ -330,21 +336,39 @@ fun DigitalIdCard(
         )
     }
 
-    LaunchedEffect(cryptoHash, nfcChipUid, memberId, verificationStatus) {
-        val nfcPayload = """
-            {
-              "id": "$memberId",
-              "status": "${verificationStatus.ifEmpty { "VERIFIED" }}",
-              "name": "$fullName",
-              "dob": "$dateOfBirth",
-              "residency": "$residency",
-              "community": "$communityAffiliation",
-              "nfcUid": "$nfcChipUid",
-              "cryptoHash": "$cryptoHash",
-              "sig": "$cryptoHash",
-              "issuedAt": ${System.currentTimeMillis() / 1000}
+    LaunchedEffect(
+        cryptoHash,
+        nfcChipUid,
+        memberId,
+        verificationStatus,
+        isVerified,
+        effectiveSuspended,
+        privacyMode,
+        shieldActive,
+        fullName,
+        dateOfBirth,
+        residency,
+        communityAffiliation
+    ) {
+        if (!isVerified || effectiveSuspended) {
+            com.example.nfc.ProfileApduService.clearActivePayload()
+            return@LaunchedEffect
+        }
+        val hideSensitive = privacyMode || shieldActive
+        val nfcPayload = org.json.JSONObject().apply {
+            put("id", memberId)
+            put("status", verificationStatus.ifBlank { "VERIFIED" })
+            put("name", if (hideSensitive) "${fullName.firstOrNull() ?: 'M'}***" else fullName)
+            if (!hideSensitive) {
+                put("dob", dateOfBirth)
+                put("residency", residency)
             }
-        """.trimIndent()
+            put("community", communityAffiliation)
+            put("nfcUid", nfcChipUid)
+            put("cryptoHash", cryptoHash)
+            put("sig", cryptoHash)
+            put("issuedAt", System.currentTimeMillis() / 1000L)
+        }.toString()
         com.example.nfc.ProfileApduService.activePayload = nfcPayload
     }
 
