@@ -93,6 +93,8 @@ fun ProfileScreen(
     onNavigateToQibla: () -> Unit = {},
     onNavigateToDigitalWallet: () -> Unit = {},
     onNavigateToDigitalIdQr: () -> Unit = {},
+    onNavigateToVerificationHistory: () -> Unit = {},
+    onNavigateToMap: () -> Unit = {},
     onNavigateToWaqfSubscription: () -> Unit = {},
     onNavigateToTasbih: () -> Unit = {}
 ) {
@@ -1268,6 +1270,36 @@ fun ProfileScreen(
                         )
 
                         DashboardActionCard(
+                            icon = Icons.Default.History,
+                            title = if (isFrenchProfile) "Historique des Vérifications" else "Verification History",
+                            subtitle = if (isFrenchProfile) {
+                                "Journal horodaté UTC & chaîne d'intégrité SHA-256"
+                            } else {
+                                "UTC-timestamped audit log & SHA-256 integrity chain"
+                            },
+                            onClick = { onNavigateToVerificationHistory() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .testTag("profile_verification_history_card")
+                        )
+
+                        DashboardActionCard(
+                            icon = Icons.Default.LocationOn,
+                            title = if (isFrenchProfile) "Annuaire Mosquées & Halal Vérifiés" else "Verified Mosques & Halal Directory",
+                            subtitle = if (isFrenchProfile) {
+                                "Recherche géolocalisée Google Places, filtres vérifiés & carte"
+                            } else {
+                                "Geolocated Google Places search, verified filters & map"
+                            },
+                            onClick = { onNavigateToMap() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .testTag("profile_verified_directory_card")
+                        )
+
+                        DashboardActionCard(
                             icon = Icons.Default.UploadFile,
                             title = "Coffre Documents Chiffrés (PDF & Photos)",
                             subtitle = "Chiffrement ECC P-256 + SQLCipher + Firebase Storage",
@@ -1446,7 +1478,9 @@ fun ProfileScreen(
                 }
                 
                 item {
-                    com.example.ui.components.MosquesSection()
+                    com.example.ui.components.MosquesSection(
+                        onOpenDirectory = onNavigateToMap
+                    )
                 }
 
                 item {

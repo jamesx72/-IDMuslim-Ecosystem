@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -31,8 +33,10 @@ import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -89,8 +93,13 @@ fun CommunityMapScreen(
     viewModel: EventViewModel,
     modifier: Modifier = Modifier,
     initialSelectedEventId: Int? = null,
-    onNavigateToDetail: (Int) -> Unit = {}
+    initialShowListView: Boolean = true,
+    onNavigateToDetail: (Int) -> Unit = {},
+    onNavigateBack: (() -> Unit)? = null
 ) {
+    if (onNavigateBack != null) {
+        BackHandler(onBack = onNavigateBack)
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -125,10 +134,13 @@ fun CommunityMapScreen(
     var showSearchThisArea by remember { mutableStateOf(false) }
 
     var selectedFilter by remember { mutableStateOf(MapFilterCategory.ALL) }
+    var verifiedOnly by remember { mutableStateOf(false) }
+    var openNowOnly by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedPlace by remember { mutableStateOf<CommunityPlace?>(null) }
-    var showListView by remember { mutableStateOf(false) }
+    var showListView by remember { mutableStateOf(initialShowListView) }
     var mapViewInstance by remember { mutableStateOf<MapView?>(null) }
+    var pendingMapTarget by remember { mutableStateOf<GeoPoint?>(null) }
     var hasCenteredOnLiveGps by remember { mutableStateOf(false) }
 
     val fusedLocationClient = remember(context) {
@@ -209,7 +221,7 @@ fun CommunityMapScreen(
         (liveGooglePlaces + base).distinctBy { it.id }
     }
 
-    val filteredPlaces = remember(allPlaces, selectedFilter, searchQuery) {
+    val filteredPlaces = remember(allPlaces, selectedFilter, verifiedOnly, openNowOnly, searchQuery) {
         val q = searchQuery.trim().lowercase()
         allPlaces.filter { place ->
             val matchesCategory = when (selectedFilter) {
@@ -218,12 +230,22 @@ fun CommunityMapScreen(
                 MapFilterCategory.HALAL -> place.type == CommunityPlaceType.HALAL_RESTAURANT || place.type == CommunityPlaceType.HALAL_MARKET
                 MapFilterCategory.EVENTS -> place.type == CommunityPlaceType.COMMUNITY_EVENT
             }
+            val matchesVerified = !verifiedOnly || place.isCertified
+            val matchesOpenNow = !openNowOnly || place.services.any { tag ->
+                tag.equals("Ouvert", ignoreCase = true) ||
+                    tag.equals("Open", ignoreCase = true) ||
+                    tag == "مفتوح"
+            } || (place.openingHours?.let { hours ->
+                hours.startsWith("Ouvert", ignoreCase = true) ||
+                    hours.startsWith("Open now", ignoreCase = true) ||
+                    hours.startsWith("مفتوح")
+            } == true)
             val matchesQuery = q.isEmpty() ||
                 place.name.lowercase().contains(q) ||
                 place.address.lowercase().contains(q) ||
                 place.description.lowercase().contains(q) ||
                 place.services.any { it.lowercase().contains(q) }
-            matchesCategory && matchesQuery
+            matchesCategory && matchesVerified && matchesOpenNow && matchesQuery
         }
     }
 
@@ -280,8 +302,9 @@ fun CommunityMapScreen(
                         setTileSource(TileSourceFactory.MAPNIK)
                         setMultiTouchControls(true)
                         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-                        controller.setZoom(13.5)
-                        controller.setCenter(GeoPoint(initialLat, initialLng))
+                        controller.setZoom(if (pendingMapTarget != null) 16.0 else 13.5)
+                        controller.setCenter(pendingMapTarget ?: GeoPoint(initialLat, initialLng))
+                        pendingMapTarget = null
                         addMapListener(object : MapListener {
                             override fun onScroll(event: ScrollEvent?): Boolean {
                                 val center = mapCenter
@@ -353,51 +376,58 @@ fun CommunityMapScreen(
                     .testTag("osmdroid_community_map")
             )
         } else {
-            NearbyPlacesListView(
-                places = filteredPlaces,
-                userLat = userLat,
-                userLng = userLng,
-                language = language,
-                onPlaceSelected = { place ->
-                    selectedPlace = place
-                    showListView = false
-                    mapViewInstance?.controller?.animateTo(GeoPoint(place.latitude, place.longitude))
-                    mapViewInstance?.controller?.setZoom(16.0)
-                },
-                modifier = Modifier.padding(top = 180.dp)
-            )
+            // In directory list mode, render list below the controls column via padding managed in outer layout below.
+            Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
         }
 
-        // Top Search, Category Chips, Radius Chips & Honest Status Banners
+        // Top Controls (and List body in List mode so banners never overlap cards)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .align(Alignment.TopCenter),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .then(if (showListView) Modifier.fillMaxHeight() else Modifier)
+                .align(Alignment.TopCenter)
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                shadowElevation = 6.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(start = 14.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(start = if (onNavigateBack != null) 4.dp else 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onNavigateBack != null) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier.testTag("map_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Retour",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
                     BasicTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -517,7 +547,7 @@ fun CommunityMapScreen(
                 )
             }
 
-            // Radius chips + live source badge
+            // Radius chips + Verified / Open-now filter chips + live source badge
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -525,6 +555,58 @@ fun CommunityMapScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                FilterChip(
+                    selected = verifiedOnly,
+                    onClick = { verifiedOnly = !verifiedOnly },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Verified,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = Translations.get(language, "map_filter_verified"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (verifiedOnly) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("map_filter_verified_chip")
+                )
+
+                FilterChip(
+                    selected = openNowOnly,
+                    onClick = { openNowOnly = !openNowOnly },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = Translations.get(language, "map_filter_open_now"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (openNowOnly) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("map_filter_open_chip")
+                )
+
                 SEARCH_RADIUS_OPTIONS_METERS.forEach { radius ->
                     val km = (radius / 1000.0).toInt()
                     val selected = searchRadiusMeters == radius
@@ -548,7 +630,9 @@ fun CommunityMapScreen(
                             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                             selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer
                         ),
-                        modifier = Modifier.testTag("map_radius_${km}km")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("map_radius_${km}km")
                     )
                 }
 
@@ -651,6 +735,19 @@ fun CommunityMapScreen(
                         )
                     }
                 }
+            }
+            } // end top controls padding column
+
+            if (showListView) {
+                NearbyPlacesListView(
+                    places = filteredPlaces,
+                    userLat = userLat,
+                    userLng = userLng,
+                    language = language,
+                    emptyMessage = if (verifiedOnly) Translations.get(language, "map_no_verified_results") else null,
+                    onPlaceSelected = { place -> selectedPlace = place },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -769,9 +866,9 @@ fun CommunityMapScreen(
             }
         }
 
-        // Selected Place Detail Bottom Card
+        // Selected Place Detail Bottom Card (available in both Directory List and Map modes)
         AnimatedVisibility(
-            visible = !showListView && selectedPlace != null,
+            visible = selectedPlace != null,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
             modifier = Modifier
@@ -789,7 +886,16 @@ fun CommunityMapScreen(
                     distanceText = distanceText,
                     language = language,
                     onDismiss = { selectedPlace = null },
-                    onNavigateToDetail = onNavigateToDetail
+                    onNavigateToDetail = onNavigateToDetail,
+                    onViewOnMap = if (showListView) {
+                        {
+                            val target = GeoPoint(place.latitude, place.longitude)
+                            pendingMapTarget = target
+                            showListView = false
+                            mapViewInstance?.controller?.animateTo(target)
+                            mapViewInstance?.controller?.setZoom(16.0)
+                        }
+                    } else null
                 )
             }
         }

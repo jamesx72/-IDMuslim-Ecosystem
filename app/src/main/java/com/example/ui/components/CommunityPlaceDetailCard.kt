@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +18,8 @@ import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.CommunityMapRepository
 import com.example.data.CommunityPlace
 import com.example.data.CommunityPlaceType
+import com.example.data.GooglePlacesMapService
 import com.example.ui.locales.Translations
 
 @Composable
@@ -44,9 +48,11 @@ fun CommunityPlaceDetailCard(
     language: String,
     onDismiss: () -> Unit,
     onNavigateToDetail: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onViewOnMap: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val isGooglePlace = place.id.startsWith(GooglePlacesMapService.GOOGLE_PLACE_ID_PREFIX)
 
     val categoryColor = when (place.type) {
         CommunityPlaceType.MOSQUE -> MaterialTheme.colorScheme.primary
@@ -131,6 +137,31 @@ fun CommunityPlaceDetailCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else if (isGooglePlace) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Public,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Google Places",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     maxLines = 1
                                 )
                             }
@@ -291,13 +322,18 @@ fun CommunityPlaceDetailCard(
                         val mapIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
                             setPackage("com.google.android.apps.maps")
                         }
-                        if (mapIntent.resolveActivity(context.packageManager) != null) {
-                            context.startActivity(mapIntent)
-                        } else {
-                            val browserUri = Uri.parse(
-                                "https://www.google.com/maps/dir/?api=1&destination=${place.latitude},${place.longitude}"
-                            )
-                            context.startActivity(Intent(Intent.ACTION_VIEW, browserUri))
+                        val launched = runCatching {
+                            if (mapIntent.resolveActivity(context.packageManager) != null) {
+                                context.startActivity(mapIntent)
+                            } else {
+                                val browserUri = Uri.parse(
+                                    "https://www.google.com/maps/dir/?api=1&destination=${place.latitude},${place.longitude}"
+                                )
+                                context.startActivity(Intent(Intent.ACTION_VIEW, browserUri))
+                            }
+                        }.isSuccess
+                        if (!launched) {
+                            Toast.makeText(context, Translations.get(language, "map_intent_error"), Toast.LENGTH_SHORT).show()
                         }
                     },
                     modifier = Modifier
@@ -345,25 +381,51 @@ fun CommunityPlaceDetailCard(
                     }
                 }
 
-                place.phone?.let { phoneNum ->
+                onViewOnMap?.let { openOnMap ->
                     FilledTonalIconButton(
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNum"))
-                            context.startActivity(intent)
-                        },
-                        modifier = Modifier.testTag("place_call_button")
+                        onClick = openOnMap,
+                        modifier = Modifier.testTag("place_view_on_map_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Call,
-                            contentDescription = Translations.get(language, "map_call")
+                            imageVector = Icons.Default.Map,
+                            contentDescription = Translations.get(language, "map_view_on_map")
                         )
+                    }
+                }
+
+                place.phone?.let { phoneNum ->
+                    val sanitizedPhone = phoneNum.filter { it.isDigit() || it == '+' || it == ' ' || it == '-' }
+                    if (sanitizedPhone.isNotBlank()) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                val ok = runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$sanitizedPhone")))
+                                }.isSuccess
+                                if (!ok) {
+                                    Toast.makeText(context, Translations.get(language, "map_intent_error"), Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("place_call_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Call,
+                                contentDescription = Translations.get(language, "map_call")
+                            )
+                        }
                     }
                 }
 
                 websiteUrl?.let { url ->
                     FilledTonalIconButton(
                         onClick = {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            val parsed = Uri.parse(url)
+                            val scheme = parsed.scheme?.lowercase()
+                            val ok = (scheme == "https" || scheme == "http") && runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                            }.isSuccess
+                            if (!ok) {
+                                Toast.makeText(context, Translations.get(language, "map_intent_error"), Toast.LENGTH_SHORT).show()
+                            }
                         },
                         modifier = Modifier.testTag("place_website_button")
                     ) {
@@ -387,9 +449,13 @@ fun CommunityPlaceDetailCard(
                             putExtra(Intent.EXTRA_SUBJECT, place.name)
                             putExtra(Intent.EXTRA_TEXT, shareText)
                         }
-                        context.startActivity(
-                            Intent.createChooser(shareIntent, Translations.get(language, "map_share"))
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, Translations.get(language, "map_share"))
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, Translations.get(language, "map_intent_error"), Toast.LENGTH_SHORT).show()
+                        }
                     },
                     modifier = Modifier.testTag("place_share_button")
                 ) {
@@ -410,15 +476,16 @@ fun NearbyPlacesListView(
     userLng: Double,
     language: String,
     onPlaceSelected: (CommunityPlace) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emptyMessage: String? = null
 ) {
     if (places.isEmpty()) {
         Box(
-            modifier = modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize().padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = Translations.get(language, "map_no_results"),
+                text = emptyMessage ?: Translations.get(language, "map_no_results"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -429,18 +496,61 @@ fun NearbyPlacesListView(
     val sortedPlaces = places.sortedBy {
         CommunityMapRepository.calculateDistanceMeters(userLat, userLng, it.latitude, it.longitude)
     }
+    val verifiedCount = sortedPlaces.count { it.isCertified }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .testTag("nearby_places_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item(key = "directory_summary") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${sortedPlaces.size} ${Translations.get(language, "map_results_count")}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (verifiedCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Verified,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "$verifiedCount ${Translations.get(language, "map_verified_count")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
         items(sortedPlaces, key = { it.id }) { place ->
             val dist = CommunityMapRepository.formatDistance(
                 CommunityMapRepository.calculateDistanceMeters(userLat, userLng, place.latitude, place.longitude)
             )
+            val isGooglePlace = place.id.startsWith(GooglePlacesMapService.GOOGLE_PLACE_ID_PREFIX)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -505,6 +615,18 @@ fun NearbyPlacesListView(
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(14.dp)
                                 )
+                            } else if (isGooglePlace) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = "Google",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
                             }
                             place.openingHours?.let { hours ->
                                 Text(

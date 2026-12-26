@@ -83,6 +83,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object DocumentScanner : Screen("document_scanner", "Scanner un document", null)
     object DigitalWallet : Screen("digital_wallet", "Portefeuille Chiffré", Icons.Default.EnhancedEncryption)
     object DigitalIdQr : Screen("digital_id_qr", "Carte QR Sécurisée", Icons.Default.QrCode2)
+    object VerificationHistory : Screen("verification_history", "Historique des Vérifications", Icons.Default.History)
     object WaqfSubscription : Screen("waqf_subscription", "Abonnement Waqf", Icons.Default.VolunteerActivism)
     object EventDetail : Screen("event_detail/{eventId}", "Détails", null) {
         fun createRoute(eventId: Int) = "event_detail/$eventId"
@@ -286,6 +287,12 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             onNavigateToDigitalIdQr = {
                                 navController.navigate(Screen.DigitalIdQr.route)
                             },
+                            onNavigateToVerificationHistory = {
+                                navController.navigate(Screen.VerificationHistory.route)
+                            },
+                            onNavigateToMap = {
+                                navController.navigate(Screen.Map.route)
+                            },
                             onNavigateToWaqfSubscription = {
                                 navController.navigate(Screen.WaqfSubscription.route)
                             },
@@ -305,6 +312,12 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             viewModel = eventViewModel,
                             onNavigateBack = { navController.popBackStack() },
                             onOpenCameraScanner = { navController.navigate(Screen.Scanner.route) }
+                        )
+                    }
+                    composable(Screen.VerificationHistory.route) {
+                        com.example.ui.screens.VerificationHistoryScreen(
+                            viewModel = eventViewModel,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                     composable(Screen.DigitalWallet.route) {
@@ -339,7 +352,9 @@ fun IDMuslimApp(startRoute: String = "auth") {
                     composable(Screen.Map.route) {
                         CommunityMapScreen(
                             viewModel = eventViewModel,
-                            onNavigateToDetail = { eventId -> navController.navigate(Screen.EventDetail.createRoute(eventId)) }
+                            initialShowListView = true,
+                            onNavigateToDetail = { eventId -> navController.navigate(Screen.EventDetail.createRoute(eventId)) },
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                     composable(Screen.DocumentScanner.route) {

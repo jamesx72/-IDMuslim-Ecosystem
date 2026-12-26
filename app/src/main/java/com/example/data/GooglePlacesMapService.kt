@@ -120,6 +120,9 @@ class GooglePlacesMapService(
             defaultHint: CommunityPlaceType,
             languageCode: String
         ): CommunityPlace? {
+            if (place.businessStatus.equals("CLOSED_PERMANENTLY", ignoreCase = true)) {
+                return null
+            }
             val lat = place.location?.latitude ?: return null
             val lng = place.location?.longitude ?: return null
             val name = place.displayName?.text?.trim()?.takeIf { it.isNotEmpty() } ?: return null

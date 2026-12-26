@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -75,7 +76,9 @@ data class CommunityCenterPartner(
 
 @SuppressLint("MissingPermission")
 @Composable
-fun MosquesSection() {
+fun MosquesSection(
+    onOpenDirectory: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val sessionManager = remember { com.example.network.ApiClient.getSessionManager() }
@@ -296,6 +299,30 @@ fun MosquesSection() {
             }
         }
 
+        if (onOpenDirectory != null) {
+            FilledTonalButton(
+                onClick = onOpenDirectory,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(bottom = 10.dp)
+                    .testTag("mosques_open_directory_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LocationOn,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Annuaire Mosquées & Halal vérifiés",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
         // Search Bar with Submit Action
         OutlinedTextField(
             value = searchQuery,
@@ -401,12 +428,12 @@ fun MosquesSection() {
                                             mosqueSearchRepo.removeSearch(item.id)
                                         }
                                     },
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Supprimer de l'historique",
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             },
@@ -664,7 +691,7 @@ fun MosquesSection() {
                                             Toast.makeText(context, "Impossible d'ouvrir l'application de cartes", Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
                                     Icon(Icons.Default.Place, contentDescription = "Localiser", tint = MaterialTheme.colorScheme.primary)
                                 }

@@ -185,4 +185,26 @@ class GooglePlacesMapServiceTest {
         assertEquals("fr", fakeApi.textRequests.single().languageCode)
         assertEquals(10_000.0, fakeApi.textRequests.single().locationBias?.circle?.radius)
     }
+
+    @Test
+    fun toCommunityPlace_excludesPermanentlyClosedPlaces() {
+        val closed = Place(
+            id = "closed_1",
+            displayName = DisplayName("Ancienne Boucherie"),
+            formattedAddress = "1 Rue Fermée",
+            location = LatLng(48.8566, 2.3522),
+            businessStatus = "CLOSED_PERMANENTLY"
+        )
+        assertEquals(
+            null,
+            GooglePlacesMapService.toCommunityPlace(closed, CommunityPlaceType.HALAL_MARKET, "fr")
+        )
+    }
+
+    @Test
+    fun communityMapRepository_doesNotFabricateLocalPlacesOutsideParis() {
+        val repository = com.example.data.CommunityMapRepository()
+        val places = repository.getPlaces(userLat = 45.7640, userLng = 4.8357, databaseEvents = emptyList())
+        assertTrue(places.none { it.id.startsWith("local_") })
+    }
 }

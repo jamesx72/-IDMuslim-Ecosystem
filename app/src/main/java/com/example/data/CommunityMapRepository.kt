@@ -204,77 +204,11 @@ class CommunityMapRepository {
 
         result.addAll(basePlaces)
 
-        // 2. If user is significantly far from Paris default (> 50 km), generate contextual dynamic establishments around user's actual GPS
+        // Compute distance to Paris reference center so local DB events anchor near the active city.
+        // Do not fabricate fake mosques or halal shops when outside Paris — rely on live Google Places.
         val distToParis = calculateDistanceMeters(userLat, userLng, DEFAULT_LAT, DEFAULT_LNG)
-        if (distToParis > 50_000) {
-            val dynamicLocalPlaces = listOf(
-                CommunityPlace(
-                    id = "local_mosque_central",
-                    name = "Mosquée Centrale & Centre Culturel",
-                    type = CommunityPlaceType.MOSQUE,
-                    latitude = userLat + 0.0042,
-                    longitude = userLng + 0.0035,
-                    address = "Avenue de la Paix, Quartier Central",
-                    description = "Mosquée de proximité proposant les 5 prières quotidiennes, le Jumu'ah et des activités communautaires.",
-                    openingHours = "05:00 - 22:30",
-                    phone = "+33 9 70 44 20 00",
-                    rating = 4.9f,
-                    reviewCount = 190,
-                    services = listOf("Jumu'ah", "Salle femmes", "Ablutions", "Parking"),
-                    isCertified = true
-                ),
-                CommunityPlace(
-                    id = "local_halal_grill",
-                    name = "Le Palmier d'Or Halal",
-                    type = CommunityPlaceType.HALAL_RESTAURANT,
-                    latitude = userLat - 0.0031,
-                    longitude = userLng + 0.0048,
-                    address = "Rue du Commerce, Centre-Ville",
-                    description = "Restaurant familial aux spécialités grillades et tajines, certifié 100% Halal sans alcool.",
-                    openingHours = "11:30 - 23:00",
-                    phone = "+33 9 70 44 20 01",
-                    rating = 4.8f,
-                    reviewCount = 145,
-                    services = listOf("Certifié Halal", "Sans alcool", "À emporter", "Terrasse"),
-                    isCertified = true,
-                    halalCertifier = "IDMuslim Shield"
-                ),
-                CommunityPlace(
-                    id = "local_halal_market",
-                    name = "Boucherie & Marché Al-Madina",
-                    type = CommunityPlaceType.HALAL_MARKET,
-                    latitude = userLat + 0.0028,
-                    longitude = userLng - 0.0052,
-                    address = "Boulevard des Martyrs",
-                    description = "Boucherie traditionnelle, produits frais du terroir et alimentation générale halal.",
-                    openingHours = "08:30 - 19:30",
-                    phone = "+33 9 70 44 20 02",
-                    rating = 4.9f,
-                    reviewCount = 98,
-                    services = listOf("Viande de qualité supérieure", "Traiteur", "Certifié"),
-                    isCertified = true,
-                    halalCertifier = "AVS / IDMuslim"
-                ),
-                CommunityPlace(
-                    id = "local_mosque_noor",
-                    name = "Mosquée An-Noor",
-                    type = CommunityPlaceType.MOSQUE,
-                    latitude = userLat - 0.0055,
-                    longitude = userLng - 0.0038,
-                    address = "Allée des Jardins",
-                    description = "Centre spirituel et éducatif, cours pour enfants et prières en congrégation.",
-                    openingHours = "05:15 - 22:30",
-                    phone = "+33 9 70 44 20 03",
-                    rating = 4.7f,
-                    reviewCount = 85,
-                    services = listOf("Jumu'ah", "Cours de Coran", "Ablutions"),
-                    isCertified = true
-                )
-            )
-            result.addAll(dynamicLocalPlaces)
-        }
 
-        // 3. Map Real Database Events to the Interactive Map!
+        // 2. Map Real Database Events to the Interactive Map!
         databaseEvents.forEachIndexed { index, event ->
             // Distribute events realistically in the vicinity
             val latOffset = ((index % 3 - 1) * 0.0065) + 0.0020
