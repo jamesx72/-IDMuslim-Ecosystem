@@ -45,6 +45,7 @@ android {
     release {
       isCrunchPngs = false
       isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -77,7 +78,7 @@ secrets {
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
-  implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+  implementation(libs.pdfbox.android)
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.auth)
@@ -112,21 +113,21 @@ dependencies {
   // implementation(libs.firebase.ai)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.location)
-  implementation(libs.play.services.auth)
+  // implementation(libs.play.services.auth)
   implementation(libs.retrofit)
   implementation(libs.androidx.biometric)
   implementation(libs.zxing.core)
-  implementation("net.zetetic:android-database-sqlcipher:4.5.4")
-  implementation("androidx.sqlite:sqlite-ktx:2.4.0")
+  implementation(libs.sqlcipher)
+  implementation(libs.androidx.sqlite.ktx)
   implementation(libs.vico.compose)
   implementation(libs.vico.compose.m3)
   implementation(libs.osmdroid.android)
   implementation(libs.play.services.mlkit.text.recognition)
-  implementation("com.google.android.gms:play-services-pay:16.1.0")
+  implementation(libs.play.services.pay)
   implementation(libs.stripe.android)
   implementation(libs.androidx.browser)
   implementation(libs.androidx.credentials)
