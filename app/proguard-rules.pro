@@ -41,14 +41,11 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# Stripe Android SDK
--keep class com.stripe.android.** { *; }
+# Stripe Android SDK (consumer ProGuard rules are bundled by stripe-core / stripe-3ds2)
 -dontwarn com.stripe.android.**
 
-# PDFBox & ZXing
--keep class com.tom_roush.pdfbox.** { *; }
+# PDFBox & ZXing (pdfbox-android bundles its own consumer ProGuard rules)
 -dontwarn com.tom_roush.pdfbox.**
--keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
 
 # Firebase

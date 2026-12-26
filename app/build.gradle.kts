@@ -179,6 +179,18 @@ gradle.taskGraph.whenReady {
     val keyPassword = System.getenv("KEY_PASSWORD")?.trim().orEmpty()
     val keyAlias = System.getenv("KEY_ALIAS")?.trim().orEmpty()
 
+    val hasInjectedSigning = providers.gradleProperty("android.injected.signing.store.file")
+      .orNull?.trim()?.isNotEmpty() == true
+    val hasAnyManualSigningEnv = listOf(keystorePath, storePassword, keyPassword, keyAlias)
+      .any { it.isNotEmpty() }
+
+    if (hasInjectedSigning || !hasAnyManualSigningEnv) {
+      logger.lifecycle(
+        "Release signing env vars not set; proceeding with injected/external signing configuration."
+      )
+      return@whenReady
+    }
+
     val missing = mutableListOf<String>()
     when {
       keystorePath.isEmpty() -> missing.add("KEYSTORE_PATH (not set or blank)")
