@@ -2141,12 +2141,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val userRef = db.collection("users").document(user.uid)
                 val privateRef = userRef.collection("private_profile").document("identity")
 
-                // Public profile data (non-protected fields only)
+                // Public profile data (non-protected user-editable fields only; idNumber is immutable once assigned)
                 val publicData = mapOf(
                     "uid" to user.uid,
                     "fullName" to fullName,
                     "community" to community,
-                    "idNumber" to newIdNumber,
                     "updatedAt" to now
                 )
 

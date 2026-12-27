@@ -680,7 +680,8 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
         if (userRecord) {
           const paymentRefId = String(charge.payment_intent || charge.id || "").trim();
           const now = Date.now();
-          await userRecord.ref.set({
+          const refundBatch = db.batch();
+          refundBatch.set(userRecord.ref, {
             membershipTier: "STANDARD",
             membershipStatus: "REFUNDED",
             membershipAutoRenew: false,
@@ -688,12 +689,13 @@ exports.stripeWebhook = functions.https.onRequest(async (req, res) => {
             updatedAt: now,
           }, { merge: true });
           if (paymentRefId) {
-            await userRecord.ref.collection("payments").doc(paymentRefId).set({
+            refundBatch.set(userRecord.ref.collection("payments").doc(paymentRefId), {
               status: "REFUNDED",
               refundedAt: now,
               updatedAt: now,
             }, { merge: true });
           }
+          await refundBatch.commit();
           outcome = "REFUND_RECORDED";
         } else {
           outcome = "USER_NOT_FOUND";

@@ -123,6 +123,8 @@ service cloud.firestore {
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields())
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid)
+        && (!('email' in resource.data) || request.resource.data.email == resource.data.email)
+        && (!('idNumber' in resource.data) || resource.data.idNumber == '' || request.resource.data.idNumber == resource.data.idNumber)
         && validChangedOptionalString('fullName', 200)
         && validChangedOptionalString('email', 320)
         && validChangedOptionalString('community', 200)
@@ -133,7 +135,8 @@ service cloud.firestore {
         && validChangedOptionalNumber('updatedAt')
       );
 
-      allow delete: if isOwner(userId) || isSuperAdmin();
+      // Account deletion runs through deleteMyAccountData Cloud Function for full cascade cleanup & audit trail.
+      allow delete: if isSuperAdmin();
 
       // Financial ledger: strictly server-written (read-only for owner/admin)
       match /payments/{paymentId} {
@@ -153,7 +156,8 @@ service cloud.firestore {
               (request.resource.data.source is string
                && request.resource.data.source.size() <= 100
                && !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC', 'CLOUD_FUNCTION_SOS'])))
-          && validOptionalNumber(request.resource.data, 'timestamp')
+          && ('timestamp' in request.resource.data)
+          && request.resource.data.timestamp is number
           && validOptionalString(request.resource.data, 'actionType', 100)
           && validOptionalString(request.resource.data, 'description', 1000)
           && validOptionalString(request.resource.data, 'action', 100)
@@ -284,7 +288,8 @@ service cloud.firestore {
                               && validOptionalString(request.resource.data, 'fullName', 512)
                               && validOptionalString(request.resource.data, 'dateOfBirth', 512)
                               && validOptionalString(request.resource.data, 'relation', 512)
-                              && validOptionalNumber(request.resource.data, 'createdAt');
+                              && ('createdAt' in request.resource.data)
+                              && request.resource.data.createdAt is number;
       }
 
       // Encrypted Room DB backups (strictly owner-only, bounded under Firestore 1 MiB limit)
@@ -335,7 +340,8 @@ service cloud.firestore {
               (request.resource.data.encryptedSizeBytes is number &&
                request.resource.data.encryptedSizeBytes > 0 &&
                request.resource.data.encryptedSizeBytes <= 16777216))
-          && validOptionalNumber(request.resource.data, 'uploadedAt')
+          && ('uploadedAt' in request.resource.data)
+          && request.resource.data.uploadedAt is number
           && (!('mimeType' in request.resource.data) ||
               (request.resource.data.mimeType is string &&
                (request.resource.data.mimeType == 'application/pdf' ||
@@ -404,33 +410,11 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // 5. Mosques & Halal Places (Public directory read, authenticated owner-bound write)
+    // 5. Mosques & Halal Places (Public directory read; moderator/admin managed)
     match /mosques/{mosqueId} {
       allow read: if true;
-      allow create: if isAuthenticated()
-                    && request.resource.data.createdBy == request.auth.uid
-                    && request.resource.data.keys().size() <= 30
-                    && !request.resource.data.keys().hasAny(['isVerified', 'verified', 'verifiedBy', 'verifiedAt'])
-                    && (!('name' in request.resource.data) ||
-                        (request.resource.data.name is string && request.resource.data.name.size() <= 300))
-                    && validOptionalNumber(request.resource.data, 'createdAt')
-                    && (!('address' in request.resource.data) ||
-                        (request.resource.data.address is string && request.resource.data.address.size() <= 300));
-      allow update: if isModerator() || (
-        isAuthenticated()
-        && resource.data.createdBy == request.auth.uid
-        && request.resource.data.createdBy == resource.data.createdBy
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isVerified', 'verified', 'verifiedBy', 'verifiedAt'])
-        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
-        && request.resource.data.keys().size() <= 30
-        && (!('name' in request.resource.data) ||
-            (request.resource.data.name is string && request.resource.data.name.size() <= 300))
-        && (!('address' in request.resource.data) ||
-            (request.resource.data.address is string && request.resource.data.address.size() <= 300))
-      );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && resource.data.createdBy == request.auth.uid
-      );
+      allow create, update: if isModerator();
+      allow delete: if isAdmin();
     }
 
     // 6. Emergency Declarations & SOS Broadcasts (strictly owner or moderator/admin read; server fields locked)
