@@ -465,6 +465,9 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     "source" to "PAYPAL_CHECKOUT_GATEWAY"
                 )
                 userDocRef.collection("activity_logs").add(auditLog)
+                    .addOnFailureListener { e ->
+                        android.util.Log.w("PayPalPaymentGateway", "Failed to write PayPal audit log: ${e.message}")
+                    }
             }
         }
 

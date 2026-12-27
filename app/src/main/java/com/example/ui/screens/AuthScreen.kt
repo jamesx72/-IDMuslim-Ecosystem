@@ -462,20 +462,28 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
+                val logoPreviewPainter = if (androidx.compose.ui.platform.LocalInspectionMode.current) {
+                    androidx.compose.ui.res.painterResource(com.example.R.drawable.img_idmuslim_logo)
+                } else {
+                    null
+                }
                 Surface(
                     shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.14f),
-                    border = BorderStroke(1.5.dp, Color(0xFFF59E0B).copy(alpha = 0.8f)),
-                    modifier = Modifier.size(92.dp)
+                    color = Color(0xFF0A4D3B),
+                    border = BorderStroke(2.dp, Color(0xFFF5C542).copy(alpha = 0.9f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.size(104.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Mosque,
-                            contentDescription = "IDMuslim",
-                            tint = Color.White,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
+                    coil.compose.AsyncImage(
+                        model = com.example.R.drawable.img_idmuslim_logo,
+                        contentDescription = "Logo officiel IDMuslim",
+                        placeholder = logoPreviewPainter,
+                        error = logoPreviewPainter,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

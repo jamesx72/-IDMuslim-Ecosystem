@@ -2372,64 +2372,65 @@ exports.verifyMemberQrToken = sensitiveCallable(
 
   const [, tokenId, expiresAtStr, nonce, providedSig] = parts;
   const tokenRef = db.collection("verification_tokens").doc(tokenId);
-  const tokenSnap = await tokenRef.get();
-  if (!tokenSnap.exists) {
-    return { valid: false, reason: "TOKEN_NOT_FOUND", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
-  }
-
-  const tokenData = tokenSnap.data() || {};
-  const canonical = `${tokenId}.${tokenData.issuedAtMs}.${tokenData.expiresAtMs}.${tokenData.nonce}`;
-  const expectedSig = computeHmacSignature(canonical);
-  if (!timingSafeEquals(providedSig, expectedSig) || String(tokenData.expiresAtMs) !== expiresAtStr || tokenData.nonce !== nonce) {
-    return { valid: false, reason: "SIGNATURE_MISMATCH", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
-  }
-
-  const now = Date.now();
-  if (tokenData.revoked === true) {
-    return { valid: false, reason: "TOKEN_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
-  }
-  if (now > Number(tokenData.expiresAtMs || 0)) {
-    return { valid: false, reason: "TOKEN_EXPIRED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
-  }
-
-  const userSnap = await db.collection("users").doc(tokenData.uid).get();
-  const userData = userSnap.exists ? (userSnap.data() || {}) : {};
-  const liveStates = computeIndependentStates(userData);
-  if (liveStates.isRevokedOrSuspended) {
-    return { valid: false, reason: "CARD_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
-  }
-
   const maxScans = data?.singleUse === true ? 1 : 5;
-  const currentCount = Number(tokenData.verificationCount || 0);
-  if (currentCount >= maxScans) {
-    return { valid: false, reason: "REPLAY_LIMIT_REACHED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
-  }
+  const now = Date.now();
 
-  const batch = db.batch();
-  batch.update(tokenRef, {
-    verificationCount: admin.firestore.FieldValue.increment(1),
-    lastVerifiedAt: admin.firestore.FieldValue.serverTimestamp(),
-    lastVerifierUid: context.auth.uid,
-  });
-  batch.set(db.collection("verification_history").doc(), {
-    tokenId,
-    subjectUid: tokenData.uid,
-    memberRef: tokenData.memberRef,
-    verifierUid: context.auth.uid,
-    idmuslimVerificationState: liveStates.idmuslimVerificationState,
-    membershipState: liveStates.membershipState,
-    verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
-  });
-  await batch.commit();
+  return db.runTransaction(async (tx) => {
+    const tokenSnap = await tx.get(tokenRef);
+    if (!tokenSnap.exists) {
+      return { valid: false, reason: "TOKEN_NOT_FOUND", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+    }
 
-  return {
-    valid: true,
-    reason: "VALID",
-    memberRef: tokenData.memberRef,
-    idmuslimVerificationState: liveStates.idmuslimVerificationState,
-    membershipState: liveStates.membershipState,
-    expiresAtMs: tokenData.expiresAtMs,
-  };
+    const tokenData = tokenSnap.data() || {};
+    const canonical = `${tokenId}.${tokenData.issuedAtMs}.${tokenData.expiresAtMs}.${tokenData.nonce}`;
+    const expectedSig = computeHmacSignature(canonical);
+    if (!timingSafeEquals(providedSig, expectedSig) || String(tokenData.expiresAtMs) !== expiresAtStr || tokenData.nonce !== nonce) {
+      return { valid: false, reason: "SIGNATURE_MISMATCH", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+    }
+
+    if (tokenData.revoked === true) {
+      return { valid: false, reason: "TOKEN_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+    }
+    if (now > Number(tokenData.expiresAtMs || 0)) {
+      return { valid: false, reason: "TOKEN_EXPIRED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+    }
+
+    const userSnap = await tx.get(db.collection("users").doc(tokenData.uid));
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const liveStates = computeIndependentStates(userData);
+    if (liveStates.isRevokedOrSuspended) {
+      return { valid: false, reason: "CARD_REVOKED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+    }
+
+    const currentCount = Number(tokenData.verificationCount || 0);
+    if (currentCount >= maxScans) {
+      return { valid: false, reason: "REPLAY_LIMIT_REACHED", idmuslimVerificationState: "NON_VERIFIED", membershipState: "MEMBERSHIP_INACTIVE" };
+    }
+
+    tx.update(tokenRef, {
+      verificationCount: admin.firestore.FieldValue.increment(1),
+      lastVerifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+      lastVerifierUid: context.auth.uid,
+    });
+    tx.set(db.collection("verification_history").doc(), {
+      tokenId,
+      subjectUid: tokenData.uid,
+      memberRef: tokenData.memberRef,
+      verifierUid: context.auth.uid,
+      idmuslimVerificationState: liveStates.idmuslimVerificationState,
+      membershipState: liveStates.membershipState,
+      verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return {
+      valid: true,
+      reason: "VALID",
+      memberRef: tokenData.memberRef,
+      idmuslimVerificationState: liveStates.idmuslimVerificationState,
+      membershipState: liveStates.membershipState,
+      expiresAtMs: tokenData.expiresAtMs,
+    };
+  });
 });
 
 exports.revokeMemberCard = sensitiveCallable(

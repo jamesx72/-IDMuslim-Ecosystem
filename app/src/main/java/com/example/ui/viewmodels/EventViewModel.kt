@@ -270,6 +270,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private var lastUserDocFilterVerified: Boolean? = null
     private var lastDocumentDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastFamilyMemberDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+    private var lastFirstPageDocumentIds: Set<String> = emptySet()
+    private var lastFirstPageFamilyIds: Set<String> = emptySet()
+    private var hasLoadedExtraDocumentsPage: Boolean = false
+    private var hasLoadedExtraFamilyPage: Boolean = false
 
     private val _hasMoreActivityLogs = MutableStateFlow(false)
     val hasMoreActivityLogs: StateFlow<Boolean> = _hasMoreActivityLogs.asStateFlow()
@@ -820,120 +824,138 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleUserVerification(uid: String, currentStatus: Boolean) {
-        val newStatus = !currentStatus
-        val membershipStatus = if (newStatus) "VERIFIED" else "UNVERIFIED"
-        val data = mapOf(
-            "isVerified" to newStatus,
-            "membershipStatus" to membershipStatus,
-            "verificationStatus" to (if (newStatus) "VERIFIED" else "UNVERIFIED")
-        )
-        val db = FirebaseHelper.getFirestore(getApplication())
-        val batch = db.batch()
-        batch.set(
-            db.collection("users").document(uid),
-            data,
-            com.google.firebase.firestore.SetOptions.merge()
-        )
-        val logEntry = stageBatchedActivityLog(
-            db = db,
-            batch = batch,
-            actionType = "ADMIN_TOGGLE_VERIFICATION",
-            description = "Updated verification for $uid to $newStatus"
-        )
-        batch.commit()
-            .addOnSuccessListener {
-                // Update matching row in place instead of re-reading the entire users page.
-                _usersList.value = _usersList.value.map { user ->
-                    if (user.uid == uid) user.copy(isVerified = newStatus, membershipStatus = membershipStatus) else user
+        verifyAdminClaim { isAdmin ->
+            if (!isAdmin) {
+                android.util.Log.w("EventViewModel", "Blocked non-admin toggleUserVerification attempt.")
+                return@verifyAdminClaim
+            }
+            val newStatus = !currentStatus
+            val membershipStatus = if (newStatus) "VERIFIED" else "UNVERIFIED"
+            val data = mapOf(
+                "isVerified" to newStatus,
+                "membershipStatus" to membershipStatus,
+                "verificationStatus" to (if (newStatus) "VERIFIED" else "UNVERIFIED")
+            )
+            val db = FirebaseHelper.getFirestore(getApplication())
+            val batch = db.batch()
+            batch.set(
+                db.collection("users").document(uid),
+                data,
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            val logEntry = stageBatchedActivityLog(
+                db = db,
+                batch = batch,
+                actionType = "ADMIN_TOGGLE_VERIFICATION",
+                description = "Updated verification for $uid to $newStatus"
+            )
+            batch.commit()
+                .addOnSuccessListener {
+                    // Update matching row in place instead of re-reading the entire users page.
+                    _usersList.value = _usersList.value.map { user ->
+                        if (user.uid == uid) user.copy(isVerified = newStatus, membershipStatus = membershipStatus) else user
+                    }
+                    persistLocalActivityLog(logEntry)
                 }
-                persistLocalActivityLog(logEntry)
-            }
-            .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Admin verification update rejected: ${e.message}")
-            }
+                .addOnFailureListener { e ->
+                    android.util.Log.w("EventViewModel", "Admin verification update rejected: ${e.message}")
+                }
+        }
     }
 
     fun toggleUserSuspension(uid: String, currentSuspension: Boolean) {
-        val newSuspension = !currentSuspension
-        val data = mutableMapOf<String, Any>(
-            "isSuspended" to newSuspension,
-            "status" to if (newSuspension) "REVOKED" else "ACTIVE",
-            "accountStatus" to if (newSuspension) "REVOKED" else "ACTIVE",
-            "verificationStatus" to if (newSuspension) "SUSPENDED" else "UNVERIFIED",
-            "membershipStatus" to if (newSuspension) "SUSPENDED" else "UNVERIFIED",
-            "isVerified" to false
-        )
-        val db = FirebaseHelper.getFirestore(getApplication())
-        val batch = db.batch()
-        batch.set(
-            db.collection("users").document(uid),
-            data,
-            com.google.firebase.firestore.SetOptions.merge()
-        )
-        val logEntry = stageBatchedActivityLog(
-            db = db,
-            batch = batch,
-            actionType = "ADMIN_TOGGLE_SUSPENSION",
-            description = "Updated suspension for $uid to $newSuspension"
-        )
-        batch.commit()
-            .addOnSuccessListener {
-                _usersList.value = _usersList.value.map { user ->
-                    if (user.uid == uid) {
-                        user.copy(
-                            isSuspended = newSuspension,
-                            isVerified = false,
-                            membershipStatus = if (newSuspension) "SUSPENDED" else "UNVERIFIED"
-                        )
-                    } else {
-                        user
-                    }
-                }
-                val currentUser = FirebaseAuth.getInstance().currentUser
-                if (currentUser != null && currentUser.uid == uid) {
-                    _isAccountSuspended.value = newSuspension
-                    com.example.network.ApiClient.getSessionManager().saveAccountSuspended(newSuspension)
-                    if (newSuspension) {
-                        _verificationStatus.value = "SUSPENDED"
-                        _isUserVerified.value = false
-                        com.example.network.ApiClient.getSessionManager().setVerifiedStatus(false)
-                        com.example.network.ApiClient.getSessionManager().saveVerificationStatus("SUSPENDED")
-                    }
-                }
-                persistLocalActivityLog(logEntry)
+        verifyAdminClaim { isAdmin ->
+            if (!isAdmin) {
+                android.util.Log.w("EventViewModel", "Blocked non-admin toggleUserSuspension attempt.")
+                return@verifyAdminClaim
             }
-            .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Admin suspension update rejected: ${e.message}")
-            }
+            val newSuspension = !currentSuspension
+            val data = mutableMapOf<String, Any>(
+                "isSuspended" to newSuspension,
+                "status" to if (newSuspension) "REVOKED" else "ACTIVE",
+                "accountStatus" to if (newSuspension) "REVOKED" else "ACTIVE",
+                "verificationStatus" to if (newSuspension) "SUSPENDED" else "UNVERIFIED",
+                "membershipStatus" to if (newSuspension) "SUSPENDED" else "UNVERIFIED",
+                "isVerified" to false
+            )
+            val db = FirebaseHelper.getFirestore(getApplication())
+            val batch = db.batch()
+            batch.set(
+                db.collection("users").document(uid),
+                data,
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            val logEntry = stageBatchedActivityLog(
+                db = db,
+                batch = batch,
+                actionType = "ADMIN_TOGGLE_SUSPENSION",
+                description = "Updated suspension for $uid to $newSuspension"
+            )
+            batch.commit()
+                .addOnSuccessListener {
+                    _usersList.value = _usersList.value.map { user ->
+                        if (user.uid == uid) {
+                            user.copy(
+                                isSuspended = newSuspension,
+                                isVerified = false,
+                                membershipStatus = if (newSuspension) "SUSPENDED" else "UNVERIFIED"
+                            )
+                        } else {
+                            user
+                        }
+                    }
+                    val currentUser = FirebaseAuth.getInstance().currentUser
+                    if (currentUser != null && currentUser.uid == uid) {
+                        _isAccountSuspended.value = newSuspension
+                        com.example.network.ApiClient.getSessionManager().saveAccountSuspended(newSuspension)
+                        if (newSuspension) {
+                            _verificationStatus.value = "SUSPENDED"
+                            _isUserVerified.value = false
+                            com.example.network.ApiClient.getSessionManager().setVerifiedStatus(false)
+                            com.example.network.ApiClient.getSessionManager().saveVerificationStatus("SUSPENDED")
+                        }
+                    }
+                    persistLocalActivityLog(logEntry)
+                }
+                .addOnFailureListener { e ->
+                    android.util.Log.w("EventViewModel", "Admin suspension update rejected: ${e.message}")
+                }
+        }
     }
 
     fun updateUserIdNumber(uid: String, newIdNumber: String) {
-        val data = mapOf(
-            "idNumber" to newIdNumber
-        )
-        val db = FirebaseHelper.getFirestore(getApplication())
-        val batch = db.batch()
-        batch.set(
-            db.collection("users").document(uid),
-            data,
-            com.google.firebase.firestore.SetOptions.merge()
-        )
-        val logEntry = stageBatchedActivityLog(
-            db = db,
-            batch = batch,
-            actionType = "ADMIN_UPDATE_ID_NUMBER",
-            description = "Updated ID number for $uid to $newIdNumber"
-        )
-        batch.commit()
-            .addOnSuccessListener {
-                _usersList.value = _usersList.value.map { user ->
-                    if (user.uid == uid) user.copy(idNumber = newIdNumber) else user
+        verifyAdminClaim { isAdmin ->
+            if (!isAdmin) {
+                android.util.Log.w("EventViewModel", "Blocked non-admin updateUserIdNumber attempt.")
+                return@verifyAdminClaim
+            }
+            val data = mapOf(
+                "idNumber" to newIdNumber
+            )
+            val db = FirebaseHelper.getFirestore(getApplication())
+            val batch = db.batch()
+            batch.set(
+                db.collection("users").document(uid),
+                data,
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            val logEntry = stageBatchedActivityLog(
+                db = db,
+                batch = batch,
+                actionType = "ADMIN_UPDATE_ID_NUMBER",
+                description = "Updated ID number for $uid to $newIdNumber"
+            )
+            batch.commit()
+                .addOnSuccessListener {
+                    _usersList.value = _usersList.value.map { user ->
+                        if (user.uid == uid) user.copy(idNumber = newIdNumber) else user
+                    }
+                    persistLocalActivityLog(logEntry)
                 }
-                persistLocalActivityLog(logEntry)
-            }
-            .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Admin ID number update rejected: ${e.message}")
-            }
+                .addOnFailureListener { e ->
+                    android.util.Log.w("EventViewModel", "Admin ID number update rejected: ${e.message}")
+                }
+        }
     }
 
     private fun stageBatchedActivityLog(
@@ -1110,6 +1132,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         lastUserDocFilterVerified = null
         lastDocumentDoc = null
         lastFamilyMemberDoc = null
+        lastFirstPageDocumentIds = emptySet()
+        lastFirstPageFamilyIds = emptySet()
+        hasLoadedExtraDocumentsPage = false
+        hasLoadedExtraFamilyPage = false
         _hasMoreActivityLogs.value = false
         _hasMoreUsers.value = false
         _hasMoreDocuments.value = false
@@ -1437,20 +1463,31 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
                     UserDocument(id, name, url, uploadedAt)
                 }
-                lastDocumentDoc = snapshot.documents.lastOrNull()
-                _hasMoreDocuments.value = snapshot.size() >= documentsPageSize.toInt()
-                _userDocuments.value = docs
-                viewModelScope.launch {
-                    val entities = docs.map { doc ->
-                        com.example.data.DocumentEntity(
-                            id = doc.id,
-                            name = doc.name,
-                            url = doc.url,
-                            uploadedAt = doc.uploadedAt,
-                            docType = "ID Verification"
-                        ).encrypted(cryptoManager)
-                    }
-                    if (entities.isNotEmpty()) {
+                val newFirstPageIds = docs.map { it.id }.toSet()
+                val previousFirstPageIds = lastFirstPageDocumentIds
+                val previousDocs = _userDocuments.value
+                val mergedDocs = if (hasLoadedExtraDocumentsPage) {
+                    val tail = previousDocs.filter { it.id !in previousFirstPageIds && it.id !in newFirstPageIds }
+                    docs + tail
+                } else {
+                    lastDocumentDoc = snapshot.documents.lastOrNull()
+                    _hasMoreDocuments.value = snapshot.size() >= documentsPageSize.toInt()
+                    docs
+                }
+                lastFirstPageDocumentIds = newFirstPageIds
+                val docsChanged = mergedDocs != previousDocs
+                _userDocuments.value = mergedDocs
+                if (docsChanged && docs.isNotEmpty()) {
+                    viewModelScope.launch {
+                        val entities = docs.map { doc ->
+                            com.example.data.DocumentEntity(
+                                id = doc.id,
+                                name = doc.name,
+                                url = doc.url,
+                                uploadedAt = doc.uploadedAt,
+                                docType = "ID Verification"
+                            ).encrypted(cryptoManager)
+                        }
                         documentDao.insertAll(entities)
                     }
                 }
@@ -1478,9 +1515,18 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } else null
                 }
-                lastFamilyMemberDoc = snapshot.documents.lastOrNull()
-                _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
-                _familyMembers.value = members
+                val newFirstPageIds = members.map { it.id }.toSet()
+                val previousFirstPageIds = lastFirstPageFamilyIds
+                val mergedMembers = if (hasLoadedExtraFamilyPage) {
+                    val tail = _familyMembers.value.filter { it.id !in previousFirstPageIds && it.id !in newFirstPageIds }
+                    members + tail
+                } else {
+                    lastFamilyMemberDoc = snapshot.documents.lastOrNull()
+                    _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
+                    members
+                }
+                lastFirstPageFamilyIds = newFirstPageIds
+                _familyMembers.value = mergedMembers
                 val now = System.currentTimeMillis()
                 com.example.network.ApiClient.getSessionManager().saveLastSyncTime(now)
                 _lastBackgroundSyncTime.value = now
@@ -1662,6 +1708,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     UserDocument(id, name, url, uploadedAt)
                 }
                 lastDocumentDoc = snapshot.documents.lastOrNull()
+                lastFirstPageDocumentIds = docs.map { it.id }.toSet()
+                hasLoadedExtraDocumentsPage = false
                 _hasMoreDocuments.value = snapshot.size() >= documentsPageSize.toInt()
                 _userDocuments.value = docs
 
@@ -1708,6 +1756,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 lastDocumentDoc = snapshot.documents.lastOrNull() ?: lastDocumentDoc
                 _hasMoreDocuments.value = snapshot.size() >= documentsPageSize.toInt()
                 if (nextDocs.isNotEmpty()) {
+                    hasLoadedExtraDocumentsPage = true
                     _userDocuments.value = (_userDocuments.value + nextDocs).distinctBy { it.id }
                     viewModelScope.launch {
                         val entities = nextDocs.map { doc ->
@@ -2409,6 +2458,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                 }
                 lastFamilyMemberDoc = snapshot.documents.lastOrNull()
+                lastFirstPageFamilyIds = members.map { it.id }.toSet()
+                hasLoadedExtraFamilyPage = false
                 _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
                 _familyMembers.value = members
             }
@@ -2441,6 +2492,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 lastFamilyMemberDoc = snapshot.documents.lastOrNull() ?: lastFamilyMemberDoc
                 _hasMoreFamilyMembers.value = snapshot.size() >= familyMembersPageSize.toInt()
                 if (nextMembers.isNotEmpty()) {
+                    hasLoadedExtraFamilyPage = true
                     _familyMembers.value = (_familyMembers.value + nextMembers).distinctBy { it.id }
                 }
             }
