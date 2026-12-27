@@ -84,6 +84,7 @@ fun signOutWithCredentialManager(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.javaClass.simpleName}")
             } finally {
+                runCatching { com.example.notifications.PushNotificationManager.unregisterOnSignOut(context) }
                 runCatching { FirebaseAuth.getInstance().signOut() }
                 onSignOutComplete()
             }

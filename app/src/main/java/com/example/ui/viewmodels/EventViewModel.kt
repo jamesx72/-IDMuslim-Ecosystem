@@ -131,6 +131,35 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val _prayerCalculationMethod = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getPrayerCalculationMethod())
     val prayerCalculationMethod: StateFlow<Int> = _prayerCalculationMethod.asStateFlow()
 
+    private val _prayerPushEnabled = MutableStateFlow(com.example.network.ApiClient.getSessionManager().isPrayerPushEnabled())
+    val prayerPushEnabled: StateFlow<Boolean> = _prayerPushEnabled.asStateFlow()
+
+    private val _securityAlertsPushEnabled = MutableStateFlow(com.example.network.ApiClient.getSessionManager().isSecurityAlertsPushEnabled())
+    val securityAlertsPushEnabled: StateFlow<Boolean> = _securityAlertsPushEnabled.asStateFlow()
+
+    private val _prePrayerReminderMinutes = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getPrePrayerReminderMinutes())
+    val prePrayerReminderMinutes: StateFlow<Int> = _prePrayerReminderMinutes.asStateFlow()
+
+    private val _fcmTokenLastSyncedAt = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getFcmTokenLastSyncedAt())
+    val fcmTokenLastSyncedAt: StateFlow<Long> = _fcmTokenLastSyncedAt.asStateFlow()
+
+    private val _fcmSyncState = MutableStateFlow<com.example.notifications.PushNotificationManager.FcmSyncState>(
+        run {
+            val session = com.example.network.ApiClient.getSessionManager()
+            val preview = session.getFcmTokenPreview()
+            val syncedAt = session.getFcmTokenLastSyncedAt()
+            if (!preview.isNullOrBlank() && syncedAt > 0L && session.getAllowNotifications() && (session.isPrayerPushEnabled() || session.isSecurityAlertsPushEnabled())) {
+                com.example.notifications.PushNotificationManager.FcmSyncState.Active(preview, syncedAt)
+            } else {
+                com.example.notifications.PushNotificationManager.FcmSyncState.Idle
+            }
+        }
+    )
+    val fcmSyncState: StateFlow<com.example.notifications.PushNotificationManager.FcmSyncState> = _fcmSyncState.asStateFlow()
+
+    private val _fcmTestInFlight = MutableStateFlow(false)
+    val fcmTestInFlight: StateFlow<Boolean> = _fcmTestInFlight.asStateFlow()
+
     private val _darkTheme = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getDarkTheme())
     val darkTheme: StateFlow<String> = _darkTheme.asStateFlow()
 
@@ -256,6 +285,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private var userDocListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
     private var privateIdentityListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
     private var privacySettingsListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
+    private var notificationSettingsListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
     private var userDocsListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
     private var familyMembersListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
     private var activeSyncUid: String? = null
@@ -1127,6 +1157,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         privateIdentityListenerRegistration = null
         privacySettingsListenerRegistration?.remove()
         privacySettingsListenerRegistration = null
+        notificationSettingsListenerRegistration?.remove()
+        notificationSettingsListenerRegistration = null
         userDocsListenerRegistration?.remove()
         userDocsListenerRegistration = null
         familyMembersListenerRegistration?.remove()
@@ -1157,6 +1189,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             userDocListenerRegistration != null &&
             privateIdentityListenerRegistration != null &&
             privacySettingsListenerRegistration != null &&
+            notificationSettingsListenerRegistration != null &&
             userDocsListenerRegistration != null &&
             familyMembersListenerRegistration != null
         if (!force && allListenersActive) {
@@ -1456,6 +1489,33 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _lastBackgroundSyncTime.value = now
             }
 
+        // 3b. Listen to Push Notification Settings (users/{uid}/settings/notifications)
+        notificationSettingsListenerRegistration?.remove()
+        notificationSettingsListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+            .collection("settings").document("notifications")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                val session = com.example.network.ApiClient.getSessionManager()
+                snapshot.getBoolean("prayerPushEnabled")?.let {
+                    _prayerPushEnabled.value = it
+                    session.savePrayerPushEnabled(it)
+                }
+                snapshot.getBoolean("securityAlertsPushEnabled")?.let {
+                    _securityAlertsPushEnabled.value = it
+                    session.saveSecurityAlertsPushEnabled(it)
+                }
+                (snapshot.get("prePrayerReminderMinutes") as? Number)?.toInt()?.let {
+                    val safeMin = it.coerceIn(0, 120)
+                    _prePrayerReminderMinutes.value = safeMin
+                    session.savePrePrayerReminderMinutes(safeMin)
+                }
+                (snapshot.get("prayerCalculationMethod") as? Number)?.toInt()?.let {
+                    val safeMethod = it.coerceIn(0, 99)
+                    _prayerCalculationMethod.value = safeMethod
+                    session.savePrayerCalculationMethod(safeMethod)
+                }
+            }
+
         // 4. Listen to Documents (users/{uid}/documents) — bounded and ordered
         userDocsListenerRegistration?.remove()
         userDocsListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
@@ -1592,6 +1652,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         com.example.network.ApiClient.getSessionManager().saveAllowNotifications(allow)
         _allowNotifications.value = allow
         savePrivacySettingsToFirestore()
+        refreshFcmPushRegistration(forceRefreshToken = false)
     }
 
     fun updateShareLinkDob(share: Boolean) {
@@ -2053,11 +2114,91 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun updatePrayerNotifications(enabled: Boolean) {
         com.example.network.ApiClient.getSessionManager().savePrayerNotifications(enabled)
         _prayerNotifications.value = enabled
+        updatePrayerPushEnabled(enabled)
     }
 
     fun updatePrayerCalculationMethod(methodId: Int) {
         com.example.network.ApiClient.getSessionManager().savePrayerCalculationMethod(methodId)
         _prayerCalculationMethod.value = methodId
+        com.example.notifications.PushNotificationManager.syncPreferencesToFirestore(getApplication())
+    }
+
+    fun updatePrayerPushEnabled(enabled: Boolean) {
+        val session = com.example.network.ApiClient.getSessionManager()
+        session.savePrayerPushEnabled(enabled)
+        _prayerPushEnabled.value = enabled
+        refreshFcmPushRegistration(forceRefreshToken = false)
+    }
+
+    fun updateSecurityAlertsPushEnabled(enabled: Boolean) {
+        val session = com.example.network.ApiClient.getSessionManager()
+        session.saveSecurityAlertsPushEnabled(enabled)
+        _securityAlertsPushEnabled.value = enabled
+        session.addSecurityAuditLog(
+            "Alertes Push Sécurité",
+            if (enabled) "Alertes push de sécurité d'identité activées" else "Alertes push de sécurité non critiques désactivées"
+        )
+        refreshSecurityAuditLogs()
+        refreshFcmPushRegistration(forceRefreshToken = false)
+    }
+
+    fun updatePrePrayerReminderMinutes(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(0, 120)
+        com.example.network.ApiClient.getSessionManager().savePrePrayerReminderMinutes(safeMinutes)
+        _prePrayerReminderMinutes.value = safeMinutes
+        com.example.notifications.PushNotificationManager.syncPreferencesToFirestore(getApplication())
+    }
+
+    fun refreshFcmPushRegistration(forceRefreshToken: Boolean = false) {
+        com.example.notifications.PushNotificationManager.syncFcmConfiguration(
+            context = getApplication(),
+            forceRefreshToken = forceRefreshToken,
+            onState = { state ->
+                _fcmSyncState.value = state
+                if (state is com.example.notifications.PushNotificationManager.FcmSyncState.Active) {
+                    _fcmTokenLastSyncedAt.value = state.lastSyncedAt
+                }
+            }
+        )
+    }
+
+    /**
+     * Triggers a real FCM push test strictly to the caller's own registered device
+     * via the App Check-protected `sendTestPushNotification` Cloud Function.
+     * Surfaces actual backend errors instead of faking delivery.
+     */
+    fun sendTestPushNotification(category: String, onResult: (Result<String>) -> Unit) {
+        if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) {
+            onResult(Result.failure(IllegalStateException("Firebase n'est pas configuré.")))
+            return
+        }
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            onResult(Result.failure(IllegalStateException("Connectez-vous pour tester les notifications push.")))
+            return
+        }
+        if (_fcmTestInFlight.value) return
+        _fcmTestInFlight.value = true
+        val safeCategory = if (category.equals("prayer", ignoreCase = true)) "prayer" else "security"
+
+        com.google.firebase.functions.FirebaseFunctions.getInstance()
+            .getHttpsCallable("sendTestPushNotification")
+            .call(mapOf("category" to safeCategory))
+            .addOnSuccessListener { result ->
+                _fcmTestInFlight.value = false
+                val data = result.data as? Map<*, *>
+                val sent = data?.get("sent") == true
+                if (sent) {
+                    val label = if (safeCategory == "prayer") "rappel de prière" else "alerte de sécurité"
+                    onResult(Result.success("Notification push de test ($label) envoyée via Firebase."))
+                } else {
+                    onResult(Result.failure(IllegalStateException("Réponse inattendue du serveur FCM.")))
+                }
+            }
+            .addOnFailureListener { e ->
+                _fcmTestInFlight.value = false
+                onResult(Result.failure(e))
+            }
     }
 
     fun updateDarkTheme(theme: String) {

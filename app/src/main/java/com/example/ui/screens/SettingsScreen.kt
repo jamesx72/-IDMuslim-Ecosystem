@@ -91,6 +91,13 @@ fun SettingsScreen(
     val haptic = LocalHapticFeedback.current
     val prayerNotifications by viewModel.prayerNotifications.collectAsState()
     val prayerCalculationMethod by viewModel.prayerCalculationMethod.collectAsState()
+    val allowNotifications by viewModel.allowNotifications.collectAsState()
+    val prayerPushEnabled by viewModel.prayerPushEnabled.collectAsState()
+    val securityAlertsPushEnabled by viewModel.securityAlertsPushEnabled.collectAsState()
+    val prePrayerReminderMinutes by viewModel.prePrayerReminderMinutes.collectAsState()
+    val fcmSyncState by viewModel.fcmSyncState.collectAsState()
+    val fcmTokenLastSyncedAt by viewModel.fcmTokenLastSyncedAt.collectAsState()
+    val fcmTestInFlight by viewModel.fcmTestInFlight.collectAsState()
     val privacyMode by viewModel.privacyMode.collectAsState()
     val biometricLockEnabled by viewModel.biometricLockEnabled.collectAsState()
     val screenSecurityEnabled by viewModel.screenSecurityEnabled.collectAsState()
@@ -526,6 +533,22 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            com.example.ui.components.PushNotificationsSettingsCard(
+                allowNotifications = allowNotifications,
+                prayerPushEnabled = prayerPushEnabled,
+                securityAlertsPushEnabled = securityAlertsPushEnabled,
+                prePrayerReminderMinutes = prePrayerReminderMinutes,
+                fcmSyncState = fcmSyncState,
+                fcmTokenLastSyncedAt = fcmTokenLastSyncedAt,
+                isTestInFlight = fcmTestInFlight,
+                onPrayerPushChanged = { viewModel.updatePrayerPushEnabled(it) },
+                onSecurityAlertsPushChanged = { viewModel.updateSecurityAlertsPushEnabled(it) },
+                onPrePrayerMinutesChanged = { viewModel.updatePrePrayerReminderMinutes(it) },
+                onSyncTokenClick = { forceRefresh -> viewModel.refreshFcmPushRegistration(forceRefresh) },
+                onSendTestClick = { category, onResult -> viewModel.sendTestPushNotification(category, onResult) },
+                modifier = Modifier.padding(bottom = 24.dp)
+            )
 
             // Privacy & Confidentiality Section
             Text(

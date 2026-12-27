@@ -389,6 +389,57 @@ class SessionManager(context: Context) {
         return prefs.getBoolean("KEY_ALLOW_NOTIFICATIONS", true)
     }
 
+    // Firebase Push Notification Preferences (Prayer Reminders & Identity Security Alerts)
+    fun savePrayerPushEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("KEY_FCM_PRAYER_PUSH_ENABLED", enabled).apply()
+    }
+
+    fun isPrayerPushEnabled(): Boolean {
+        return prefs.getBoolean("KEY_FCM_PRAYER_PUSH_ENABLED", true)
+    }
+
+    fun saveSecurityAlertsPushEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("KEY_FCM_SECURITY_ALERTS_ENABLED", enabled).apply()
+    }
+
+    fun isSecurityAlertsPushEnabled(): Boolean {
+        return prefs.getBoolean("KEY_FCM_SECURITY_ALERTS_ENABLED", true)
+    }
+
+    fun saveFcmTokenSynced(tokenPreview: String, syncedAtMillis: Long) {
+        prefs.edit()
+            .putString("KEY_FCM_TOKEN_PREVIEW", tokenPreview)
+            .putLong("KEY_FCM_TOKEN_LAST_SYNCED_AT", syncedAtMillis)
+            .apply()
+    }
+
+    fun getFcmTokenPreview(): String? {
+        return prefs.getString("KEY_FCM_TOKEN_PREVIEW", null)
+    }
+
+    fun getFcmTokenLastSyncedAt(): Long {
+        return prefs.getLong("KEY_FCM_TOKEN_LAST_SYNCED_AT", 0L)
+    }
+
+    fun saveLastPrayerTopic(topic: String?) {
+        val editor = prefs.edit()
+        if (topic.isNullOrBlank()) editor.remove("KEY_FCM_LAST_PRAYER_TOPIC")
+        else editor.putString("KEY_FCM_LAST_PRAYER_TOPIC", topic)
+        editor.apply()
+    }
+
+    fun getLastPrayerTopic(): String? {
+        return prefs.getString("KEY_FCM_LAST_PRAYER_TOPIC", null)
+    }
+
+    fun clearFcmState() {
+        prefs.edit()
+            .remove("KEY_FCM_TOKEN_PREVIEW")
+            .remove("KEY_FCM_TOKEN_LAST_SYNCED_AT")
+            .remove("KEY_FCM_LAST_PRAYER_TOPIC")
+            .apply()
+    }
+
     // Granular Shared Link Privacy Preferences
     fun saveShareLinkDob(share: Boolean) {
         prefs.edit().putBoolean("KEY_SHARE_LINK_DOB", share).apply()

@@ -203,29 +203,58 @@ service cloud.firestore {
                               && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
       }
 
-      // User privacy & app settings (strictly owner-only, typed schema parity)
+      // User privacy & notification settings (strictly owner-only, typed schema parity)
       match /settings/{settingId} {
-        allow read, delete: if isOwner(userId) && settingId == 'privacy';
-        allow create, update: if isOwner(userId)
-                              && settingId == 'privacy'
-                              && request.resource.data.keys().hasOnly([
-                                'profileVisibility', 'showEmail', 'shareLocation', 'shareData',
-                                'allowNotifications', 'shareLinkDob', 'shareLinkResidency',
-                                'shareLinkCommunity', 'shareLinkStatus', 'shareLinkFullName',
-                                'shareLinkPhoto', 'updatedAt'
-                              ])
-                              && validOptionalString(request.resource.data, 'profileVisibility', 40)
-                              && (!('showEmail' in request.resource.data) || request.resource.data.showEmail is bool)
-                              && (!('shareLocation' in request.resource.data) || request.resource.data.shareLocation is bool)
-                              && (!('shareData' in request.resource.data) || request.resource.data.shareData is bool)
-                              && (!('allowNotifications' in request.resource.data) || request.resource.data.allowNotifications is bool)
-                              && (!('shareLinkDob' in request.resource.data) || request.resource.data.shareLinkDob is bool)
-                              && (!('shareLinkResidency' in request.resource.data) || request.resource.data.shareLinkResidency is bool)
-                              && (!('shareLinkCommunity' in request.resource.data) || request.resource.data.shareLinkCommunity is bool)
-                              && (!('shareLinkStatus' in request.resource.data) || request.resource.data.shareLinkStatus is bool)
-                              && (!('shareLinkFullName' in request.resource.data) || request.resource.data.shareLinkFullName is bool)
-                              && (!('shareLinkPhoto' in request.resource.data) || request.resource.data.shareLinkPhoto is bool)
-                              && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
+        allow read, delete: if isOwner(userId) && (settingId == 'privacy' || settingId == 'notifications');
+        allow create, update: if isOwner(userId) && (
+          (settingId == 'privacy'
+            && request.resource.data.keys().hasOnly([
+              'profileVisibility', 'showEmail', 'shareLocation', 'shareData',
+              'allowNotifications', 'shareLinkDob', 'shareLinkResidency',
+              'shareLinkCommunity', 'shareLinkStatus', 'shareLinkFullName',
+              'shareLinkPhoto', 'updatedAt'
+            ])
+            && validOptionalString(request.resource.data, 'profileVisibility', 40)
+            && (!('showEmail' in request.resource.data) || request.resource.data.showEmail is bool)
+            && (!('shareLocation' in request.resource.data) || request.resource.data.shareLocation is bool)
+            && (!('shareData' in request.resource.data) || request.resource.data.shareData is bool)
+            && (!('allowNotifications' in request.resource.data) || request.resource.data.allowNotifications is bool)
+            && (!('shareLinkDob' in request.resource.data) || request.resource.data.shareLinkDob is bool)
+            && (!('shareLinkResidency' in request.resource.data) || request.resource.data.shareLinkResidency is bool)
+            && (!('shareLinkCommunity' in request.resource.data) || request.resource.data.shareLinkCommunity is bool)
+            && (!('shareLinkStatus' in request.resource.data) || request.resource.data.shareLinkStatus is bool)
+            && (!('shareLinkFullName' in request.resource.data) || request.resource.data.shareLinkFullName is bool)
+            && (!('shareLinkPhoto' in request.resource.data) || request.resource.data.shareLinkPhoto is bool)
+            && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt'))
+          ||
+          (settingId == 'notifications'
+            && request.resource.data.keys().hasOnly([
+              'fcmEnabled', 'prayerPushEnabled', 'securityAlertsPushEnabled',
+              'prePrayerReminderMinutes', 'prayerCalculationMethod',
+              'prayerTimezone', 'prayerLat', 'prayerLng', 'updatedAt'
+            ])
+            && (!('fcmEnabled' in request.resource.data) || request.resource.data.fcmEnabled is bool)
+            && (!('prayerPushEnabled' in request.resource.data) || request.resource.data.prayerPushEnabled is bool)
+            && (!('securityAlertsPushEnabled' in request.resource.data) || request.resource.data.securityAlertsPushEnabled is bool)
+            && (!('prePrayerReminderMinutes' in request.resource.data)
+                || (request.resource.data.prePrayerReminderMinutes is number
+                    && request.resource.data.prePrayerReminderMinutes >= 0
+                    && request.resource.data.prePrayerReminderMinutes <= 120))
+            && (!('prayerCalculationMethod' in request.resource.data)
+                || (request.resource.data.prayerCalculationMethod is number
+                    && request.resource.data.prayerCalculationMethod >= 0
+                    && request.resource.data.prayerCalculationMethod <= 99))
+            && validOptionalString(request.resource.data, 'prayerTimezone', 64)
+            && (!('prayerLat' in request.resource.data)
+                || (request.resource.data.prayerLat is number
+                    && request.resource.data.prayerLat >= -90
+                    && request.resource.data.prayerLat <= 90))
+            && (!('prayerLng' in request.resource.data)
+                || (request.resource.data.prayerLng is number
+                    && request.resource.data.prayerLng >= -180
+                    && request.resource.data.prayerLng <= 180))
+            && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt'))
+        );
       }
 
       // User payout configuration (strictly owner-only, bounded encrypted fields)

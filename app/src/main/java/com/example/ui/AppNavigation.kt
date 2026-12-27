@@ -101,7 +101,11 @@ val baseBottomNavItems = listOf(
 val bottomNavItems = baseBottomNavItems
 
 @Composable
-fun IDMuslimApp(startRoute: String = "auth") {
+fun IDMuslimApp(
+    startRoute: String = "auth",
+    pendingNotificationRoute: String? = null,
+    onNotificationRouteConsumed: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
@@ -174,6 +178,24 @@ fun IDMuslimApp(startRoute: String = "auth") {
             android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
             eventViewModel.clearSyncStatusMessage()
         }
+    }
+
+    val currentRoute = currentDestination?.route
+    androidx.compose.runtime.LaunchedEffect(pendingNotificationRoute, currentRoute) {
+        val target = pendingNotificationRoute ?: return@LaunchedEffect
+        val isLoggedIn = com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() &&
+            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null
+        if (currentRoute == null || currentRoute == Screen.Splash.route) return@LaunchedEffect
+        if (!isLoggedIn || currentRoute == Screen.Auth.route) {
+            onNotificationRouteConsumed()
+            return@LaunchedEffect
+        }
+        if (target in com.example.notifications.PushNotificationManager.ALLOWED_DEEP_LINK_ROUTES) {
+            navController.navigate(target) {
+                launchSingleTop = true
+            }
+        }
+        onNotificationRouteConsumed()
     }
 
     syncConflict?.let { conflict ->

@@ -43,6 +43,10 @@ const {
   buildPayPalPlanIdMap,
 } = require("./pricingConfig");
 const {
+  findDuePrayerNotification,
+  classifyIdentitySecurityChanges,
+} = require("./prayerSchedule");
+const {
   isAppCheckVerified,
   evaluateRateLimitWindow,
   sanitizeSosPayload,
@@ -2020,7 +2024,74 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
 });
 
 /**
- * 3. Firestore Trigger: Real-time Member Document Monitor
+ * Helper: Send a targeted FCM message to a single user device token with dedicated Android channel
+ * and automatically clear stale/unregistered tokens from Firestore.
+ */
+async function sendUserFcmNotification({ userId, fcmToken, title, body, type, channelId, targetRoute, extraData = {}, priority = "high" }) {
+  const token = String(fcmToken || "").trim();
+  if (token.length < 20) {
+    return { sent: false, reason: "MISSING_TOKEN" };
+  }
+  const dataPayload = {
+    type: String(type || "GENERAL"),
+    channelId: String(channelId || "idmuslim_general_notifications"),
+    targetRoute: String(targetRoute || "profile"),
+    title: String(title || "IDMuslim"),
+    body: String(body || ""),
+  };
+  for (const [k, v] of Object.entries(extraData)) {
+    dataPayload[k] = String(v ?? "");
+  }
+
+  try {
+    const messageId = await admin.messaging().send({
+      token,
+      notification: { title: String(title || "IDMuslim"), body: String(body || "") },
+      data: dataPayload,
+      android: {
+        priority: priority === "high" ? "high" : "normal",
+        notification: {
+          channelId: String(channelId || "idmuslim_general_notifications"),
+          sound: "default",
+        },
+      },
+    });
+    return { sent: true, messageId };
+  } catch (err) {
+    const code = String(err?.code || "");
+    if (
+      userId &&
+      (code === "messaging/registration-token-not-registered" ||
+        code === "messaging/invalid-registration-token")
+    ) {
+      await db.collection("users").doc(userId).update({
+        fcmToken: admin.firestore.FieldValue.delete(),
+        updatedAt: Date.now(),
+      }).catch(() => {});
+    }
+    return { sent: false, reason: code || err.message || "FCM_SEND_ERROR" };
+  }
+}
+
+async function getUserNotificationPreferences(userId) {
+  try {
+    const snap = await db.collection("users").doc(userId).collection("settings").doc("notifications").get();
+    if (!snap.exists) {
+      return { fcmEnabled: true, prayerPushEnabled: true, securityAlertsPushEnabled: true };
+    }
+    const data = snap.data() || {};
+    return {
+      fcmEnabled: data.fcmEnabled !== false,
+      prayerPushEnabled: data.prayerPushEnabled !== false,
+      securityAlertsPushEnabled: data.securityAlertsPushEnabled !== false,
+    };
+  } catch {
+    return { fcmEnabled: true, prayerPushEnabled: true, securityAlertsPushEnabled: true };
+  }
+}
+
+/**
+ * 3. Firestore Trigger: Real-time Member Document Monitor (Membership + Digital Identity Security Alerts)
  */
 exports.onMembershipDocumentUpdated = functions.firestore
   .document("users/{userId}")
@@ -2028,10 +2099,18 @@ exports.onMembershipDocumentUpdated = functions.firestore
     const beforeData = change.before.data() || {};
     const afterData = change.after.data() || {};
     const userId = context.params.userId;
+    const safeEventId = String(context.eventId || `${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 100);
 
     const statusChanged = beforeData.membershipStatus !== afterData.membershipStatus;
     const tierChanged = beforeData.membershipTier !== afterData.membershipTier;
     const expiryChanged = beforeData.membershipExpiry !== afterData.membershipExpiry;
+    const securityAlerts = classifyIdentitySecurityChanges(beforeData, afterData);
+
+    let prefs = null;
+    const ensurePrefs = async () => {
+      if (!prefs) prefs = await getUserNotificationPreferences(userId);
+      return prefs;
+    };
 
     if (statusChanged || tierChanged || expiryChanged) {
       const isUpgrade = afterData.membershipStatus === "ACTIVE" && afterData.membershipTier !== "STANDARD";
@@ -2040,7 +2119,6 @@ exports.onMembershipDocumentUpdated = functions.firestore
         : (afterData.membershipStatus === "EXPIRED" ? "MEMBERSHIP_EXPIRED_CLOUD" : "MEMBERSHIP_UPDATED_CLOUD");
       const logDetail = `Statut d'adhésion: ${afterData.membershipTier || "STANDARD"} (${afterData.membershipStatus || "INACTIF"}) synchronisé en temps réel.`;
 
-      const safeEventId = String(context.eventId || `${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 100);
       await change.after.ref.collection("activity_logs").doc(`membership_sync_${safeEventId}`).set({
         action: logAction,
         details: logDetail,
@@ -2049,30 +2127,71 @@ exports.onMembershipDocumentUpdated = functions.firestore
       }, { merge: true });
 
       if (afterData.fcmToken) {
-        const messageTitle = isUpgrade ? "Adhésion Numérique Confirmée" : "Mise à jour de votre Adhésion";
-        const messageBody = isUpgrade
-          ? `Votre formule ${afterData.membershipTier} est active. Votre Digital ID a été actualisé.`
-          : `Votre statut d'adhésion est désormais: ${afterData.membershipStatus}.`;
+        const userPrefs = await ensurePrefs();
+        if (userPrefs.fcmEnabled) {
+          const messageTitle = isUpgrade ? "Adhésion Numérique Confirmée" : "Mise à jour de votre Adhésion";
+          const messageBody = isUpgrade
+            ? `Votre formule ${afterData.membershipTier} est active. Votre Digital ID a été actualisé.`
+            : `Votre statut d'adhésion est désormais: ${afterData.membershipStatus}.`;
 
-        try {
-          await admin.messaging().send({
-            token: afterData.fcmToken,
-            notification: {
-              title: messageTitle,
-              body: messageBody,
-            },
-            data: {
-              type: "MEMBERSHIP_UPDATE",
-              membershipTier: String(afterData.membershipTier || "STANDARD"),
-              membershipStatus: String(afterData.membershipStatus || "STANDARD"),
-              membershipExpiry: String(afterData.membershipExpiry || 0),
+          await sendUserFcmNotification({
+            userId,
+            fcmToken: afterData.fcmToken,
+            title: messageTitle,
+            body: messageBody,
+            type: "MEMBERSHIP_UPDATE",
+            channelId: "idmuslim_general_notifications",
+            targetRoute: "profile",
+            priority: "normal",
+            extraData: {
+              membershipTier: afterData.membershipTier || "STANDARD",
+              membershipStatus: afterData.membershipStatus || "STANDARD",
+              membershipExpiry: afterData.membershipExpiry || 0,
             },
           });
-        } catch (fcmErr) {
-          console.warn("FCM push notification skipped/failed:", fcmErr.message);
         }
       }
     }
+
+    // Dispatch dedicated high-priority security alerts for identity transitions
+    if (securityAlerts.length > 0) {
+      const batch = db.batch();
+      const now = Date.now();
+      securityAlerts.forEach((alert, idx) => {
+        batch.set(
+          change.after.ref.collection("activity_logs").doc(`security_alert_${safeEventId}_${idx}`),
+          {
+            action: alert.logAction,
+            details: alert.body,
+            timestamp: now,
+            source: "CLOUD_FUNCTION_WEBHOOK_SYNC",
+          },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+
+      if (afterData.fcmToken) {
+        const userPrefs = await ensurePrefs();
+        for (const alert of securityAlerts) {
+          const allowedByPref = alert.critical
+            ? userPrefs.fcmEnabled
+            : (userPrefs.fcmEnabled && userPrefs.securityAlertsPushEnabled);
+          if (!allowedByPref) continue;
+          await sendUserFcmNotification({
+            userId,
+            fcmToken: afterData.fcmToken,
+            title: alert.title,
+            body: alert.body,
+            type: alert.type,
+            channelId: alert.channelId,
+            targetRoute: alert.targetRoute,
+            priority: "high",
+          });
+        }
+      }
+    }
+
     return null;
   });
 
@@ -2437,7 +2556,32 @@ exports.verifyMemberQrToken = sensitiveCallable(
       idmuslimVerificationState: liveStates.idmuslimVerificationState,
       membershipState: liveStates.membershipState,
       expiresAtMs: tokenData.expiresAtMs,
+      _notifyUid: tokenData.uid,
+      _notifyToken: userData.fcmToken || "",
     };
+  }).then(async (txResult) => {
+    const notifyUid = txResult._notifyUid;
+    const notifyToken = txResult._notifyToken;
+    delete txResult._notifyUid;
+    delete txResult._notifyToken;
+
+    if (txResult.valid && notifyUid && notifyToken && notifyUid !== context.auth.uid) {
+      const prefs = await getUserNotificationPreferences(notifyUid);
+      if (prefs.fcmEnabled && prefs.securityAlertsPushEnabled) {
+        await sendUserFcmNotification({
+          userId: notifyUid,
+          fcmToken: notifyToken,
+          title: "Vérification de votre carte QR",
+          body: "Votre identité numérique IDMuslim vient d'être vérifiée via un scan QR.",
+          type: "QR_VERIFIED",
+          channelId: "idmuslim_security_alerts",
+          targetRoute: "verification_history",
+          priority: "high",
+          extraData: { verifiedAtMs: now },
+        }).catch(() => {});
+      }
+    }
+    return txResult;
   });
 });
 
@@ -2728,6 +2872,7 @@ exports.deleteMyAccountData = sensitiveCallable(
     "room_backups",
     "private_profile",
     "subscriptions",
+    "push_state",
   ];
   for (const sub of erasableSubcollections) {
     await deleteCollectionBatch(userRef.collection(sub));
@@ -3107,3 +3252,161 @@ exports.cancelEventRegistration = sensitiveCallable(
     });
   }
 );
+
+/**
+ * Scheduled Function: Dispatches real Firebase push prayer reminders & pre-prayer alerts
+ * for opted-in users in bounded paginated batches with per-window deduplication.
+ */
+exports.sendScheduledPrayerRemindersCron = functions.pubsub
+  .schedule("every 5 minutes")
+  .onRun(async () => {
+    const now = new Date();
+    const PAGE_SIZE = 200;
+    const MAX_PAGES = 10;
+    let lastDoc = null;
+    let totalSent = 0;
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let query = db
+        .collectionGroup("settings")
+        .where("fcmEnabled", "==", true)
+        .where("prayerPushEnabled", "==", true)
+        .select("prayerTimezone", "prayerCalculationMethod", "prePrayerReminderMinutes", "prayerLat", "prayerLng")
+        .limit(PAGE_SIZE);
+
+      if (lastDoc) {
+        query = query.startAfter(lastDoc);
+      }
+
+      const snap = await query.get();
+      if (snap.empty) break;
+
+      for (const settingsDoc of snap.docs) {
+        if (settingsDoc.id !== "notifications") continue;
+        const userRef = settingsDoc.ref.parent.parent;
+        if (!userRef) continue;
+
+        const cfg = settingsDoc.data() || {};
+        const lat = Number(cfg.prayerLat);
+        const lng = Number(cfg.prayerLng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+        const due = findDuePrayerNotification({
+          now,
+          timezone: String(cfg.prayerTimezone || "UTC"),
+          latitude: lat,
+          longitude: lng,
+          methodId: Number(cfg.prayerCalculationMethod || 12),
+          preReminderMinutes: Number(cfg.prePrayerReminderMinutes ?? 15),
+          windowMinutes: 5,
+        });
+        if (!due) continue;
+
+        const pushStateRef = userRef.collection("push_state").doc("prayer");
+        const [userSnap, stateSnap] = await Promise.all([
+          userRef.get(),
+          pushStateRef.get(),
+        ]);
+        if (!userSnap.exists) continue;
+        const fcmToken = String(userSnap.data()?.fcmToken || "").trim();
+        if (fcmToken.length < 20) continue;
+
+        const lastSentKey = stateSnap.exists ? String(stateSnap.data()?.lastSentKey || "") : "";
+        if (lastSentKey === due.key) continue;
+
+        const result = await sendUserFcmNotification({
+          userId: userRef.id,
+          fcmToken,
+          title: due.title,
+          body: due.body,
+          type: due.type,
+          channelId: due.channelId,
+          targetRoute: "qibla",
+          priority: "high",
+          extraData: {
+            prayerName: due.prayerName,
+            prayerTime: due.prayerTimeFormatted,
+            isPreReminder: due.isPreReminder ? "true" : "false",
+          },
+        });
+
+        if (result.sent) {
+          totalSent += 1;
+          await pushStateRef.set({
+            lastSentKey: due.key,
+            lastPrayerName: due.prayerName,
+            lastSentAt: Date.now(),
+          }, { merge: true });
+        }
+      }
+
+      lastDoc = snap.docs[snap.docs.length - 1];
+      if (snap.size < PAGE_SIZE) break;
+    }
+
+    console.log(`sendScheduledPrayerRemindersCron completed: sent=${totalSent}`);
+    return null;
+  });
+
+/**
+ * HTTPS Callable: Sends a real test FCM push strictly to the authenticated caller's own device.
+ * Fails loudly with failed-precondition if no FCM token is registered (never fakes delivery).
+ */
+exports.sendTestPushNotification = sensitiveCallable(
+  { action: "test_push_notification", maxRequests: 5, windowMs: 10 * 60 * 1000 },
+  async (data, context) => {
+    const uid = context.auth.uid;
+    const category = String(data?.category || "security").trim().toLowerCase() === "prayer"
+      ? "prayer"
+      : "security";
+
+    const userSnap = await db.collection("users").doc(uid).get();
+    const fcmToken = userSnap.exists ? String(userSnap.data()?.fcmToken || "").trim() : "";
+    if (fcmToken.length < 20) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "Aucun jeton FCM valide n'est enregistré pour cet appareil. Activez les notifications et appuyez sur Synchroniser."
+      );
+    }
+
+    const isPrayer = category === "prayer";
+    const payload = isPrayer
+      ? {
+          title: "Test rappel de prière IDMuslim",
+          body: "Vos notifications push de prière sont bien configurées via Firebase Cloud Messaging.",
+          type: "PRAYER_REMINDER",
+          channelId: "prayer_pre_reminder_channel",
+          targetRoute: "qibla",
+        }
+      : {
+          title: "Test alerte de sécurité IDMuslim",
+          body: "Vos alertes push de sécurité d'identité numérique sont opérationnelles via Firebase.",
+          type: "SECURITY_ALERT",
+          channelId: "idmuslim_security_alerts",
+          targetRoute: "verification_history",
+        };
+
+    const dispatch = await sendUserFcmNotification({
+      userId: uid,
+      fcmToken,
+      ...payload,
+      priority: "high",
+      extraData: { testPush: "true" },
+    });
+
+    if (!dispatch.sent) {
+      throw new functions.https.HttpsError(
+        "internal",
+        `Échec d'envoi FCM (${dispatch.reason || "erreur inconnue"}).`
+      );
+    }
+
+    return {
+      sent: true,
+      category,
+      channelId: payload.channelId,
+      messageId: dispatch.messageId,
+    };
+  }
+);
+

@@ -119,6 +119,14 @@
         { "fieldPath": "actionType", "order": "ASCENDING" },
         { "fieldPath": "timestamp", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "settings",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "fcmEnabled", "order": "ASCENDING" },
+        { "fieldPath": "prayerPushEnabled", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

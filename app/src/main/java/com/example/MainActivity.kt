@@ -42,6 +42,7 @@ class MainActivity : FragmentActivity() {
   private var isSessionLocked by mutableStateOf(false)
   private var sessionLockError by mutableStateOf<String?>(null)
   private var hasAutoPromptedForLock = false
+  private var pendingNotificationRoute by mutableStateOf<String?>(null)
 
   @kotlin.OptIn(com.google.accompanist.permissions.ExperimentalPermissionsApi::class)
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,15 +64,25 @@ class MainActivity : FragmentActivity() {
     }
 
     enableEdgeToEdge()
+    com.example.notifications.PushNotificationManager.ensureNotificationChannels(this)
     handlePayPalReturnIntent(intent)
+    handleNotificationIntent(intent)
     setContent {
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
         val permissionState = rememberPermissionState(
           android.Manifest.permission.POST_NOTIFICATIONS
         )
-        LaunchedEffect(Unit) {
+        LaunchedEffect(permissionState.status.isGranted) {
           if (!permissionState.status.isGranted) {
             permissionState.launchPermissionRequest()
+          } else if (isUserAuthenticated()) {
+            com.example.notifications.PushNotificationManager.syncFcmConfiguration(this@MainActivity)
+          }
+        }
+      } else {
+        LaunchedEffect(Unit) {
+          if (isUserAuthenticated()) {
+            com.example.notifications.PushNotificationManager.syncFcmConfiguration(this@MainActivity)
           }
         }
       }
@@ -86,7 +97,11 @@ class MainActivity : FragmentActivity() {
       }
 
       Box(modifier = Modifier.fillMaxSize()) {
-        IDMuslimApp(startRoute)
+        IDMuslimApp(
+          startRoute = startRoute,
+          pendingNotificationRoute = pendingNotificationRoute,
+          onNotificationRouteConsumed = { pendingNotificationRoute = null }
+        )
 
         if (isSessionLocked) {
           IDMuslimTheme {
@@ -116,6 +131,7 @@ class MainActivity : FragmentActivity() {
                     context = this@MainActivity,
                     scope = lockScope,
                     onSignOutComplete = {
+                      com.example.notifications.PushNotificationManager.unregisterOnSignOut(this@MainActivity)
                       ApiClient.getSessionManager().logout()
                       ProfileApduService.clearActivePayload()
                       isSessionLocked = false
@@ -145,6 +161,14 @@ class MainActivity : FragmentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handlePayPalReturnIntent(intent)
+    handleNotificationIntent(intent)
+  }
+
+  private fun handleNotificationIntent(incoming: Intent?) {
+    val route = com.example.notifications.PushNotificationManager.extractTargetRouteFromIntent(incoming)
+    if (!route.isNullOrBlank()) {
+      pendingNotificationRoute = route
+    }
   }
 
   override fun onUserInteraction() {
