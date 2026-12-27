@@ -94,6 +94,7 @@ fun ProfileScreen(
     onNavigateToDigitalWallet: () -> Unit = {},
     onNavigateToDigitalIdQr: () -> Unit = {},
     onNavigateToVerificationHistory: () -> Unit = {},
+    onNavigateToHalalVerifier: () -> Unit = {},
     onNavigateToMap: () -> Unit = {},
     onNavigateToWaqfSubscription: () -> Unit = {},
     onNavigateToTasbih: () -> Unit = {}
@@ -881,6 +882,7 @@ fun ProfileScreen(
                                     membershipTier = membershipTier,
                                     membershipStatus = membershipStatus,
                                     onMembershipClick = { showMembershipDialog = true },
+                                    onScanHalalCertClick = { onNavigateToHalalVerifier() },
                                     onPhotoClick = { showPhotoMenu = true },
                                     onDownloadPdfClick = { showSecurePdfDialog = true },
                                     onEmergencyClick = {
@@ -1299,6 +1301,21 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 4.dp)
                                 .testTag("profile_verified_directory_card")
+                        )
+
+                        DashboardActionCard(
+                            icon = Icons.Default.Verified,
+                            title = if (isFrenchProfile) "Vérificateur Certificats Halal (QR)" else "Halal Certificate Verifier (QR)",
+                            subtitle = if (isFrenchProfile) {
+                                "Scan QR caméra, signature ECDSA P-256, expiration & journal"
+                            } else {
+                                "Camera QR scan, ECDSA P-256 signature, expiry & audit log"
+                            },
+                            onClick = { onNavigateToHalalVerifier() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .testTag("profile_halal_verifier_card")
                         )
 
                         DashboardActionCard(

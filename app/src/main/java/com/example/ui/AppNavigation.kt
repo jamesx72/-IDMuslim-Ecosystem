@@ -84,6 +84,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object DigitalWallet : Screen("digital_wallet", "Portefeuille Chiffré", Icons.Default.EnhancedEncryption)
     object DigitalIdQr : Screen("digital_id_qr", "Carte QR Sécurisée", Icons.Default.QrCode2)
     object VerificationHistory : Screen("verification_history", "Historique des Vérifications", Icons.Default.History)
+    object HalalVerifier : Screen("halal_verifier", "Vérification Halal", Icons.Default.Verified)
     object WaqfSubscription : Screen("waqf_subscription", "Abonnement Waqf", Icons.Default.VolunteerActivism)
     object EventDetail : Screen("event_detail/{eventId}", "Détails", null) {
         fun createRoute(eventId: Int) = "event_detail/$eventId"
@@ -290,6 +291,9 @@ fun IDMuslimApp(startRoute: String = "auth") {
                             onNavigateToVerificationHistory = {
                                 navController.navigate(Screen.VerificationHistory.route)
                             },
+                            onNavigateToHalalVerifier = {
+                                navController.navigate(Screen.HalalVerifier.route)
+                            },
                             onNavigateToMap = {
                                 navController.navigate(Screen.Map.route)
                             },
@@ -316,6 +320,12 @@ fun IDMuslimApp(startRoute: String = "auth") {
                     }
                     composable(Screen.VerificationHistory.route) {
                         com.example.ui.screens.VerificationHistoryScreen(
+                            viewModel = eventViewModel,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.HalalVerifier.route) {
+                        com.example.ui.screens.HalalCertificateVerifierScreen(
                             viewModel = eventViewModel,
                             onNavigateBack = { navController.popBackStack() }
                         )

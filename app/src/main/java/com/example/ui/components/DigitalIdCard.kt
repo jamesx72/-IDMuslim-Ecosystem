@@ -17,7 +17,10 @@ import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.ui.platform.testTag
 import com.example.utils.QiblaCompassManager
 
 import android.graphics.Bitmap
@@ -120,6 +123,7 @@ fun DigitalIdCard(
     membershipTier: String = "STANDARD",
     membershipStatus: String = "ACTIVE",
     onMembershipClick: (() -> Unit)? = null,
+    onScanHalalCertClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -384,8 +388,9 @@ fun DigitalIdCard(
         } else null
     }
 
+    Column(modifier = modifier.fillMaxWidth()) {
     Card(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .aspectRatio(1.586f)
@@ -1522,6 +1527,85 @@ fun DigitalIdCard(
                     }
             )
         }
+    }
+
+    if (onScanHalalCertClick != null) {
+        val isFrenchCard = language.startsWith("fr", ignoreCase = true)
+        Surface(
+            onClick = {
+                HapticHelper.performClick(context, haptic)
+                onScanHalalCertClick()
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, Color(0xFFFFD700).copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(Color(0xFF064E3B), Color(0xFF047857))
+                    )
+                )
+                .testTag("digital_id_halal_scan_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFFFD700).copy(alpha = 0.2f),
+                        border = BorderStroke(0.8.dp, Color(0xFFFFD700).copy(alpha = 0.7f)),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Verified,
+                                contentDescription = if (isFrenchCard) "Vérifier un certificat halal" else "Verify halal certificate",
+                                tint = Color(0xFFFDE68A),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = if (isFrenchCard) "Vérifier un Certificat Halal" else "Verify a Halal Certificate",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isFrenchCard) "Scan QR • Signature ECDSA & expiration" else "QR scan • ECDSA signature & expiry",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = Color(0xFFA7F3D0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Default.QrCodeScanner,
+                    contentDescription = null,
+                    tint = Color(0xFFFDE68A),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
     }
 
     // Photo Zoom Dialog
