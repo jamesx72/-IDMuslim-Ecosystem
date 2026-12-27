@@ -98,7 +98,10 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
-                    && request.resource.data.keys().size() <= 60
+                    && request.resource.data.keys().hasOnly([
+                      'uid', 'fullName', 'email', 'community', 'avatarUrl',
+                      'idNumber', 'fcmToken', 'expiryDate', 'createdAt', 'updatedAt'
+                    ])
                     && !request.resource.data.keys().hasAny(protectedUserFields())
                     && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
                     && validOptionalString(request.resource.data, 'fullName', 200)
@@ -113,7 +116,10 @@ service cloud.firestore {
 
       allow update: if isAdmin() || (
         isOwner(userId)
-        && request.resource.data.keys().size() <= 60
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'email', 'community', 'avatarUrl',
+          'idNumber', 'fcmToken', 'expiryDate', 'updatedAt'
+        ])
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields())
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid)
@@ -160,9 +166,14 @@ service cloud.firestore {
 
       // Encrypted private identity fields (strictly owner-only)
       match /private_profile/{docId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isOwner(userId) && docId == 'identity';
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 20
+                              && docId == 'identity'
+                              && request.resource.data.keys().hasOnly([
+                                'dob', 'residency', 'passportNumber', 'licenseNumber',
+                                'docType', 'docNumber', 'issuingCountry', 'expiryDate',
+                                'ssnOrTaxIdHash', 'updatedAt'
+                              ])
                               && validOptionalString(request.resource.data, 'dob', 512)
                               && validOptionalString(request.resource.data, 'residency', 512)
                               && validOptionalString(request.resource.data, 'passportNumber', 512)
@@ -171,6 +182,10 @@ service cloud.firestore {
                               && validOptionalString(request.resource.data, 'docNumber', 512)
                               && validOptionalString(request.resource.data, 'issuingCountry', 512)
                               && validOptionalString(request.resource.data, 'expiryDate', 512)
+                              && (!('ssnOrTaxIdHash' in request.resource.data)
+                                  || request.resource.data.ssnOrTaxIdHash == null
+                                  || (request.resource.data.ssnOrTaxIdHash is string
+                                      && request.resource.data.ssnOrTaxIdHash.size() <= 128))
                               && validOptionalNumber(request.resource.data, 'updatedAt');
       }
 
@@ -201,9 +216,17 @@ service cloud.firestore {
 
       // User payout configuration (strictly owner-only, bounded encrypted fields)
       match /payout_settings/{docId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isOwner(userId) && docId == 'default';
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 25
+                              && docId == 'default'
+                              && request.resource.data.keys().hasOnly([
+                                'accountHolderName', 'iban', 'bicSwift', 'bankName',
+                                'stripeAccountId', 'stripePaymentLink', 'paypalEmail',
+                                'paypalMeUsername', 'cryptoUsdtAddress', 'cryptoUsdtNetwork',
+                                'cryptoBtcAddress', 'cryptoEthAddress', 'defaultCurrency',
+                                'organizationType', 'instantQrEnabled', 'autoIssueReceipt',
+                                'isConfigured', 'encryptedWith', 'updatedAt'
+                              ])
                               && validOptionalString(request.resource.data, 'accountHolderName', 512)
                               && validOptionalString(request.resource.data, 'iban', 512)
                               && validOptionalString(request.resource.data, 'bicSwift', 512)
@@ -229,7 +252,11 @@ service cloud.firestore {
       match /received_payments/{paymentId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 15
+                              && request.resource.data.keys().hasOnly([
+                                'id', 'amount', 'currency', 'payerName', 'motive',
+                                'paymentMethod', 'timestamp', 'status', 'referenceCode',
+                                'taxReceiptEligible'
+                              ])
                               && request.resource.data.amount is number
                               && request.resource.data.amount > 0
                               && request.resource.data.amount <= 10000000
@@ -250,7 +277,9 @@ service cloud.firestore {
       match /family_members/{memberId} {
         allow read, delete: if isOwner(userId);
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 10
+                              && request.resource.data.keys().hasOnly([
+                                'id', 'fullName', 'dateOfBirth', 'relation', 'createdAt'
+                              ])
                               && validOptionalString(request.resource.data, 'id', 128)
                               && validOptionalString(request.resource.data, 'fullName', 512)
                               && validOptionalString(request.resource.data, 'dateOfBirth', 512)
@@ -260,9 +289,13 @@ service cloud.firestore {
 
       // Encrypted Room DB backups (strictly owner-only, bounded under Firestore 1 MiB limit)
       match /room_backups/{backupId} {
-        allow read, delete: if isOwner(userId);
+        allow read, delete: if isOwner(userId) && backupId == 'latest';
         allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().size() <= 10
+                              && backupId == 'latest'
+                              && request.resource.data.keys().hasOnly([
+                                'backupTimestamp', 'backupDate', 'encryptedJsonBlob',
+                                'recordsCount', 'encryptedWith', 'appVersion'
+                              ])
                               && request.resource.data.encryptedJsonBlob is string
                               && request.resource.data.encryptedJsonBlob.size() > 0
                               && request.resource.data.encryptedJsonBlob.size() <= 950000
@@ -377,6 +410,7 @@ service cloud.firestore {
       allow create: if isAuthenticated()
                     && request.resource.data.createdBy == request.auth.uid
                     && request.resource.data.keys().size() <= 30
+                    && !request.resource.data.keys().hasAny(['isVerified', 'verified', 'verifiedBy', 'verifiedAt'])
                     && (!('name' in request.resource.data) ||
                         (request.resource.data.name is string && request.resource.data.name.size() <= 300))
                     && validOptionalNumber(request.resource.data, 'createdAt')
@@ -386,6 +420,7 @@ service cloud.firestore {
         isAuthenticated()
         && resource.data.createdBy == request.auth.uid
         && request.resource.data.createdBy == resource.data.createdBy
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isVerified', 'verified', 'verifiedBy', 'verifiedAt'])
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && request.resource.data.keys().size() <= 30
         && (!('name' in request.resource.data) ||
@@ -403,23 +438,48 @@ service cloud.firestore {
       allow read: if isModerator() || (resource != null && isOwner(resource.data.userId));
       allow create: if isAuthenticated()
                     && request.resource.data.userId == request.auth.uid
-                    && request.resource.data.keys().size() <= 15
-                    && !request.resource.data.keys().hasAny(['notifiedModerators', 'resolvedBy', 'resolvedAt'])
+                    && request.resource.data.keys().hasOnly([
+                      'userId', 'senderName', 'status', 'type', 'location',
+                      'latitude', 'longitude', 'accuracyMeters', 'message',
+                      'includeMedicalInfo', 'createdAt', 'updatedAt'
+                    ])
                     && (!('status' in request.resource.data) || request.resource.data.status == 'ACTIVE')
-                    && validOptionalNumber(request.resource.data, 'createdAt')
+                    && validOptionalString(request.resource.data, 'senderName', 120)
+                    && validOptionalString(request.resource.data, 'type', 64)
                     && validOptionalString(request.resource.data, 'message', 1000)
-                    && validOptionalString(request.resource.data, 'location', 300);
+                    && validOptionalString(request.resource.data, 'location', 300)
+                    && (!('latitude' in request.resource.data)
+                        || request.resource.data.latitude == null
+                        || (request.resource.data.latitude is number
+                            && request.resource.data.latitude >= -90
+                            && request.resource.data.latitude <= 90))
+                    && (!('longitude' in request.resource.data)
+                        || request.resource.data.longitude == null
+                        || (request.resource.data.longitude is number
+                            && request.resource.data.longitude >= -180
+                            && request.resource.data.longitude <= 180))
+                    && (!('accuracyMeters' in request.resource.data)
+                        || request.resource.data.accuracyMeters == null
+                        || (request.resource.data.accuracyMeters is number
+                            && request.resource.data.accuracyMeters >= 0
+                            && request.resource.data.accuracyMeters <= 100000))
+                    && (!('includeMedicalInfo' in request.resource.data)
+                        || request.resource.data.includeMedicalInfo is bool)
+                    && validOptionalNumber(request.resource.data, 'createdAt')
+                    && validOptionalNumber(request.resource.data, 'updatedAt');
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
         && request.resource.data.userId == resource.data.userId
-        && request.resource.data.keys().size() <= 15
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['notifiedModerators', 'resolvedBy', 'resolvedAt', 'type'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'message', 'location', 'updatedAt'
+        ])
         && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
         && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
             || (resource.data.status == 'ACTIVE' && request.resource.data.status in ['ACTIVE', 'RESOLVED', 'CANCELED']))
         && validChangedOptionalString('message', 1000)
         && validChangedOptionalString('location', 300)
+        && validChangedOptionalNumber('updatedAt')
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.userId == request.auth.uid
@@ -445,12 +505,14 @@ service cloud.firestore {
       allow create: if isAuthenticated()
                     && request.resource.data.reporterUid == request.auth.uid
                     && request.resource.data.status == 'OPEN'
-                    && request.resource.data.keys().size() <= 15
-                    && (!('reason' in request.resource.data) ||
-                        (request.resource.data.reason is string && request.resource.data.reason.size() <= 1000))
-                    && validOptionalNumber(request.resource.data, 'createdAt')
-                    && (!('details' in request.resource.data) ||
-                        (request.resource.data.details is string && request.resource.data.details.size() <= 1000));
+                    && request.resource.data.keys().hasOnly([
+                      'reporterUid', 'status', 'targetId', 'targetType', 'reason', 'details', 'createdAt'
+                    ])
+                    && validOptionalString(request.resource.data, 'targetId', 128)
+                    && validOptionalString(request.resource.data, 'targetType', 64)
+                    && validOptionalString(request.resource.data, 'reason', 1000)
+                    && validOptionalString(request.resource.data, 'details', 1000)
+                    && validOptionalNumber(request.resource.data, 'createdAt');
       allow update, delete: if isModerator();
     }
 

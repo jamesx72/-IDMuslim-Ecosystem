@@ -742,50 +742,81 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun verifyAdminClaim(onResult: (Boolean) -> Unit) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null) {
+            onResult(false)
+            return
+        }
+        user.getIdToken(false)
+            .addOnSuccessListener { tokenResult ->
+                val claims = tokenResult.claims
+                val role = (claims["role"] as? String).orEmpty().uppercase()
+                val isAdmin = claims["admin"] == true || role == "ADMIN" || role == "SUPER_ADMIN"
+                onResult(isAdmin)
+            }
+            .addOnFailureListener {
+                onResult(false)
+            }
+    }
+
     fun loadAllUsers(filterVerified: Boolean? = lastUserDocFilterVerified) {
         lastUserDocFilterVerified = filterVerified
         lastUserDoc = null
-        var query: com.google.firebase.firestore.Query = FirebaseHelper.getFirestore(getApplication()).collection("users")
-        if (filterVerified != null) {
-            query = query.whereEqualTo("isVerified", filterVerified)
-        }
-        query.orderBy("fullName", com.google.firebase.firestore.Query.Direction.ASCENDING)
-            .limit(usersPageSize)
-            .get()
-            .addOnSuccessListener { snapshot ->
-                val users = snapshot.documents.map(::mapUserDoc)
-                lastUserDoc = snapshot.documents.lastOrNull()
-                _hasMoreUsers.value = snapshot.size() >= usersPageSize.toInt()
-                _usersList.value = users
-            }
-            .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to load users page: ${e.message}")
+        verifyAdminClaim { isAdmin ->
+            if (!isAdmin) {
+                _usersList.value = emptyList()
                 _hasMoreUsers.value = false
+                return@verifyAdminClaim
             }
+            var query: com.google.firebase.firestore.Query = FirebaseHelper.getFirestore(getApplication()).collection("users")
+            if (filterVerified != null) {
+                query = query.whereEqualTo("isVerified", filterVerified)
+            }
+            query.orderBy("fullName", com.google.firebase.firestore.Query.Direction.ASCENDING)
+                .limit(usersPageSize)
+                .get()
+                .addOnSuccessListener { snapshot ->
+                    val users = snapshot.documents.map(::mapUserDoc)
+                    lastUserDoc = snapshot.documents.lastOrNull()
+                    _hasMoreUsers.value = snapshot.size() >= usersPageSize.toInt()
+                    _usersList.value = users
+                }
+                .addOnFailureListener { e ->
+                    android.util.Log.w("EventViewModel", "Failed to load users page: ${e.message}")
+                    _hasMoreUsers.value = false
+                }
+        }
     }
 
     fun loadMoreUsers() {
         val cursor = lastUserDoc ?: return
         if (!_hasMoreUsers.value) return
-        var query: com.google.firebase.firestore.Query = FirebaseHelper.getFirestore(getApplication()).collection("users")
-        lastUserDocFilterVerified?.let { verified ->
-            query = query.whereEqualTo("isVerified", verified)
-        }
-        query.orderBy("fullName", com.google.firebase.firestore.Query.Direction.ASCENDING)
-            .startAfter(cursor)
-            .limit(usersPageSize)
-            .get()
-            .addOnSuccessListener { snapshot ->
-                val nextUsers = snapshot.documents.map(::mapUserDoc)
-                lastUserDoc = snapshot.documents.lastOrNull() ?: lastUserDoc
-                _hasMoreUsers.value = snapshot.size() >= usersPageSize.toInt()
-                if (nextUsers.isNotEmpty()) {
-                    _usersList.value = (_usersList.value + nextUsers).distinctBy { it.uid }
+        verifyAdminClaim { isAdmin ->
+            if (!isAdmin) {
+                _hasMoreUsers.value = false
+                return@verifyAdminClaim
+            }
+            var query: com.google.firebase.firestore.Query = FirebaseHelper.getFirestore(getApplication()).collection("users")
+            lastUserDocFilterVerified?.let { verified ->
+                query = query.whereEqualTo("isVerified", verified)
+            }
+            query.orderBy("fullName", com.google.firebase.firestore.Query.Direction.ASCENDING)
+                .startAfter(cursor)
+                .limit(usersPageSize)
+                .get()
+                .addOnSuccessListener { snapshot ->
+                    val nextUsers = snapshot.documents.map(::mapUserDoc)
+                    lastUserDoc = snapshot.documents.lastOrNull() ?: lastUserDoc
+                    _hasMoreUsers.value = snapshot.size() >= usersPageSize.toInt()
+                    if (nextUsers.isNotEmpty()) {
+                        _usersList.value = (_usersList.value + nextUsers).distinctBy { it.uid }
+                    }
                 }
-            }
-            .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to paginate users: ${e.message}")
-            }
+                .addOnFailureListener { e ->
+                    android.util.Log.w("EventViewModel", "Failed to paginate users: ${e.message}")
+                }
+        }
     }
 
     fun toggleUserVerification(uid: String, currentStatus: Boolean) {
@@ -1558,6 +1589,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
                     .collection("settings").document("privacy")
                     .set(privacySettings, com.google.firebase.firestore.SetOptions.merge())
+                    .addOnFailureListener { e ->
+                        android.util.Log.w("EventViewModel", "Failed to save privacy settings: ${e.message}")
+                    }
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -2134,6 +2168,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .set(userRef, publicData, com.google.firebase.firestore.SetOptions.merge())
                     .set(privateRef, privateIdentity, com.google.firebase.firestore.SetOptions.merge())
                     .commit()
+                    .addOnFailureListener { e ->
+                        android.util.Log.w("EventViewModel", "Failed to save profile batch: ${e.message}")
+                    }
 
                 // Local Room cache with Hardware key encryption
                 val updatedProfile = com.example.data.UserProfileEntity(

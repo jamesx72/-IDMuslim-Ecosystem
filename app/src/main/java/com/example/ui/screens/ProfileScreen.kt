@@ -144,6 +144,7 @@ fun ProfileScreen(
     val privacyMode by viewModel.privacyMode.collectAsState()
     val activityLogs by viewModel.activityLogs.collectAsState()
     val familyMembers by viewModel.familyMembers.collectAsState()
+    val hasMoreFamilyMembers by viewModel.hasMoreFamilyMembers.collectAsState()
     
     val profileVisibility by viewModel.profileVisibility.collectAsState()
     val showEmail by viewModel.showEmail.collectAsState()
@@ -1723,12 +1724,16 @@ fun ProfileScreen(
                     item {
                         FamilyMembersSection(
                             familyMembers = familyMembers,
+                            hasMoreFamilyMembers = hasMoreFamilyMembers,
                             language = language,
                             onAddMember = { name, dob, rel ->
                                 viewModel.addFamilyMember(name, dob, rel)
                             },
                             onRemoveMember = { id ->
                                 viewModel.removeFamilyMember(id)
+                            },
+                            onLoadMore = {
+                                viewModel.loadMoreFamilyMembers()
                             }
                         )
                     }
@@ -4783,9 +4788,11 @@ fun CredentialsDashboardSection(
 @Composable
 fun FamilyMembersSection(
     familyMembers: List<com.example.data.FamilyMember>,
+    hasMoreFamilyMembers: Boolean = false,
     language: String,
     onAddMember: (String, String, String) -> Unit,
-    onRemoveMember: (String) -> Unit
+    onRemoveMember: (String) -> Unit,
+    onLoadMore: () -> Unit = {}
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
 
@@ -4852,6 +4859,21 @@ fun FamilyMembersSection(
                         IconButton(onClick = { onRemoveMember(member.id) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error)
                         }
+                    }
+                }
+            }
+            if (hasMoreFamilyMembers) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    OutlinedButton(
+                        onClick = onLoadMore,
+                        modifier = Modifier.testTag("family_members_load_more_button")
+                    ) {
+                        Text(if (language.equals("fr", ignoreCase = true)) "Charger plus de membres" else "Load more members")
                     }
                 }
             }

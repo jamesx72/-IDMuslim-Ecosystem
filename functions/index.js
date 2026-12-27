@@ -2741,13 +2741,14 @@ exports.deleteMyAccountData = sensitiveCallable(
   await deleteQueryBatch(db.collection("moderation_reports").where("reporterUid", "==", uid));
   await deleteQueryBatch(db.collection("tickets").where("userId", "==", uid));
 
-  await userRef.delete();
-
-  await db.collection("admin_audit_logs").add({
+  const finalizeBatch = db.batch();
+  finalizeBatch.delete(userRef);
+  finalizeBatch.set(db.collection("admin_audit_logs").doc(), {
     action: "ACCOUNT_DELETED_BY_USER",
     targetUid: uid,
     timestamp: admin.firestore.FieldValue.serverTimestamp(),
   });
+  await finalizeBatch.commit();
 
   await admin.auth().deleteUser(uid);
   return { deleted: true, uid };
