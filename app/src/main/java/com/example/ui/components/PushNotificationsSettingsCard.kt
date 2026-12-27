@@ -140,7 +140,11 @@ fun PushNotificationsSettingsCard(
             .fillMaxWidth()
             .testTag("push_notifications_card"),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = androidx.compose.foundation.BorderStroke(
+            0.85.dp,
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
+        )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             // Header with live status pill

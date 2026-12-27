@@ -151,7 +151,7 @@ fun IDMuslimApp(
     )
 
     val language by eventViewModel.language.collectAsState()
-    val darkThemePref by eventViewModel.darkTheme.collectAsState(initial = "system")
+    val darkThemePref by eventViewModel.darkTheme.collectAsState(initial = "dark")
     val isSolarAdaptive by eventViewModel.isSolarAdaptiveTheme.collectAsState()
     val solarState by eventViewModel.solarState.collectAsState()
 
@@ -222,32 +222,39 @@ fun IDMuslimApp(
             Scaffold(
                 bottomBar = {
                     if (showBottomNav) {
-                        NavigationBar(
-                            containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
-                            contentColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
-                        ) {
-                            visibleBottomNavItems.forEach { screen ->
-                                NavigationBarItem(
-                                    colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
-                                        selectedIconColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                                        unselectedIconColor = androidx.compose.ui.graphics.Color.Gray,
-                                        unselectedTextColor = androidx.compose.ui.graphics.Color.Gray,
-                                        indicatorColor = androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer
-                                    ),
-                                    icon = { Icon(screen.icon!!, contentDescription = Translations.get(language, "nav_" + screen.route)) },
-                                    label = { Text(Translations.get(language, "nav_" + screen.route)) },
-                                    selected = currentDestination?.hierarchy?.any { it.route == screen.route } == true,
-                                    onClick = {
-                                        navController.navigate(screen.route) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
+                        androidx.compose.foundation.layout.Column {
+                            androidx.compose.material3.HorizontalDivider(
+                                thickness = 0.75.dp,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
+                            )
+                            NavigationBar(
+                                containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                                tonalElevation = 0.dp
+                            ) {
+                                visibleBottomNavItems.forEach { screen ->
+                                    NavigationBarItem(
+                                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                            selectedIconColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
+                                            unselectedIconColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            unselectedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            indicatorColor = androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer
+                                        ),
+                                        icon = { Icon(screen.icon!!, contentDescription = Translations.get(language, "nav_" + screen.route)) },
+                                        label = { Text(Translations.get(language, "nav_" + screen.route), maxLines = 1) },
+                                        selected = currentDestination?.hierarchy?.any { it.route == screen.route } == true,
+                                        onClick = {
+                                            navController.navigate(screen.route) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
                                             }
-                                            launchSingleTop = true
-                                            restoreState = true
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }

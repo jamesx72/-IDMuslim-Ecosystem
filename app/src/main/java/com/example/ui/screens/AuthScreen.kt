@@ -300,17 +300,21 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF064E3B), Color(0xFF047857), MaterialTheme.colorScheme.background)
+                        listOf(
+                            com.example.ui.theme.BrandObsidian,
+                            com.example.ui.theme.BrandEmeraldMidnight,
+                            com.example.ui.theme.BrandObsidian
+                        )
                     )
                 )
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.25.dp, Color(0xFFD97706)),
-                shadowElevation = 8.dp,
+                border = BorderStroke(1.25.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
@@ -324,14 +328,14 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                     Icon(
                         imageVector = Icons.Default.Warning,
                         contentDescription = null,
-                        tint = Color(0xFFD97706),
+                        tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(40.dp)
                     )
                     Text(
                         text = if (isFrench) "Configuration Firebase requise" else "Firebase configuration required",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF064E3B),
+                        color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center
                     )
                     Text(
@@ -438,7 +442,9 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
         )
     }
 
-    Scaffold { paddingValues ->
+    Scaffold(
+        containerColor = com.example.ui.theme.BrandObsidian
+    ) { paddingValues ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -446,14 +452,20 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 .background(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                            com.example.ui.theme.BrandObsidian,
+                            com.example.ui.theme.BrandEmeraldDeep.copy(alpha = 0.65f),
+                            com.example.ui.theme.BrandEmeraldMidnight,
                             MaterialTheme.colorScheme.background
                         )
                     )
                 ),
             contentAlignment = Alignment.Center
         ) {
+            com.example.ui.components.IslamicCardPatternBackground(
+                themeIndex = 0,
+                alphaMultiplier = 0.25f,
+                modifier = Modifier.fillMaxSize()
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -470,10 +482,19 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 }
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF0A4D3B),
-                    border = BorderStroke(2.dp, Color(0xFFF5C542).copy(alpha = 0.9f)),
-                    shadowElevation = 10.dp,
-                    modifier = Modifier.size(104.dp)
+                    color = com.example.ui.theme.BrandEmeraldDeep,
+                    border = BorderStroke(
+                        2.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                com.example.ui.theme.BrandGoldBright,
+                                com.example.ui.theme.BrandGold,
+                                com.example.ui.theme.BrandEmeraldGlow
+                            )
+                        )
+                    ),
+                    shadowElevation = 14.dp,
+                    modifier = Modifier.size(108.dp)
                 ) {
                     coil.compose.AsyncImage(
                         model = com.example.R.drawable.img_idmuslim_logo,
@@ -487,13 +508,13 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
                     text = "IDMuslim",
-                    style = MaterialTheme.typography.displaySmall,
+                    style = MaterialTheme.typography.displaySmall.copy(letterSpacing = 1.sp),
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = com.example.ui.theme.BrandGoldBright
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -501,7 +522,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 Text(
                     text = Translations.get(language, "auth_connect_digital_id"),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = Color.White.copy(alpha = 0.9f),
+                    color = Color(0xFFE7EFEA).copy(alpha = 0.86f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(bottom = 28.dp)
                 )
@@ -538,9 +559,9 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.35f)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
+                    border = BorderStroke(1.dp, com.example.ui.theme.BrandGold.copy(alpha = 0.42f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -670,7 +691,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                             Icon(
                                 imageVector = Icons.Default.VerifiedUser,
                                 contentDescription = null,
-                                tint = Color(0xFFD97706),
+                                tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))

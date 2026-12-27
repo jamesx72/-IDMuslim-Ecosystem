@@ -1,20 +1,27 @@
 package com.example.ui.theme
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
 private val LightColorScheme = lightColorScheme(
     primary = primaryLight,
@@ -70,12 +77,25 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = onSurfaceDark,
     surfaceVariant = surfaceVariantDark,
     onSurfaceVariant = onSurfaceVariantDark,
+    surfaceContainerLowest = surfaceContainerLowestDark,
+    surfaceContainerLow = surfaceContainerLowDark,
+    surfaceContainer = surfaceContainerDark,
+    surfaceContainerHigh = surfaceContainerHighDark,
+    surfaceContainerHighest = surfaceContainerHighestDark,
     outline = outlineDark,
     outlineVariant = outlineVariantDark,
     scrim = scrimDark,
     inverseSurface = inverseSurfaceDark,
     inverseOnSurface = inverseOnSurfaceDark,
     inversePrimary = inversePrimaryDark
+)
+
+val IDMuslimShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 /**
@@ -106,6 +126,11 @@ fun animateColorScheme(
         onSurface = animateColorAsState(targetColorScheme.onSurface, animationSpec, label = "onSurface").value,
         surfaceVariant = animateColorAsState(targetColorScheme.surfaceVariant, animationSpec, label = "surfaceVariant").value,
         onSurfaceVariant = animateColorAsState(targetColorScheme.onSurfaceVariant, animationSpec, label = "onSurfaceVariant").value,
+        surfaceContainerLowest = animateColorAsState(targetColorScheme.surfaceContainerLowest, animationSpec, label = "surfaceContainerLowest").value,
+        surfaceContainerLow = animateColorAsState(targetColorScheme.surfaceContainerLow, animationSpec, label = "surfaceContainerLow").value,
+        surfaceContainer = animateColorAsState(targetColorScheme.surfaceContainer, animationSpec, label = "surfaceContainer").value,
+        surfaceContainerHigh = animateColorAsState(targetColorScheme.surfaceContainerHigh, animationSpec, label = "surfaceContainerHigh").value,
+        surfaceContainerHighest = animateColorAsState(targetColorScheme.surfaceContainerHighest, animationSpec, label = "surfaceContainerHighest").value,
         surfaceTint = animateColorAsState(targetColorScheme.surfaceTint, animationSpec, label = "surfaceTint").value,
         inverseSurface = animateColorAsState(targetColorScheme.inverseSurface, animationSpec, label = "inverseSurface").value,
         inverseOnSurface = animateColorAsState(targetColorScheme.inverseOnSurface, animationSpec, label = "inverseOnSurface").value,
@@ -124,7 +149,7 @@ val LocalSolarState = androidx.compose.runtime.compositionLocalOf<com.example.ut
 @Composable
 fun IDMuslimTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    // We disable dynamic color to preserve the brand theme
+    // Disabled by default to preserve the brand emerald & gold identity
     dynamicColor: Boolean = false,
     animateTransitions: Boolean = true,
     solarAdaptive: Boolean = false,
@@ -144,47 +169,44 @@ fun IDMuslimTheme(
         val accent = solarState.adaptedAccentColor
         when (solarState.phase) {
             com.example.utils.SolarPhase.SUNSET_EVENING -> {
-                // Warm sunset twilight palette with golden amber accents
                 DarkColorScheme.copy(
                     primary = accent,
-                    primaryContainer = Color(0xFF431D0E),
+                    primaryContainer = Color(0xFF3E220E),
                     onPrimaryContainer = Color(0xFFFFEDD5),
-                    secondary = Color(0xFFFBBF24),
-                    background = Color(0xFF180E09),
-                    surface = Color(0xFF22150D),
-                    surfaceVariant = Color(0xFF331F14),
+                    secondary = BrandGoldBright,
+                    background = Color(0xFF140B07),
+                    surface = Color(0xFF1E110B),
+                    surfaceVariant = Color(0xFF2B1A11),
                     outline = Color(0xFF6B452D)
                 )
             }
             com.example.utils.SolarPhase.DAWN -> {
-                // Soft dawn horizon palette with fresh sunrise blush
                 LightColorScheme.copy(
                     primary = accent,
                     primaryContainer = Color(0xFFD1FAE5),
-                    secondary = Color(0xFFF59E0B),
-                    background = Color(0xFFF9FAF8),
+                    secondary = secondaryLight,
+                    background = Color(0xFFF9FAF7),
                     surface = Color(0xFFFFFFFF),
-                    surfaceVariant = Color(0xFFEFF4F0),
-                    outline = Color(0xFF94A3B8)
+                    surfaceVariant = Color(0xFFECF3EE),
+                    outline = Color(0xFF8AA196)
                 )
             }
             com.example.utils.SolarPhase.DAY -> {
-                // Crisp daylight palette with luminous emerald & sky highlights
                 LightColorScheme.copy(
                     primary = accent,
-                    secondary = Color(0xFF0284C7),
+                    secondary = secondaryLight,
                     background = backgroundLight,
                     surface = surfaceLight
                 )
             }
             com.example.utils.SolarPhase.NIGHT -> {
-                // Deep celestial night palette with stars/moon indigo highlights
+                // Deep obsidian emerald celestial night with champagne gold accents
                 DarkColorScheme.copy(
                     primary = accent,
-                    secondary = Color(0xFF818CF8),
-                    background = Color(0xFF090D16),
-                    surface = Color(0xFF0F172A),
-                    surfaceVariant = Color(0xFF1E293B)
+                    secondary = BrandGold,
+                    background = BrandObsidian,
+                    surface = surfaceDark,
+                    surfaceVariant = surfaceVariantDark
                 )
             }
         }
@@ -198,9 +220,30 @@ fun IDMuslimTheme(
         targetColorScheme
     }
 
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        val isDarkEffective = if (solarAdaptive && solarState != null) {
+            solarState.phase == com.example.utils.SolarPhase.NIGHT ||
+                solarState.phase == com.example.utils.SolarPhase.SUNSET_EVENING
+        } else {
+            darkTheme
+        }
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insetsController = WindowCompat.getInsetsController(window, view)
+            insetsController.isAppearanceLightStatusBars = !isDarkEffective
+            insetsController.isAppearanceLightNavigationBars = !isDarkEffective
+        }
+    }
+
     androidx.compose.runtime.CompositionLocalProvider(
         LocalSolarState provides solarState
     ) {
-        MaterialTheme(colorScheme = animatedColorScheme, typography = Typography, content = content)
+        MaterialTheme(
+            colorScheme = animatedColorScheme,
+            typography = Typography,
+            shapes = IDMuslimShapes,
+            content = content
+        )
     }
 }

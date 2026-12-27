@@ -116,19 +116,35 @@ fun SettingsScreen(
     val payoutConfig by viewModel.payoutConfig.collectAsState()
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text(Translations.get(language, "settings_title")) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Translations.get(language, "cancel"))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            Column {
+                TopAppBar(
+                    title = {
+                        Text(
+                            Translations.get(language, "settings_title"),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = Translations.get(language, "cancel"),
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
-            )
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -1711,18 +1727,23 @@ fun SettingsScreen(
                         label = "theme_card_crossfade_preview"
                     ) { theme ->
                         val previewBg = when (theme) {
-                            "dark" -> androidx.compose.ui.graphics.Color(0xFF1E293B)
-                            "light" -> androidx.compose.ui.graphics.Color(0xFFF1F5F9)
+                            "dark" -> com.example.ui.theme.BrandObsidian
+                            "light" -> Color(0xFFF8F6F0)
                             else -> MaterialTheme.colorScheme.surface
                         }
+                        val previewBorder = when (theme) {
+                            "dark" -> com.example.ui.theme.BrandGold.copy(alpha = 0.55f)
+                            "light" -> Color(0xFF9E7413).copy(alpha = 0.45f)
+                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                        }
                         val previewContentColor = when (theme) {
-                            "dark" -> androidx.compose.ui.graphics.Color(0xFFF8FAFC)
-                            "light" -> androidx.compose.ui.graphics.Color(0xFF0F172A)
+                            "dark" -> Color(0xFFF2F7F4)
+                            "light" -> Color(0xFF0B1C15)
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         val previewLabel = when (theme) {
-                            "dark" -> "Mode Sombre Actif"
-                            "light" -> "Mode Clair Actif"
+                            "dark" -> "Sombre Émeraude & Or Actif"
+                            "light" -> "Mode Clair Ivoire Actif"
                             else -> "Mode Système (Adaptatif)"
                         }
                         val previewIcon = when (theme) {
@@ -1733,6 +1754,7 @@ fun SettingsScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = previewBg,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, previewBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 14.dp)
@@ -1744,7 +1766,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = previewIcon,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (theme == "dark") com.example.ui.theme.BrandGoldBright else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -2079,7 +2101,7 @@ fun ThemeOption(
         label = "theme_option_bg"
     )
     val animatedBorder by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        targetValue = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
         animationSpec = androidx.compose.animation.core.tween(300),
         label = "theme_option_border"
     )
@@ -2088,28 +2110,30 @@ fun ThemeOption(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = animatedBg,
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, animatedBorder),
-        modifier = Modifier.padding(horizontal = 4.dp)
+        border = androidx.compose.foundation.BorderStroke(if (selected) 1.5.dp else 1.dp, animatedBorder),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 4.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(start = 2.dp, end = 6.dp)
+                modifier = Modifier.padding(end = 4.dp)
             )
         }
     }

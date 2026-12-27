@@ -346,7 +346,7 @@ class SessionManager(context: Context) {
     }
 
     fun getDarkTheme(): String {
-        return prefs.getString(KEY_DARK_THEME, "system") ?: "system"
+        return prefs.getString(KEY_DARK_THEME, "dark") ?: "dark"
     }
     
     fun saveProfileVisibility(visibility: String) {

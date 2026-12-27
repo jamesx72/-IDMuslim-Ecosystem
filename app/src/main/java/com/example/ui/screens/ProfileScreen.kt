@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Fingerprint
@@ -750,9 +751,10 @@ fun ProfileScreen(
         FloatingActionButton(
             onClick = { showFaqDialog = true },
             containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            contentColor = MaterialTheme.colorScheme.secondary,
+            shape = RoundedCornerShape(16.dp)
         ) {
-            Icon(Icons.Default.Help, contentDescription = "Aide FAQ")
+            Icon(Icons.AutoMirrored.Filled.Help, contentDescription = "Aide FAQ")
         }
     }
     ) { innerPadding ->
@@ -898,9 +900,9 @@ fun ProfileScreen(
                                         .padding(horizontal = 20.dp, vertical = 6.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     colors = CardDefaults.cardColors(
-                                        containerColor = Color(0xFFFEF2F2)
+                                        containerColor = MaterialTheme.colorScheme.errorContainer
                                     ),
-                                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.8f))
+                                    border = androidx.compose.foundation.BorderStroke(1.25.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f))
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -911,7 +913,7 @@ fun ProfileScreen(
                                         Icon(
                                             imageVector = Icons.Default.Warning,
                                             contentDescription = "Compte Révoqué",
-                                            tint = Color(0xFFDC2626),
+                                            tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(28.dp)
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
@@ -1079,11 +1081,19 @@ fun ProfileScreen(
                                 },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isWaqfTier) Color(0xFFFFFBEB) else if (isEmeraldTier) Color(0xFFECFDF5) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                containerColor = when {
+                                    isWaqfTier -> MaterialTheme.colorScheme.secondaryContainer
+                                    isEmeraldTier -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                }
                             ),
                             border = androidx.compose.foundation.BorderStroke(
-                                1.5.dp,
-                                if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF10B981) else MaterialTheme.colorScheme.outlineVariant
+                                1.dp,
+                                when {
+                                    isWaqfTier -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f)
+                                    isEmeraldTier -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                    else -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)
+                                }
                             )
                         ) {
                             Row(
@@ -1099,14 +1109,22 @@ fun ProfileScreen(
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (isWaqfTier) Color(0xFFD97706).copy(alpha = 0.2f) else if (isEmeraldTier) Color(0xFF10B981).copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                                        color = when {
+                                            isWaqfTier -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                                            isEmeraldTier -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                            else -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)
+                                        },
                                         modifier = Modifier.size(40.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = if (isWaqfTier) Icons.Default.VolunteerActivism else if (isEmeraldTier) Icons.Default.WorkspacePremium else Icons.Default.CardMembership,
                                                 contentDescription = null,
-                                                tint = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                                                tint = when {
+                                                    isWaqfTier -> MaterialTheme.colorScheme.secondary
+                                                    isEmeraldTier -> MaterialTheme.colorScheme.primary
+                                                    else -> MaterialTheme.colorScheme.secondary
+                                                },
                                                 modifier = Modifier.size(22.dp)
                                             )
                                         }
