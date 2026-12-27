@@ -138,7 +138,10 @@ service cloud.firestore {
         && (!('email' in resource.data) || request.resource.data.email == resource.data.email)
         && (!('idNumber' in resource.data) || resource.data.idNumber == '' || request.resource.data.idNumber == resource.data.idNumber)
         && validChangedOptionalString('fullName', 200)
-        && validChangedOptionalString('email', 320)
+        && (!('email' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.email is string
+                && request.resource.data.email.size() <= 320
+                && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)))
         && validChangedOptionalString('community', 200)
         && validChangedOptionalString('avatarUrl', 2048)
         && validChangedOptionalString('idNumber', 100)
@@ -206,7 +209,7 @@ service cloud.firestore {
                                   || request.resource.data.ssnOrTaxIdHash == null
                                   || (request.resource.data.ssnOrTaxIdHash is string
                                       && request.resource.data.ssnOrTaxIdHash.size() <= 128))
-                              && validOptionalNumber(request.resource.data, 'updatedAt');
+                              && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
       }
 
       // User privacy & app settings (strictly owner-only, typed schema parity)
@@ -231,7 +234,7 @@ service cloud.firestore {
                               && (!('shareLinkStatus' in request.resource.data) || request.resource.data.shareLinkStatus is bool)
                               && (!('shareLinkFullName' in request.resource.data) || request.resource.data.shareLinkFullName is bool)
                               && (!('shareLinkPhoto' in request.resource.data) || request.resource.data.shareLinkPhoto is bool)
-                              && validOptionalNumber(request.resource.data, 'updatedAt');
+                              && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
       }
 
       // User payout configuration (strictly owner-only, bounded encrypted fields)
@@ -265,7 +268,7 @@ service cloud.firestore {
                               && (!('instantQrEnabled' in request.resource.data) || request.resource.data.instantQrEnabled is bool)
                               && (!('autoIssueReceipt' in request.resource.data) || request.resource.data.autoIssueReceipt is bool)
                               && (!('isConfigured' in request.resource.data) || request.resource.data.isConfigured is bool)
-                              && validOptionalNumber(request.resource.data, 'updatedAt');
+                              && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
       }
 
       // User-recorded received payment ledger entries (strictly owner-only)
@@ -328,7 +331,7 @@ service cloud.firestore {
                               && request.resource.data.encryptedJsonBlob is string
                               && request.resource.data.encryptedJsonBlob.size() > 0
                               && request.resource.data.encryptedJsonBlob.size() <= 950000
-                              && validOptionalNumber(request.resource.data, 'backupTimestamp')
+                              && validOptionalNonNegativeNumber(request.resource.data, 'backupTimestamp')
                               && validOptionalString(request.resource.data, 'backupDate', 64)
                               && validOptionalString(request.resource.data, 'encryptedWith', 100)
                               && validOptionalString(request.resource.data, 'appVersion', 32)

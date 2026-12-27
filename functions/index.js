@@ -1906,46 +1906,46 @@ exports.paypalWebhook = functions.https.onRequest(async (req, res) => {
           }
 
           case "MARK_PAYMENT_DENIED": {
-            // Out-of-order guard: never overwrite an already COMPLETED/SUCCEEDED/REFUNDED payment record with DENIED.
+            // Atomic transaction prevents a concurrent COMPLETED/SUCCEEDED/REFUNDED payment from being overwritten by DENIED.
             const now = Date.now();
-            let payRef = null;
-            if (classified.transactionId) {
-              payRef = userRecord.ref.collection("payments").doc(classified.transactionId);
-              const paySnap = await payRef.get();
-              const prevPayStatus = paySnap.exists ? String(paySnap.data()?.status || "").toUpperCase() : "";
-              if (["COMPLETED", "SUCCEEDED", "REFUNDED"].includes(prevPayStatus)) {
-                outcome = "SKIPPED_OUT_OF_ORDER_DENIED";
-                break;
+            const payRef = classified.transactionId
+              ? userRecord.ref.collection("payments").doc(classified.transactionId)
+              : null;
+            const deniedOutcome = await db.runTransaction(async (tx) => {
+              if (payRef) {
+                const paySnap = await tx.get(payRef);
+                const prevPayStatus = paySnap.exists ? String(paySnap.data()?.status || "").toUpperCase() : "";
+                if (["COMPLETED", "SUCCEEDED", "REFUNDED"].includes(prevPayStatus)) {
+                  return "SKIPPED_OUT_OF_ORDER_DENIED";
+                }
+                tx.set(payRef, {
+                  paymentId: classified.transactionId,
+                  provider: "PAYPAL",
+                  status: "DENIED",
+                  timestamp: now,
+                }, { merge: true });
               }
-            }
-            const batch = db.batch();
-            if (payRef) {
-              batch.set(payRef, {
-                paymentId: classified.transactionId,
-                provider: "PAYPAL",
-                status: "DENIED",
-                timestamp: now,
-              }, { merge: true });
-            }
-            batch.set(userRecord.ref, {
-              membershipStatus: "PAYMENT_FAILED",
-              lastPaymentStatus: "DENIED",
-              membershipAutoRenew: false,
-              updatedAt: now,
-            }, { merge: true });
-            if (classified.subscriptionId) {
-              const cleanSubId = String(classified.subscriptionId).trim();
-              const subPayload = {
-                uid: classified.userId,
-                subscriptionId: cleanSubId,
+              tx.set(userRecord.ref, {
+                membershipStatus: "PAYMENT_FAILED",
+                lastPaymentStatus: "DENIED",
+                membershipAutoRenew: false,
                 updatedAt: now,
-                status: "PAYMENT_FAILED",
-                lastTransactionId: classified.transactionId || null,
-              };
-              batch.set(db.collection("users").doc(classified.userId).collection("subscriptions").doc(cleanSubId), subPayload, { merge: true });
-              batch.set(db.collection("paypal_subscriptions").doc(cleanSubId), subPayload, { merge: true });
-            }
-            await batch.commit();
+              }, { merge: true });
+              if (classified.subscriptionId) {
+                const cleanSubId = String(classified.subscriptionId).trim();
+                const subPayload = {
+                  uid: classified.userId,
+                  subscriptionId: cleanSubId,
+                  updatedAt: now,
+                  status: "PAYMENT_FAILED",
+                  lastTransactionId: classified.transactionId || null,
+                };
+                tx.set(db.collection("users").doc(classified.userId).collection("subscriptions").doc(cleanSubId), subPayload, { merge: true });
+                tx.set(db.collection("paypal_subscriptions").doc(cleanSubId), subPayload, { merge: true });
+              }
+              return null;
+            });
+            if (deniedOutcome) outcome = deniedOutcome;
             break;
           }
 
@@ -2033,12 +2033,13 @@ exports.onMembershipDocumentUpdated = functions.firestore
         : (afterData.membershipStatus === "EXPIRED" ? "MEMBERSHIP_EXPIRED_CLOUD" : "MEMBERSHIP_UPDATED_CLOUD");
       const logDetail = `Statut d'adhésion: ${afterData.membershipTier || "STANDARD"} (${afterData.membershipStatus || "INACTIF"}) synchronisé en temps réel.`;
 
-      await change.after.ref.collection("activity_logs").add({
+      const safeEventId = String(context.eventId || `${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 100);
+      await change.after.ref.collection("activity_logs").doc(`membership_sync_${safeEventId}`).set({
         action: logAction,
         details: logDetail,
         timestamp: Date.now(),
         source: "CLOUD_FUNCTION_WEBHOOK_SYNC",
-      });
+      }, { merge: true });
 
       if (afterData.fcmToken) {
         const messageTitle = isUpgrade ? "Adhésion Numérique Confirmée" : "Mise à jour de votre Adhésion";

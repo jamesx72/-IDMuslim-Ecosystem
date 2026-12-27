@@ -1216,26 +1216,29 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                     viewModelScope.launch {
                         val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
-                        userProfileDao.insertUserProfile(
-                            com.example.data.UserProfileEntity(
-                                uid = user.uid,
-                                fullName = it.fullName.ifEmpty { existing?.fullName ?: "" },
-                                avatarUrl = (it.avatarUrl ?: "").ifEmpty { existing?.avatarUrl ?: "" },
-                                membershipStatus = if (isRevokedOrSuspended) "SUSPENDED" else it.membershipStatus.ifEmpty { existing?.membershipStatus ?: "Non Vérifié" },
-                                isVerified = if (isRevokedOrSuspended) false else it.isVerified,
-                                community = it.community.ifEmpty { existing?.community ?: "" },
-                                expiryDate = it.expiryDate.ifEmpty { existing?.expiryDate ?: "" },
-                                dob = existing?.dob ?: "",
-                                residency = existing?.residency ?: "",
-                                passportNumber = existing?.passportNumber ?: "",
-                                licenseNumber = existing?.licenseNumber ?: "",
-                                docType = existing?.docType ?: "",
-                                docNumber = existing?.docNumber ?: "",
-                                issuingCountry = existing?.issuingCountry ?: "",
-                                idNumber = it.idNumber.ifEmpty { existing?.idNumber?.takeIf { id -> id.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}" },
-                                lastSyncTime = System.currentTimeMillis()
-                            ).encrypted(cryptoManager)
+                        val updatedProfile = com.example.data.UserProfileEntity(
+                            uid = user.uid,
+                            fullName = it.fullName.ifEmpty { existing?.fullName ?: "" },
+                            avatarUrl = (it.avatarUrl ?: "").ifEmpty { existing?.avatarUrl ?: "" },
+                            membershipStatus = if (isRevokedOrSuspended) "SUSPENDED" else it.membershipStatus.ifEmpty { existing?.membershipStatus ?: "Non Vérifié" },
+                            isVerified = if (isRevokedOrSuspended) false else it.isVerified,
+                            community = it.community.ifEmpty { existing?.community ?: "" },
+                            expiryDate = it.expiryDate.ifEmpty { existing?.expiryDate ?: "" },
+                            dob = existing?.dob ?: "",
+                            residency = existing?.residency ?: "",
+                            passportNumber = existing?.passportNumber ?: "",
+                            licenseNumber = existing?.licenseNumber ?: "",
+                            docType = existing?.docType ?: "",
+                            docNumber = existing?.docNumber ?: "",
+                            issuingCountry = existing?.issuingCountry ?: "",
+                            idNumber = it.idNumber.ifEmpty { existing?.idNumber?.takeIf { id -> id.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}" },
+                            lastSyncTime = existing?.lastSyncTime ?: 0L
                         )
+                        if (existing == null || updatedProfile != existing) {
+                            userProfileDao.insertUserProfile(
+                                updatedProfile.copy(lastSyncTime = System.currentTimeMillis()).encrypted(cryptoManager)
+                            )
+                        }
                     }
                 }
 
@@ -1366,19 +1369,21 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     viewModelScope.launch {
                         val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
                         if (existing != null) {
-                            userProfileDao.insertUserProfile(
-                                existing.copy(
-                                    dob = it.dob,
-                                    residency = it.residency,
-                                    passportNumber = it.passportNumber,
-                                    licenseNumber = it.licenseNumber,
-                                    docType = it.docType,
-                                    docNumber = it.docNumber,
-                                    issuingCountry = it.issuingCountry,
-                                    expiryDate = if (it.expiryDate.isNotEmpty()) it.expiryDate else existing.expiryDate,
-                                    lastSyncTime = System.currentTimeMillis()
-                                ).encrypted(cryptoManager)
+                            val updatedProfile = existing.copy(
+                                dob = it.dob,
+                                residency = it.residency,
+                                passportNumber = it.passportNumber,
+                                licenseNumber = it.licenseNumber,
+                                docType = it.docType,
+                                docNumber = it.docNumber,
+                                issuingCountry = it.issuingCountry,
+                                expiryDate = if (it.expiryDate.isNotEmpty()) it.expiryDate else existing.expiryDate
                             )
+                            if (updatedProfile != existing) {
+                                userProfileDao.insertUserProfile(
+                                    updatedProfile.copy(lastSyncTime = System.currentTimeMillis()).encrypted(cryptoManager)
+                                )
+                            }
                         }
                     }
                 }
@@ -1517,8 +1522,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val newFirstPageIds = members.map { it.id }.toSet()
                 val previousFirstPageIds = lastFirstPageFamilyIds
+                val previousMembers = _familyMembers.value
                 val mergedMembers = if (hasLoadedExtraFamilyPage) {
-                    val tail = _familyMembers.value.filter { it.id !in previousFirstPageIds && it.id !in newFirstPageIds }
+                    val tail = previousMembers.filter { it.id !in previousFirstPageIds && it.id !in newFirstPageIds }
                     members + tail
                 } else {
                     lastFamilyMemberDoc = snapshot.documents.lastOrNull()
@@ -1526,10 +1532,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     members
                 }
                 lastFirstPageFamilyIds = newFirstPageIds
-                _familyMembers.value = mergedMembers
-                val now = System.currentTimeMillis()
-                com.example.network.ApiClient.getSessionManager().saveLastSyncTime(now)
-                _lastBackgroundSyncTime.value = now
+                if (mergedMembers != previousMembers) {
+                    _familyMembers.value = mergedMembers
+                    val now = System.currentTimeMillis()
+                    com.example.network.ApiClient.getSessionManager().saveLastSyncTime(now)
+                    _lastBackgroundSyncTime.value = now
+                }
             }
     }
 

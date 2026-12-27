@@ -113,14 +113,14 @@ private suspend fun finalizeSignedInUser(
         val userRef = db.collection("users").document(firebaseUser.uid)
         val snapshot = userRef.get().await()
         if (!snapshot.exists()) {
-            userRef.set(
-                mapOf(
-                    "fullName" to fullName,
-                    "email" to email,
-                    "createdAt" to System.currentTimeMillis()
-                ),
-                SetOptions.merge()
-            ).await()
+            val initialProfile = mutableMapOf<String, Any>(
+                "fullName" to fullName,
+                "createdAt" to System.currentTimeMillis()
+            )
+            if (email.isNotBlank()) {
+                initialProfile["email"] = email
+            }
+            userRef.set(initialProfile, SetOptions.merge()).await()
         }
     }.onFailure { e ->
         Log.w(AUTH_TAG, "Unable to bootstrap Firestore profile doc: ${e.javaClass.simpleName}")
