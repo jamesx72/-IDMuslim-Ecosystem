@@ -114,7 +114,7 @@ fun VerificationHistoryScreen(
     BackHandler(onBack = onNavigateBack)
 
     LaunchedEffect(Unit) {
-        viewModel.loadUserActivityLogs()
+        viewModel.loadUserActivityLogs(force = false)
     }
 
     var searchQuery by remember { mutableStateOf("") }

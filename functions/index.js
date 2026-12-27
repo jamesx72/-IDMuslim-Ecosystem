@@ -6,7 +6,9 @@ const crypto = require("crypto");
 if (!admin.apps.length) {
   admin.initializeApp();
 }
-const db = admin.firestore();
+const { getFirestore } = require("firebase-admin/firestore");
+const firestoreDatabaseId = (process.env.FIRESTORE_DATABASE_ID || "").trim();
+const db = firestoreDatabaseId ? getFirestore(firestoreDatabaseId) : admin.firestore();
 
 // Server-only secrets (Firebase Secret Manager / functions/.env — never hardcoded defaults)
 const stripeSecretKey = process.env.STRIPE_SECRET_KEY || (functions.config().stripe ? functions.config().stripe.secret_key : "");
@@ -1440,9 +1442,14 @@ exports.verifyPayPalSubscription = sensitiveCallable(
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
   const uid = context.auth.uid;
-  const userSnap = await db.collection("users").doc(uid).get();
+  const requestedSubId = String(data?.subscriptionId || "").trim();
+  const canPrefetchSub = Boolean(requestedSubId) && !isSyntheticPaymentReference(requestedSubId) && /^[A-Za-z0-9_-]{6,64}$/.test(requestedSubId);
+  const [userSnap, prefetchedSubSnap] = await Promise.all([
+    db.collection("users").doc(uid).get(),
+    canPrefetchSub ? db.collection("paypal_subscriptions").doc(requestedSubId).get() : Promise.resolve(null),
+  ]);
   const userData = userSnap.exists ? (userSnap.data() || {}) : {};
-  let subscriptionId = String(data?.subscriptionId || "").trim();
+  let subscriptionId = requestedSubId;
   if (!subscriptionId) {
     subscriptionId = String(userData.paypalSubscriptionId || "").trim();
   }
@@ -1468,7 +1475,7 @@ exports.verifyPayPalSubscription = sensitiveCallable(
   }
 
   try {
-    const storedSubSnap = await db.collection("paypal_subscriptions").doc(subscriptionId).get();
+    const storedSubSnap = prefetchedSubSnap || await db.collection("paypal_subscriptions").doc(subscriptionId).get();
     const storedRecord = storedSubSnap.exists ? (storedSubSnap.data() || {}) : null;
     if (storedRecord?.uid && String(storedRecord.uid).trim() !== uid) {
       throw new functions.https.HttpsError("permission-denied", "Subscription does not belong to authenticated user.");
@@ -2681,8 +2688,8 @@ exports.exportMyPersonalData = sensitiveCallable(
   const [familySnap, docsSnap, paymentsSnap, waqfSnap, subscriptionsSnap, activitySnap] = await Promise.all([
     userRef.collection("family_members").orderBy("createdAt", "desc").limit(200).get(),
     userRef.collection("documents").orderBy("uploadedAt", "desc").limit(500).get(),
-    userRef.collection("payments").limit(500).get(),
-    userRef.collection("waqf_donations").limit(500).get(),
+    userRef.collection("payments").orderBy("timestamp", "desc").limit(500).get(),
+    userRef.collection("waqf_donations").orderBy("timestamp", "desc").limit(500).get(),
     userRef.collection("subscriptions").orderBy("updatedAt", "desc").limit(100).get(),
     userRef.collection("activity_logs").orderBy("timestamp", "desc").limit(200).get(),
   ]);

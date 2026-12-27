@@ -266,6 +266,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val documentsPageSize = 25L
     private val familyMembersPageSize = 25L
     private var lastActivityLogDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+    private var lastLoadedActivityLogsUid: String? = null
     private var lastUserDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastUserDocFilterVerified: Boolean? = null
     private var lastDocumentDoc: com.google.firebase.firestore.DocumentSnapshot? = null
@@ -669,8 +670,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadUserActivityLogs() {
+    fun loadUserActivityLogs(force: Boolean = true) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
+        if (!force && lastLoadedActivityLogsUid == user.uid && _userActivityLogs.value.isNotEmpty()) {
+            return
+        }
         lastActivityLogDoc = null
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("activity_logs")
@@ -687,6 +691,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     FirestoreActivityLog(id, timestamp, actionType, description, location)
                 }
                 lastActivityLogDoc = snapshot.documents.lastOrNull()
+                lastLoadedActivityLogsUid = user.uid
                 _hasMoreActivityLogs.value = snapshot.size() >= activityLogsPageSize.toInt()
                 _userActivityLogs.value = logs
             }
@@ -1128,6 +1133,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         familyMembersListenerRegistration = null
         activeSyncUid = null
         lastActivityLogDoc = null
+        lastLoadedActivityLogsUid = null
         lastUserDoc = null
         lastUserDocFilterVerified = null
         lastDocumentDoc = null
@@ -1481,24 +1487,26 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 lastFirstPageDocumentIds = newFirstPageIds
                 val docsChanged = mergedDocs != previousDocs
-                _userDocuments.value = mergedDocs
-                if (docsChanged && docs.isNotEmpty()) {
-                    viewModelScope.launch {
-                        val entities = docs.map { doc ->
-                            com.example.data.DocumentEntity(
-                                id = doc.id,
-                                name = doc.name,
-                                url = doc.url,
-                                uploadedAt = doc.uploadedAt,
-                                docType = "ID Verification"
-                            ).encrypted(cryptoManager)
+                if (docsChanged) {
+                    _userDocuments.value = mergedDocs
+                    if (docs.isNotEmpty()) {
+                        viewModelScope.launch {
+                            val entities = docs.map { doc ->
+                                com.example.data.DocumentEntity(
+                                    id = doc.id,
+                                    name = doc.name,
+                                    url = doc.url,
+                                    uploadedAt = doc.uploadedAt,
+                                    docType = "ID Verification"
+                                ).encrypted(cryptoManager)
+                            }
+                            documentDao.insertAll(entities)
                         }
-                        documentDao.insertAll(entities)
                     }
+                    val now = System.currentTimeMillis()
+                    com.example.network.ApiClient.getSessionManager().saveLastSyncTime(now)
+                    _lastBackgroundSyncTime.value = now
                 }
-                val now = System.currentTimeMillis()
-                com.example.network.ApiClient.getSessionManager().saveLastSyncTime(now)
-                _lastBackgroundSyncTime.value = now
             }
 
         // 5. Listen to Family Members (canonical snake_case path: users/{uid}/family_members) — bounded and paginated
@@ -1919,7 +1927,6 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             setVerificationStatus("PENDING")
             _verificationStep.value = "Téléchargement du document en cours..."
-            logActivity("INFO", "Dépôt de document d'identité pour vérification")
             
             try {
                 val storageRef = FirebaseStorage.getInstance().reference.child("verification_docs/${user.uid}/${timestamp}.jpg")
@@ -2281,163 +2288,168 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isProfileLoading.value = true
             try {
-                var pendingTasks = 3
-                fun checkComplete() {
-                    pendingTasks--
-                    if (pendingTasks <= 0) {
-                        _isProfileLoading.value = false
+                val userRef = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+                val (privacyDoc, publicDoc, privateDoc) = coroutineScope {
+                    val privacyDeferred = async {
+                        try {
+                            userRef.collection("settings").document("privacy").get().await()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
+                    val publicDeferred = async {
+                        try {
+                            userRef.get().await()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val privateDeferred = async {
+                        try {
+                            userRef.collection("private_profile").document("identity").get().await()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    Triple(privacyDeferred.await(), publicDeferred.await(), privateDeferred.await())
                 }
 
-                // Privacy Settings
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-                    .collection("settings").document("privacy").get()
-                    .addOnCompleteListener { task ->
-                        if (task.isSuccessful) {
-                            val document = task.result
-                            if (document != null && document.exists()) {
-                                val session = com.example.network.ApiClient.getSessionManager()
-                                val vis = document.getString("profileVisibility") ?: "Public"
-                                val showMail = document.getBoolean("showEmail") ?: false
-                                val shareLoc = document.getBoolean("shareLocation") ?: true
-                                val shareDat = document.getBoolean("shareData") ?: false
-                                val allowNotif = document.getBoolean("allowNotifications") ?: true
-                                val linkDob = document.getBoolean("shareLinkDob") ?: true
-                                val linkRes = document.getBoolean("shareLinkResidency") ?: true
-                                val linkComm = document.getBoolean("shareLinkCommunity") ?: true
-                                val linkStat = document.getBoolean("shareLinkStatus") ?: true
-                                val linkName = document.getBoolean("shareLinkFullName") ?: true
-                                val linkPhoto = document.getBoolean("shareLinkPhoto") ?: false
+                // 1. Privacy Settings
+                if (privacyDoc != null && privacyDoc.exists()) {
+                    val session = com.example.network.ApiClient.getSessionManager()
+                    val vis = privacyDoc.getString("profileVisibility") ?: "Public"
+                    val showMail = privacyDoc.getBoolean("showEmail") ?: false
+                    val shareLoc = privacyDoc.getBoolean("shareLocation") ?: true
+                    val shareDat = privacyDoc.getBoolean("shareData") ?: false
+                    val allowNotif = privacyDoc.getBoolean("allowNotifications") ?: true
+                    val linkDob = privacyDoc.getBoolean("shareLinkDob") ?: true
+                    val linkRes = privacyDoc.getBoolean("shareLinkResidency") ?: true
+                    val linkComm = privacyDoc.getBoolean("shareLinkCommunity") ?: true
+                    val linkStat = privacyDoc.getBoolean("shareLinkStatus") ?: true
+                    val linkName = privacyDoc.getBoolean("shareLinkFullName") ?: true
+                    val linkPhoto = privacyDoc.getBoolean("shareLinkPhoto") ?: false
 
-                                // Apply directly to local state/session without echoing 11 redundant Firestore writes.
-                                session.saveProfileVisibility(vis); _profileVisibility.value = vis
-                                session.saveShowEmail(showMail); _showEmail.value = showMail
-                                session.saveShareLocation(shareLoc); _shareLocation.value = shareLoc
-                                session.saveShareData(shareDat); _shareData.value = shareDat
-                                session.saveAllowNotifications(allowNotif); _allowNotifications.value = allowNotif
-                                session.saveShareLinkDob(linkDob); _shareLinkDob.value = linkDob
-                                session.saveShareLinkResidency(linkRes); _shareLinkResidency.value = linkRes
-                                session.saveShareLinkCommunity(linkComm); _shareLinkCommunity.value = linkComm
-                                session.saveShareLinkStatus(linkStat); _shareLinkStatus.value = linkStat
-                                session.saveShareLinkFullName(linkName); _shareLinkFullName.value = linkName
-                                session.saveShareLinkPhoto(linkPhoto); _shareLinkPhoto.value = linkPhoto
-                            }
-                        }
-                        checkComplete()
+                    // Apply directly to local state/session without echoing 11 redundant Firestore writes.
+                    session.saveProfileVisibility(vis); _profileVisibility.value = vis
+                    session.saveShowEmail(showMail); _showEmail.value = showMail
+                    session.saveShareLocation(shareLoc); _shareLocation.value = shareLoc
+                    session.saveShareData(shareDat); _shareData.value = shareDat
+                    session.saveAllowNotifications(allowNotif); _allowNotifications.value = allowNotif
+                    session.saveShareLinkDob(linkDob); _shareLinkDob.value = linkDob
+                    session.saveShareLinkResidency(linkRes); _shareLinkResidency.value = linkRes
+                    session.saveShareLinkCommunity(linkComm); _shareLinkCommunity.value = linkComm
+                    session.saveShareLinkStatus(linkStat); _shareLinkStatus.value = linkStat
+                    session.saveShareLinkFullName(linkName); _shareLinkFullName.value = linkName
+                    session.saveShareLinkPhoto(linkPhoto); _shareLinkPhoto.value = linkPhoto
+                }
+
+                // 2. Public profile data
+                var isRevokedOrSuspended = _isAccountSuspended.value
+                val publicProfile = if (publicDoc != null && publicDoc.exists()) {
+                    val isSuspendedDoc = publicDoc.getBoolean("isSuspended") ?: false
+                    val membershipStatusStr = publicDoc.getString("membershipStatus") ?: ""
+                    val verificationStatusStr = publicDoc.getString("verificationStatus") ?: ""
+                    val statusStr = publicDoc.getString("status") ?: ""
+                    val accountStatusStr = publicDoc.getString("accountStatus") ?: ""
+
+                    isRevokedOrSuspended = isSuspendedDoc ||
+                        membershipStatusStr.equals("SUSPENDED", ignoreCase = true) ||
+                        membershipStatusStr.equals("REVOKED", ignoreCase = true) ||
+                        verificationStatusStr.equals("SUSPENDED", ignoreCase = true) ||
+                        verificationStatusStr.equals("REVOKED", ignoreCase = true) ||
+                        statusStr.equals("REVOKED", ignoreCase = true) ||
+                        statusStr.equals("SUSPENDED", ignoreCase = true) ||
+                        accountStatusStr.equals("REVOKED", ignoreCase = true) ||
+                        accountStatusStr.equals("SUSPENDED", ignoreCase = true)
+
+                    _isAccountSuspended.value = isRevokedOrSuspended
+                    com.example.network.ApiClient.getSessionManager().saveAccountSuspended(isRevokedOrSuspended)
+
+                    if (isRevokedOrSuspended) {
+                        _isUserVerified.value = false
+                        _verificationStatus.value = "SUSPENDED"
+                        com.example.network.ApiClient.getSessionManager().setVerifiedStatus(false)
+                        com.example.network.ApiClient.getSessionManager().saveVerificationStatus("SUSPENDED")
                     }
 
-                // Public profile data
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid).get()
-                    .addOnCompleteListener { task ->
-                        if (task.isSuccessful) {
-                            val document = task.result
-                            if (document != null && document.exists()) {
-                                val isSuspendedDoc = document.getBoolean("isSuspended") ?: false
-                                val membershipStatusStr = document.getString("membershipStatus") ?: ""
-                                val verificationStatusStr = document.getString("verificationStatus") ?: ""
-                                val statusStr = document.getString("status") ?: ""
-                                val accountStatusStr = document.getString("accountStatus") ?: ""
-
-                                val isRevokedOrSuspended = isSuspendedDoc || 
-                                    membershipStatusStr.equals("SUSPENDED", ignoreCase = true) || 
-                                    membershipStatusStr.equals("REVOKED", ignoreCase = true) ||
-                                    verificationStatusStr.equals("SUSPENDED", ignoreCase = true) ||
-                                    verificationStatusStr.equals("REVOKED", ignoreCase = true) ||
-                                    statusStr.equals("REVOKED", ignoreCase = true) ||
-                                    statusStr.equals("SUSPENDED", ignoreCase = true) ||
-                                    accountStatusStr.equals("REVOKED", ignoreCase = true) ||
-                                    accountStatusStr.equals("SUSPENDED", ignoreCase = true)
-
-                                _isAccountSuspended.value = isRevokedOrSuspended
-                                com.example.network.ApiClient.getSessionManager().saveAccountSuspended(isRevokedOrSuspended)
-
-                                if (isRevokedOrSuspended) {
-                                    _isUserVerified.value = false
-                                    _verificationStatus.value = "SUSPENDED"
-                                    com.example.network.ApiClient.getSessionManager().setVerifiedStatus(false)
-                                    com.example.network.ApiClient.getSessionManager().saveVerificationStatus("SUSPENDED")
-                                }
-
-                                val publicProfile = document.toObject(com.example.data.PublicProfile::class.java)
-                                publicProfile?.let {
-                                    updateProfileFullName(it.fullName)
-                                    updateProfileCommunityAffiliation(it.community)
-                                    viewModelScope.launch {
-                                        val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
-                                        userProfileDao.insertUserProfile(
-                                            com.example.data.UserProfileEntity(
-                                                uid = user.uid,
-                                                fullName = it.fullName,
-                                                avatarUrl = it.avatarUrl,
-                                                membershipStatus = if (isRevokedOrSuspended) "SUSPENDED" else it.membershipStatus,
-                                                isVerified = if (isRevokedOrSuspended) false else it.isVerified,
-                                                community = it.community,
-                                                expiryDate = it.expiryDate,
-                                                dob = existing?.dob ?: "",
-                                                residency = existing?.residency ?: "",
-                                                passportNumber = existing?.passportNumber ?: "",
-                                                licenseNumber = existing?.licenseNumber ?: "",
-                                                docType = existing?.docType ?: "",
-                                                docNumber = existing?.docNumber ?: "",
-                                                issuingCountry = existing?.issuingCountry ?: "",
-                                                idNumber = existing?.idNumber?.takeIf { id -> id.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}",
-                                                lastSyncTime = System.currentTimeMillis()
-                                            ).encrypted(cryptoManager)
-                                        )
-                                    }
-                                }
-                                
-                                val hasPaid = document.getBoolean("hasPaidForPdf") ?: false
-                                if (hasPaid) {
-                                    com.example.network.ApiClient.getSessionManager().saveHasPaidForPdf(true)
-                                    _hasPaidForPdf.value = true
-                                }
-                            }
-                        }
-                        checkComplete()
+                    val hasPaid = publicDoc.getBoolean("hasPaidForPdf") ?: false
+                    if (hasPaid) {
+                        com.example.network.ApiClient.getSessionManager().saveHasPaidForPdf(true)
+                        _hasPaidForPdf.value = true
                     }
 
-                // Private highly sensitive identity data stored securely in a subcollection
-                FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
-                    .collection("private_profile").document("identity").get()
-                    .addOnCompleteListener { task ->
-                        if (task.isSuccessful) {
-                            val document = task.result
-                            if (document != null && document.exists()) {
-                                val privateIdentity = document.toObject(com.example.data.PrivateIdentity::class.java)?.decrypted(cryptoManager)
-                                privateIdentity?.let {
-                                    updateProfileDob(it.dob)
-                                    updateProfileResidency(it.residency)
-                                    updateProfilePassportNumber(it.passportNumber)
-                                    updateProfileLicenseNumber(it.licenseNumber)
-                                    updateProfileDocType(it.docType)
-                                    updateProfileDocNumber(it.docNumber)
-                                    updateProfileIssuingCountry(it.issuingCountry)
-                                    updateProfileExpiryDate(it.expiryDate)
-                                    viewModelScope.launch {
-                                        val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
-                                        if (existing != null) {
-                                            userProfileDao.insertUserProfile(
-                                                existing.copy(
-                                                    dob = it.dob,
-                                                    residency = it.residency,
-                                                    passportNumber = it.passportNumber,
-                                                    licenseNumber = it.licenseNumber,
-                                                    docType = it.docType,
-                                                    docNumber = it.docNumber,
-                                                    issuingCountry = it.issuingCountry,
-                                                    lastSyncTime = System.currentTimeMillis()
-                                                ).encrypted(cryptoManager)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        checkComplete()
+                    publicDoc.toObject(com.example.data.PublicProfile::class.java)?.also {
+                        updateProfileFullName(it.fullName)
+                        updateProfileCommunityAffiliation(it.community)
                     }
+                } else null
+
+                // 3. Private identity data
+                val privateIdentity = if (privateDoc != null && privateDoc.exists()) {
+                    privateDoc.toObject(com.example.data.PrivateIdentity::class.java)?.decrypted(cryptoManager)?.also {
+                        updateProfileDob(it.dob)
+                        updateProfileResidency(it.residency)
+                        updateProfilePassportNumber(it.passportNumber)
+                        updateProfileLicenseNumber(it.licenseNumber)
+                        updateProfileDocType(it.docType)
+                        updateProfileDocNumber(it.docNumber)
+                        updateProfileIssuingCountry(it.issuingCountry)
+                        updateProfileExpiryDate(it.expiryDate)
+                    }
+                } else null
+
+                // Single coordinated Room merge (eliminates race condition & duplicate encryption/writes)
+                if (publicProfile != null || privateIdentity != null) {
+                    val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                    val resolvedExpiry = when {
+                        privateIdentity != null && privateIdentity.expiryDate.isNotEmpty() -> privateIdentity.expiryDate
+                        publicProfile != null && publicProfile.expiryDate.isNotEmpty() -> publicProfile.expiryDate
+                        else -> existing?.expiryDate ?: ""
+                    }
+                    val mergedProfile = com.example.data.UserProfileEntity(
+                        uid = user.uid,
+                        fullName = publicProfile?.fullName?.ifEmpty { existing?.fullName ?: "" } ?: (existing?.fullName ?: ""),
+                        avatarUrl = (publicProfile?.avatarUrl ?: "").ifEmpty { existing?.avatarUrl ?: "" },
+                        membershipStatus = when {
+                            publicProfile != null && isRevokedOrSuspended -> "SUSPENDED"
+                            publicProfile != null -> publicProfile.membershipStatus.ifEmpty { existing?.membershipStatus ?: "Non Vérifié" }
+                            else -> existing?.membershipStatus ?: "Non Vérifié"
+                        },
+                        isVerified = when {
+                            publicProfile != null && isRevokedOrSuspended -> false
+                            publicProfile != null -> publicProfile.isVerified
+                            else -> existing?.isVerified ?: false
+                        },
+                        community = publicProfile?.community?.ifEmpty { existing?.community ?: "" } ?: (existing?.community ?: ""),
+                        expiryDate = resolvedExpiry,
+                        dob = privateIdentity?.dob ?: (existing?.dob ?: ""),
+                        residency = privateIdentity?.residency ?: (existing?.residency ?: ""),
+                        passportNumber = privateIdentity?.passportNumber ?: (existing?.passportNumber ?: ""),
+                        licenseNumber = privateIdentity?.licenseNumber ?: (existing?.licenseNumber ?: ""),
+                        docType = privateIdentity?.docType ?: (existing?.docType ?: ""),
+                        docNumber = privateIdentity?.docNumber ?: (existing?.docNumber ?: ""),
+                        issuingCountry = privateIdentity?.issuingCountry ?: (existing?.issuingCountry ?: ""),
+                        idNumber = publicProfile?.idNumber?.ifEmpty { existing?.idNumber?.takeIf { id -> id.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}" }
+                            ?: (existing?.idNumber?.takeIf { id -> id.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}"),
+                        lastSyncTime = existing?.lastSyncTime ?: 0L
+                    )
+                    if (existing == null || mergedProfile != existing) {
+                        userProfileDao.insertUserProfile(
+                            mergedProfile.copy(lastSyncTime = System.currentTimeMillis()).encrypted(cryptoManager)
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
+            } finally {
                 _isProfileLoading.value = false
             }
         }

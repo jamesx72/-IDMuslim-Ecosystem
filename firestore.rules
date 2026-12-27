@@ -80,10 +80,6 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    function validOptionalNumber(data, field) {
-      return !(field in data) || data[field] is number;
-    }
-
     function validOptionalNonNegativeNumber(data, field) {
       return !(field in data) || (data[field] is number && data[field] >= 0);
     }
@@ -91,11 +87,6 @@ service cloud.firestore {
     function validChangedOptionalString(field, maxLen) {
       return !(field in request.resource.data.diff(resource.data).affectedKeys())
         || validOptionalString(request.resource.data, field, maxLen);
-    }
-
-    function validChangedOptionalNumber(field) {
-      return !(field in request.resource.data.diff(resource.data).affectedKeys())
-        || validOptionalNumber(request.resource.data, field);
     }
 
     function validChangedOptionalNonNegativeNumber(field) {
@@ -434,6 +425,10 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'canceledAt'])
         && resource.data.status == 'PENDING'
         && request.resource.data.status == 'CANCELED'
+        && (!('updatedAt' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time))
+        && (!('canceledAt' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.canceledAt is timestamp && request.resource.data.canceledAt <= request.time))
       );
       allow delete: if isSuperAdmin();
     }
