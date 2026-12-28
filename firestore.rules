@@ -106,6 +106,15 @@ service cloud.firestore {
         || validOptionalHttpsUrl(request.resource.data, field, maxLen);
     }
 
+    function validOptionalHttpsOrEncryptedUrl(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string
+            && data[field].size() <= maxLen
+            && (data[field] == ''
+                || data[field].matches('^https://[^\\s]+$')
+                || data[field].matches('^ENC::[A-Za-z0-9+/=]+$')));
+    }
+
     // 1. User Profiles & Digital Identity Documents
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
@@ -182,7 +191,10 @@ service cloud.firestore {
                   && request.resource.data.actionType.size() <= 100
                   && !request.resource.data.actionType.matches('^ADMIN_.*')))
           && validOptionalString(request.resource.data, 'description', 1000)
-          && validOptionalString(request.resource.data, 'action', 100)
+          && (!('action' in request.resource.data)
+              || (request.resource.data.action is string
+                  && request.resource.data.action.size() <= 100
+                  && !request.resource.data.action.matches('^ADMIN_.*')))
           && validOptionalString(request.resource.data, 'details', 1000)
           && validOptionalString(request.resource.data, 'location', 200)
           && validOptionalString(request.resource.data, 'status', 64)
@@ -306,49 +318,91 @@ service cloud.firestore {
       // User-recorded received payment ledger entries (strictly owner-only)
       match /received_payments/{paymentId} {
         allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().hasOnly([
-                                'id', 'amount', 'currency', 'payerName', 'motive',
-                                'paymentMethod', 'timestamp', 'status', 'referenceCode',
-                                'taxReceiptEligible'
-                              ])
-                              && request.resource.data.amount is number
-                              && request.resource.data.amount > 0
-                              && request.resource.data.amount <= 10000000
-                              && request.resource.data.currency is string
-                              && request.resource.data.currency.size() >= 3
-                              && request.resource.data.currency.size() <= 8
-                              && (!('id' in request.resource.data)
-                                  || (request.resource.data.id is string
-                                      && request.resource.data.id == paymentId
-                                      && request.resource.data.id.size() <= 128))
-                              && validOptionalString(request.resource.data, 'payerName', 200)
-                              && validOptionalString(request.resource.data, 'motive', 200)
-                              && validOptionalString(request.resource.data, 'paymentMethod', 64)
-                              && validOptionalString(request.resource.data, 'referenceCode', 128)
-                              && validOptionalString(request.resource.data, 'status', 40)
-                              && validOptionalNonNegativeNumber(request.resource.data, 'timestamp')
-                              && (!('taxReceiptEligible' in request.resource.data) ||
-                                  request.resource.data.taxReceiptEligible is bool);
+        allow create: if isOwner(userId)
+                      && request.resource.data.keys().hasOnly([
+                        'id', 'amount', 'currency', 'payerName', 'motive',
+                        'paymentMethod', 'timestamp', 'status', 'referenceCode',
+                        'taxReceiptEligible'
+                      ])
+                      && request.resource.data.amount is number
+                      && request.resource.data.amount > 0
+                      && request.resource.data.amount <= 10000000
+                      && request.resource.data.currency is string
+                      && request.resource.data.currency.size() >= 3
+                      && request.resource.data.currency.size() <= 8
+                      && (!('id' in request.resource.data)
+                          || (request.resource.data.id is string
+                              && request.resource.data.id == paymentId
+                              && request.resource.data.id.size() <= 128))
+                      && validOptionalString(request.resource.data, 'payerName', 200)
+                      && validOptionalString(request.resource.data, 'motive', 200)
+                      && validOptionalString(request.resource.data, 'paymentMethod', 64)
+                      && validOptionalString(request.resource.data, 'referenceCode', 128)
+                      && validOptionalString(request.resource.data, 'status', 40)
+                      && validOptionalNonNegativeNumber(request.resource.data, 'timestamp')
+                      && (!('taxReceiptEligible' in request.resource.data) ||
+                          request.resource.data.taxReceiptEligible is bool);
+        allow update: if isOwner(userId)
+                      && request.resource.data.keys().hasOnly([
+                        'id', 'amount', 'currency', 'payerName', 'motive',
+                        'paymentMethod', 'timestamp', 'status', 'referenceCode',
+                        'taxReceiptEligible'
+                      ])
+                      && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
+                      && (!('timestamp' in resource.data) || request.resource.data.timestamp == resource.data.timestamp)
+                      && request.resource.data.amount is number
+                      && request.resource.data.amount > 0
+                      && request.resource.data.amount <= 10000000
+                      && request.resource.data.currency is string
+                      && request.resource.data.currency.size() >= 3
+                      && request.resource.data.currency.size() <= 8
+                      && (!('id' in request.resource.data)
+                          || (request.resource.data.id is string
+                              && request.resource.data.id == paymentId
+                              && request.resource.data.id.size() <= 128))
+                      && validOptionalString(request.resource.data, 'payerName', 200)
+                      && validOptionalString(request.resource.data, 'motive', 200)
+                      && validOptionalString(request.resource.data, 'paymentMethod', 64)
+                      && validOptionalString(request.resource.data, 'referenceCode', 128)
+                      && validOptionalString(request.resource.data, 'status', 40)
+                      && validOptionalNonNegativeNumber(request.resource.data, 'timestamp')
+                      && (!('taxReceiptEligible' in request.resource.data) ||
+                          request.resource.data.taxReceiptEligible is bool);
       }
 
       // User's Family Pack Sub-identities (canonical snake_case path, strictly owner-only)
       match /family_members/{memberId} {
         allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
-                              && request.resource.data.keys().hasOnly([
-                                'id', 'fullName', 'dateOfBirth', 'relation', 'createdAt'
-                              ])
-                              && (!('id' in request.resource.data)
-                                  || (request.resource.data.id is string
-                                      && request.resource.data.id == memberId
-                                      && request.resource.data.id.size() <= 128))
-                              && validOptionalString(request.resource.data, 'fullName', 512)
-                              && validOptionalString(request.resource.data, 'dateOfBirth', 512)
-                              && validOptionalString(request.resource.data, 'relation', 512)
-                              && ('createdAt' in request.resource.data)
-                              && request.resource.data.createdAt is number
-                              && request.resource.data.createdAt >= 0;
+        allow create: if isOwner(userId)
+                      && request.resource.data.keys().hasOnly([
+                        'id', 'fullName', 'dateOfBirth', 'relation', 'createdAt'
+                      ])
+                      && (!('id' in request.resource.data)
+                          || (request.resource.data.id is string
+                              && request.resource.data.id == memberId
+                              && request.resource.data.id.size() <= 128))
+                      && validOptionalString(request.resource.data, 'fullName', 512)
+                      && validOptionalString(request.resource.data, 'dateOfBirth', 512)
+                      && validOptionalString(request.resource.data, 'relation', 512)
+                      && ('createdAt' in request.resource.data)
+                      && request.resource.data.createdAt is number
+                      && request.resource.data.createdAt >= 0;
+        allow update: if isOwner(userId)
+                      && request.resource.data.keys().hasOnly([
+                        'id', 'fullName', 'dateOfBirth', 'relation', 'createdAt'
+                      ])
+                      && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
+                      && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+                      && (!('id' in request.resource.data)
+                          || (request.resource.data.id is string
+                              && request.resource.data.id == memberId
+                              && request.resource.data.id.size() <= 128))
+                      && validOptionalString(request.resource.data, 'fullName', 512)
+                      && validOptionalString(request.resource.data, 'dateOfBirth', 512)
+                      && validOptionalString(request.resource.data, 'relation', 512)
+                      && ('createdAt' in request.resource.data)
+                      && request.resource.data.createdAt is number
+                      && request.resource.data.createdAt >= 0;
       }
 
       // Encrypted Room DB backups (strictly owner-only, bounded under Firestore 1 MiB limit)
@@ -374,14 +428,47 @@ service cloud.firestore {
       // User's Digital Passports / Encrypted Certificates & Vault Files (strictly owner-only)
       match /documents/{docId} {
         allow read, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId)
+        allow create: if isOwner(userId)
           && request.resource.data.keys().hasOnly([
             'name', 'url', 'storagePath', 'docType', 'mimeType', 'eccAlgorithm',
             'eccFingerprint', 'sha256PlaintextHex', 'sha256CiphertextHex',
             'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt'
           ])
           && validOptionalString(request.resource.data, 'name', 512)
-          && validOptionalHttpsUrl(request.resource.data, 'url', 2048)
+          && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'url', 4096)
+          && (!('storagePath' in request.resource.data) ||
+              (request.resource.data.storagePath is string
+               && request.resource.data.storagePath.size() <= 512
+               && !request.resource.data.storagePath.matches('.*\\.\\..*')
+               && (request.resource.data.storagePath.matches('^encrypted_documents/' + userId + '/[A-Za-z0-9_-]+\\.enc$')
+                   || request.resource.data.storagePath.matches('^user_docs/' + userId + '/[A-Za-z0-9._-]+$'))))
+          && validOptionalString(request.resource.data, 'docType', 100)
+          && validOptionalString(request.resource.data, 'eccAlgorithm', 64)
+          && validOptionalString(request.resource.data, 'eccFingerprint', 256)
+          && validOptionalString(request.resource.data, 'sha256PlaintextHex', 128)
+          && validOptionalString(request.resource.data, 'sha256CiphertextHex', 128)
+          && validOptionalString(request.resource.data, 'ecdsaSignatureBase64', 1024)
+          && validOptionalString(request.resource.data, 'status', 40)
+          && (!('encryptedSizeBytes' in request.resource.data) ||
+              (request.resource.data.encryptedSizeBytes is number &&
+               request.resource.data.encryptedSizeBytes > 0 &&
+               request.resource.data.encryptedSizeBytes <= 16777216))
+          && ('uploadedAt' in request.resource.data)
+          && request.resource.data.uploadedAt is number
+          && request.resource.data.uploadedAt >= 0
+          && (!('mimeType' in request.resource.data) ||
+              (request.resource.data.mimeType is string &&
+               (request.resource.data.mimeType == 'application/pdf' ||
+                request.resource.data.mimeType.matches('^image/(jpeg|png|webp|heic|heif)$'))));
+        allow update: if isOwner(userId)
+          && request.resource.data.keys().hasOnly([
+            'name', 'url', 'storagePath', 'docType', 'mimeType', 'eccAlgorithm',
+            'eccFingerprint', 'sha256PlaintextHex', 'sha256CiphertextHex',
+            'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt'
+          ])
+          && (!('storagePath' in resource.data) || request.resource.data.storagePath == resource.data.storagePath)
+          && validOptionalString(request.resource.data, 'name', 512)
+          && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'url', 4096)
           && (!('storagePath' in request.resource.data) ||
               (request.resource.data.storagePath is string
                && request.resource.data.storagePath.size() <= 512
@@ -541,7 +628,7 @@ service cloud.firestore {
                     && request.resource.data.userId == request.auth.uid
                     && request.resource.data.keys().hasOnly(['userId', 'status', 'documentUrl', 'createdAt'])
                     && request.resource.data.status == 'PENDING'
-                    && validOptionalHttpsUrl(request.resource.data, 'documentUrl', 2048)
+                    && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'documentUrl', 4096)
                     && (!('createdAt' in request.resource.data)
                         || (request.resource.data.createdAt is number && request.resource.data.createdAt >= 0));
       allow update, delete: if isAdmin();

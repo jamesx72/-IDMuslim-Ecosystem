@@ -111,8 +111,11 @@ class RealtimeAnalyticsRepository(
 
         fun reportError(section: String, error: FirebaseFirestoreException) {
             Log.w(TAG, "Personal analytics listener warning [$section]: ${error.code}")
-            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                trySend(Result.failure(error))
+            when (error.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                FirebaseFirestoreException.Code.FAILED_PRECONDITION,
+                FirebaseFirestoreException.Code.UNAUTHENTICATED -> trySend(Result.failure(error))
+                else -> Unit
             }
         }
 

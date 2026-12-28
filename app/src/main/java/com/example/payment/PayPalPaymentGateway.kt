@@ -464,10 +464,17 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     "timestamp" to now,
                     "source" to "PAYPAL_CHECKOUT_GATEWAY"
                 )
-                userDocRef.collection("activity_logs").add(auditLog)
-                    .addOnFailureListener { e ->
-                        android.util.Log.w("PayPalPaymentGateway", "Failed to write PayPal audit log: ${e.message}")
+                val safeCaptureDocId = "paypal_${serverCaptureId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80)}"
+                val logRef = userDocRef.collection("activity_logs").document(safeCaptureDocId)
+                db.runTransaction { tx ->
+                    val existing = tx.get(logRef)
+                    if (!existing.exists()) {
+                        tx.set(logRef, auditLog)
                     }
+                    null
+                }.addOnFailureListener { e ->
+                    android.util.Log.w("PayPalPaymentGateway", "Failed to write PayPal audit log: ${e.message}")
+                }
             }
         }
 

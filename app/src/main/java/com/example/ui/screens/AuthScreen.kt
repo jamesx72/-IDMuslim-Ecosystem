@@ -115,6 +115,7 @@ private suspend fun finalizeSignedInUser(
         val snapshot = userRef.get().await()
         if (!snapshot.exists()) {
             val initialProfile = mutableMapOf<String, Any>(
+                "uid" to firebaseUser.uid,
                 "fullName" to fullName,
                 "createdAt" to System.currentTimeMillis()
             )

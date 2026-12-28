@@ -2348,7 +2348,6 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Public profile data (non-protected user-editable fields only; idNumber is immutable once assigned)
                 val publicData = mapOf(
-                    "uid" to user.uid,
                     "fullName" to fullName,
                     "community" to community,
                     "updatedAt" to now

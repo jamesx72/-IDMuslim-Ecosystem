@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 
@@ -60,7 +61,7 @@ class AnalyticsDashboardViewModel(
             repository.observePersonalAnalytics(userId, key.window)
         }
         flow
-            .combine(MutableStateFlow(Unit)) { result, _ ->
+            .map { result ->
                 result.fold(
                     onSuccess = { snapshot ->
                         StreamEnvelope(
@@ -149,13 +150,18 @@ class AnalyticsDashboardViewModel(
 
     private fun formatFriendlyError(error: Throwable, lang: String): String {
         val isFr = !lang.equals("en", ignoreCase = true)
-        val isPermDenied = (error as? FirebaseFirestoreException)?.code ==
-            FirebaseFirestoreException.Code.PERMISSION_DENIED
-        return when {
-            isPermDenied && isFr -> "Accès Firestore refusé pour cette vue. Vérifiez votre session et vos droits."
-            isPermDenied -> "Firestore access denied for this view. Check your session and permissions."
-            isFr -> "Synchronisation temps réel temporairement indisponible."
-            else -> "Real-time sync is temporarily unavailable."
+        val code = (error as? FirebaseFirestoreException)?.code
+        return when (code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                if (isFr) "Accès Firestore refusé pour cette vue. Vérifiez votre session et vos droits."
+                else "Firestore access denied for this view. Check your session and permissions."
+            FirebaseFirestoreException.Code.FAILED_PRECONDITION ->
+                if (isFr) "Index Firestore requis pour cette vue. Déployez firestore.indexes.json."
+                else "A Firestore composite index is required for this view. Deploy firestore.indexes.json."
+            else ->
+                if (isFr) "Synchronisation temps réel temporairement indisponible."
+                else "Real-time sync is temporarily unavailable."
         }
     }
 }
