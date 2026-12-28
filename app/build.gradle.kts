@@ -236,6 +236,37 @@ gradle.taskGraph.whenReady {
             )
           }
         }
+      allTasks
+        .filterIsInstance<com.android.build.gradle.tasks.PackageAndroidArtifact>()
+        .filter { it.project == project && it.name == "packageRelease" }
+        .forEach { task ->
+          val field = com.android.build.gradle.tasks.PackageAndroidArtifact::class.java
+            .getDeclaredField("signingConfigData")
+          field.isAccessible = true
+          val provider = field.get(task) as? com.android.build.gradle.internal.signing.SigningConfigDataProvider
+            ?: return@forEach
+          val currentData = provider.signingConfigData.orNull ?: return@forEach
+          val currentFile = currentData.storeFile
+          if (currentFile != null && (!currentFile.isAbsolute || !currentFile.isFile)) {
+            val fixedData = currentData.copy(
+              currentData.name,
+              currentData.storeType,
+              resolved,
+              currentData.storePassword,
+              currentData.keyAlias,
+              currentData.keyPassword
+            )
+            val fixedProvider = com.android.build.gradle.internal.signing.SigningConfigDataProvider(
+              providers.provider { fixedData },
+              files(resolved),
+              provider.signingConfigValidationResultDir
+            )
+            field.set(task, fixedProvider)
+            logger.lifecycle(
+              "Resolved relative keystore path '$rawPath' to '${resolved.absolutePath}' for ${task.name}."
+            )
+          }
+        }
     }
 
     val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
