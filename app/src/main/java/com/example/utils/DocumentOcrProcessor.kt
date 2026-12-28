@@ -37,12 +37,12 @@ object DocumentOcrProcessor {
                         continuation.resume(result)
                     }
                     .addOnFailureListener { exception ->
-                        Log.e(TAG, "OCR recognition failure", exception)
-                        continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.localizedMessage}"))
+                        Log.e(TAG, "OCR recognition failure: ${exception.javaClass.simpleName}")
+                        continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.javaClass.simpleName}"))
                     }
             } catch (e: Exception) {
-                Log.e(TAG, "Error preparing image for OCR", e)
-                continuation.resume(ExtractedIdCredentials(rawText = "Erreur fichier: ${e.localizedMessage}"))
+                Log.e(TAG, "Error preparing image for OCR: ${e.javaClass.simpleName}")
+                continuation.resume(ExtractedIdCredentials(rawText = "Erreur fichier: ${e.javaClass.simpleName}"))
             }
         }
     }
@@ -57,12 +57,12 @@ object DocumentOcrProcessor {
                         continuation.resume(result)
                     }
                     .addOnFailureListener { exception ->
-                        Log.e(TAG, "OCR bitmap failure", exception)
-                        continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.localizedMessage}"))
+                        Log.e(TAG, "OCR bitmap failure: ${exception.javaClass.simpleName}")
+                        continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.javaClass.simpleName}"))
                     }
             } catch (e: Exception) {
-                Log.e(TAG, "Error parsing bitmap for OCR", e)
-                continuation.resume(ExtractedIdCredentials(rawText = "Erreur: ${e.localizedMessage}"))
+                Log.e(TAG, "Error parsing bitmap for OCR: ${e.javaClass.simpleName}")
+                continuation.resume(ExtractedIdCredentials(rawText = "Erreur: ${e.javaClass.simpleName}"))
             }
         }
     }

@@ -1,18 +1,24 @@
 package com.example.ui.screens
 
 import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.components.IdMuslimCameraControlDock
+import com.example.ui.components.IdMuslimCameraPermissionCard
+import com.example.ui.components.IdMuslimCameraPreview
+import com.example.ui.components.IdMuslimLowLightChip
+import com.example.ui.components.IdMuslimQrReticleOverlay
+import com.example.ui.theme.BrandEmeraldGlow
+import com.example.ui.theme.BrandGoldBright
+import com.example.ui.theme.BrandObsidian
+import com.example.utils.IdMuslimCameraUtils
+import com.example.utils.QrCodeAnalyzer
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
-import java.util.concurrent.Executors
+import androidx.compose.ui.platform.testTag
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -106,23 +112,15 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
     }
 
     var isFlashOn by remember { mutableStateOf(false) }
-    var isScanningActive by remember { mutableStateOf(!isSuspendedOrRevoked) }
+    var hasFlashUnit by remember { mutableStateOf(true) }
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var isLowLight by remember { mutableStateOf(false) }
+    var isDecodingGallery by remember { mutableStateOf(false) }
     var manualInput by remember { mutableStateOf("") }
     var scanHistory by remember { mutableStateOf(listOf<VerificationResult>()) }
     var activeVerificationResult by remember { mutableStateOf<VerificationResult?>(null) }
     var showResultDialog by remember { mutableStateOf(false) }
-
-    // Laser Animation for scanner viewport
-    val infiniteTransition = rememberInfiniteTransition(label = "scanner_laser")
-    val laserOffset by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "laser_y"
-    )
 
     // Verification algorithm
     fun parseAndVerifyPayload(rawPayload: String): VerificationResult {
@@ -250,6 +248,43 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
         viewModel?.logActivity("VERIFICATION_SCAN", "Scanned member ID: ${res.memberId} - Status: ${res.status}")
     }
 
+    val galleryQrPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                isDecodingGallery = true
+                val decoded = IdMuslimCameraUtils.decodeQrFromUri(context, uri)
+                isDecodingGallery = false
+                if (!decoded.isNullOrBlank()) {
+                    triggerVerification(decoded)
+                } else {
+                    com.example.utils.HapticHelper.performAuthError(context)
+                    Toast.makeText(
+                        context,
+                        "Aucun QR code détecté dans cette image.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val qrAnalyzer = remember {
+        QrCodeAnalyzer(
+            onLuminanceUpdated = { avgLuma ->
+                isLowLight = IdMuslimCameraUtils.shouldSuggestTorch(avgLuma, isLowLight)
+            },
+            onQrCodeScanned = { qrText ->
+                coroutineScope.launch {
+                    if (!showResultDialog && !isSuspendedOrRevoked && selectedTab == 0) {
+                        triggerVerification(qrText)
+                    }
+                }
+            }
+        )
+    }
+
     val activity = context as? Activity
     DisposableEffect(selectedTab) {
         val nfcAdapter = NfcAdapter.getDefaultAdapter(context)
@@ -306,12 +341,17 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { isFlashOn = !isFlashOn }) {
-                        Icon(
-                            imageVector = if (isFlashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                            contentDescription = "Flash",
-                            tint = if (isFlashOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (selectedTab == 0 && cameraPermissionState.status.isGranted && hasFlashUnit && lensFacing == CameraSelector.LENS_FACING_BACK && !isSuspendedOrRevoked) {
+                        IconButton(
+                            onClick = { isFlashOn = !isFlashOn },
+                            modifier = Modifier.testTag("scanner_flash_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isFlashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                contentDescription = "Lampe torche",
+                                tint = if (isFlashOn) BrandGoldBright else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -334,7 +374,10 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                 tabs.forEachIndexed { index, title ->
                     Tab(
                         selected = selectedTab == index,
-                        onClick = { selectedTab = index },
+                        onClick = {
+                            selectedTab = index
+                            if (index != 0) isFlashOn = false
+                        },
                         text = { Text(title, style = MaterialTheme.typography.labelMedium) }
                     )
                 }
@@ -342,248 +385,201 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
 
             when (selectedTab) {
                 0 -> {
-                    // Camera / Laser Viewport
+                    // Full-bleed IDMuslim CameraX Viewport
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF0F141C)),
+                            .background(BrandObsidian),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            // Top helper banner or Suspended Alert Banner
-                            if (isSuspendedOrRevoked) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = Color(0xFF7F1D1D).copy(alpha = 0.95f),
-                                    border = BorderStroke(1.5.dp, Color(0xFFEF4444)),
-                                    modifier = Modifier.padding(top = 8.dp).fillMaxWidth()
+                        when {
+                            isSuspendedOrRevoked -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Icon(
-                                            Icons.Default.Warning, 
-                                            contentDescription = null, 
-                                            tint = Color(0xFFFCA5A5), 
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column {
-                                            Text(
-                                                "SCANNER DÉSACTIVÉ • COMPTE SUSPENDU", 
-                                                color = Color.White, 
-                                                fontWeight = FontWeight.Bold, 
-                                                fontSize = 12.sp
+                                        Column(
+                                            modifier = Modifier.padding(24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = "Scanner Verrouillé",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(56.dp)
                                             )
+                                            Spacer(modifier = Modifier.height(14.dp))
                                             Text(
-                                                "La validation et le scan de QR codes sont désactivés par l'administration.", 
-                                                color = Color(0xFFFEE2E2), 
-                                                fontSize = 10.sp
+                                                "SCANNER DÉSACTIVÉ • COMPTE SUSPENDU",
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 14.sp,
+                                                letterSpacing = 1.sp,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                "La validation et le scan de QR codes sont désactivés par l'administration.",
+                                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                textAlign = TextAlign.Center
                                             )
                                         }
                                     }
                                 }
-                            } else {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = Color(0xFF1E293B).copy(alpha = 0.85f),
-                                    modifier = Modifier.padding(top = 8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Pointez la caméra vers le QR Code IDMuslim", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                }
                             }
 
-                            // Viewfinder with animated laser line or Locked State
-                            Box(
-                                modifier = Modifier
-                                    .size(260.dp)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(if (isSuspendedOrRevoked) Color(0xFF2A0808) else Color.Black.copy(alpha = 0.45f))
-                                    .border(
-                                        2.dp, 
-                                        if (isSuspendedOrRevoked) Color(0xFFEF4444) else Color(0xFF10B981).copy(alpha = 0.6f), 
-                                        RoundedCornerShape(24.dp)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSuspendedOrRevoked) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(16.dp)
+                            !cameraPermissionState.status.isGranted -> {
+                                IdMuslimCameraPermissionCard(
+                                    title = "Autorisation caméra requise",
+                                    description = "Autorisez la caméra pour scanner instantanément les QR codes IDMuslim, ou importez une capture depuis la galerie.",
+                                    primaryLabel = "Autoriser la caméra",
+                                    onRequestPermission = { cameraPermissionState.launchPermissionRequest() },
+                                    primaryTestTag = "scanner_request_camera_button",
+                                    secondaryLabel = "Importer un QR depuis la galerie",
+                                    onSecondaryAction = {
+                                        galleryQrPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    secondaryTestTag = "scanner_import_qr_button"
+                                )
+                            }
+
+                            else -> {
+                                IdMuslimCameraPreview(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("scanner_camera_preview"),
+                                    lensFacing = lensFacing,
+                                    isTorchEnabled = isFlashOn,
+                                    zoomRatio = zoomRatio,
+                                    analyzer = qrAnalyzer,
+                                    onZoomRatioChanged = { zoomRatio = it },
+                                    onHasFlashChanged = { hasFlashUnit = it }
+                                )
+
+                                IdMuslimQrReticleOverlay(
+                                    frameSize = 264.dp,
+                                    cornerRadius = 26.dp,
+                                    isPaused = showResultDialog || isDecodingGallery,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                // Top instruction pill + low-light flash chip
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 18.dp, start = 20.dp, end = 20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = BrandObsidian.copy(alpha = 0.80f),
+                                        border = BorderStroke(1.dp, BrandEmeraldGlow.copy(alpha = 0.45f))
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = "Scanner Verrouillé",
-                                            tint = Color(0xFFEF4444),
-                                            modifier = Modifier.size(56.dp)
-                                        )
-                                        Spacer(modifier = Modifier.height(12.dp))
-                                        Text(
-                                            "SCANNER VERROUILLÉ",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 14.sp,
-                                            letterSpacing = 1.5.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            "Compte suspendu ou révoqué",
-                                            color = Color(0xFFFCA5A5),
-                                            fontSize = 11.sp,
-                                            textAlign = TextAlign.Center
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCodeScanner,
+                                                contentDescription = null,
+                                                tint = BrandEmeraldGlow,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Alignez le QR code IDMuslim • Touchez pour la mise au point",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
-                                } else {
-                                    if (cameraPermissionState.status.isGranted) {
-                                        val lifecycleOwner = LocalLifecycleOwner.current
-                                        val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-                                        DisposableEffect(lifecycleOwner, selectedTab) {
-                                            onDispose {
-                                                try {
-                                                    val cameraProvider = ProcessCameraProvider.getInstance(context).get()
-                                                    cameraProvider.unbindAll()
-                                                } catch (e: Exception) {
-                                                    // ignore
-                                                }
+
+                                    IdMuslimLowLightChip(
+                                        visible = isLowLight && !isFlashOn && hasFlashUnit && lensFacing == CameraSelector.LENS_FACING_BACK,
+                                        isFrench = true,
+                                        onEnableTorch = { isFlashOn = true }
+                                    )
+                                }
+
+                                if (isDecodingGallery) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = BrandObsidian.copy(alpha = 0.88f),
+                                        border = BorderStroke(1.dp, BrandGoldBright.copy(alpha = 0.5f)),
+                                        modifier = Modifier.align(Alignment.Center)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                color = BrandEmeraldGlow,
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                "Analyse du QR code...",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Bottom control dock + optional debug button
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                        .padding(bottom = 20.dp, start = 20.dp, end = 20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    IdMuslimCameraControlDock(
+                                        isFrench = true,
+                                        showTorch = hasFlashUnit && lensFacing == CameraSelector.LENS_FACING_BACK,
+                                        isTorchOn = isFlashOn,
+                                        onToggleTorch = { isFlashOn = !isFlashOn },
+                                        torchTestTag = "scanner_dock_torch_button",
+                                        zoomRatio = zoomRatio,
+                                        onToggleZoom = {
+                                            zoomRatio = if (zoomRatio >= 1.5f) 1f else 2f
+                                        },
+                                        onPickFromGallery = {
+                                            galleryQrPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        galleryContentDescription = "Importer un QR code depuis la galerie",
+                                        galleryTestTag = "scanner_gallery_qr_button",
+                                        onFlipCamera = {
+                                            isFlashOn = false
+                                            zoomRatio = 1f
+                                            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                                CameraSelector.LENS_FACING_FRONT
+                                            } else {
+                                                CameraSelector.LENS_FACING_BACK
                                             }
                                         }
-                                        AndroidView(
-                                            factory = { ctx ->
-                                                val previewView = PreviewView(ctx).apply {
-                                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                                }
-                                                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-
-                                                cameraProviderFuture.addListener({
-                                                    try {
-                                                        val cameraProvider = cameraProviderFuture.get()
-                                                        val preview = Preview.Builder().build().also {
-                                                            it.setSurfaceProvider(previewView.surfaceProvider)
-                                                        }
-
-                                                        val imageAnalysis = ImageAnalysis.Builder()
-                                                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                                            .build()
-                                                            .also {
-                                                                it.setAnalyzer(
-                                                                    cameraExecutor,
-                                                                    com.example.utils.QrCodeAnalyzer { qrText ->
-                                                                        if (!showResultDialog) {
-                                                                            coroutineScope.launch {
-                                                                                triggerVerification(qrText)
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                )
-                                                            }
-
-                                                        val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-
-                                                        cameraProvider.unbindAll()
-                                                        cameraProvider.bindToLifecycle(
-                                                            lifecycleOwner,
-                                                            cameraSelector,
-                                                            preview,
-                                                            imageAnalysis
-                                                        )
-                                                    } catch (exc: Exception) {
-                                                        // Handle exception
-                                                    }
-                                                }, ContextCompat.getMainExecutor(ctx))
-
-                                                previewView
-                                            },
-                                            onRelease = {
-                                                try {
-                                                    val cameraProvider = ProcessCameraProvider.getInstance(context).get()
-                                                    cameraProvider.unbindAll()
-                                                } catch (e: Exception) {
-                                                    // ignore
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxSize().padding(1.dp).clip(RoundedCornerShape(24.dp))
-                                        )
-                                    } else {
-                                        Text(
-                                            "AUTORISATION CAMÉRA REQUISE",
-                                            color = Color.White.copy(alpha = 0.5f),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            letterSpacing = 2.sp
-                                        )
-                                    }
-
-                                    // 4 Corner Brackets
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(12.dp)
-                                    ) {
-                                        // Top-left
-                                        Box(modifier = Modifier.size(28.dp, 4.dp).background(Color(0xFF10B981)).align(Alignment.TopStart))
-                                        Box(modifier = Modifier.size(4.dp, 28.dp).background(Color(0xFF10B981)).align(Alignment.TopStart))
-
-                                        // Top-right
-                                        Box(modifier = Modifier.size(28.dp, 4.dp).background(Color(0xFF10B981)).align(Alignment.TopEnd))
-                                        Box(modifier = Modifier.size(4.dp, 28.dp).background(Color(0xFF10B981)).align(Alignment.TopEnd))
-
-                                        // Bottom-left
-                                        Box(modifier = Modifier.size(28.dp, 4.dp).background(Color(0xFF10B981)).align(Alignment.BottomStart))
-                                        Box(modifier = Modifier.size(4.dp, 28.dp).background(Color(0xFF10B981)).align(Alignment.BottomStart))
-
-                                        // Bottom-right
-                                        Box(modifier = Modifier.size(28.dp, 4.dp).background(Color(0xFF10B981)).align(Alignment.BottomEnd))
-                                        Box(modifier = Modifier.size(4.dp, 28.dp).background(Color(0xFF10B981)).align(Alignment.BottomEnd))
-                                    }
-
-                                    // Animated Laser line
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(3.dp)
-                                            .offset(y = (laserOffset * 220 - 110).dp)
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(Color.Transparent, Color(0xFF10B981), Color(0xFF34D399), Color(0xFF10B981), Color.Transparent)
-                                                )
-                                            )
-                                    )
-                                }
-                            }
-
-                            if (com.example.BuildConfig.DEBUG) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        if (isSuspendedOrRevoked) "Actions de scan désactivées (Compte Révoqué)" else "Mode Debug — Test de rejet cryptographique :",
-                                        color = if (isSuspendedOrRevoked) Color(0xFFEF4444) else Color.White.copy(alpha = 0.7f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(bottom = 8.dp)
                                     )
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Button(
+                                    if (com.example.BuildConfig.DEBUG) {
+                                        OutlinedButton(
                                             onClick = {
                                                 val fakePayload = """
                                                     {
@@ -595,15 +591,15 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                                                 """.trimIndent()
                                                 triggerVerification(fakePayload)
                                             },
-                                            enabled = !isSuspendedOrRevoked,
-                                            modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.error,
-                                                disabledContainerColor = Color(0xFF334155).copy(alpha = 0.5f)
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = BrandObsidian.copy(alpha = 0.75f),
+                                                contentColor = MaterialTheme.colorScheme.error
                                             ),
-                                            shape = RoundedCornerShape(12.dp)
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.height(48.dp)
                                         ) {
-                                            Text("Tester Rejet Signature", fontSize = 11.sp)
+                                            Text("Tester Rejet Signature (Debug)", fontSize = 11.sp)
                                         }
                                     }
                                 }

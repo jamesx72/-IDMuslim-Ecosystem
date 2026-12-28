@@ -7,21 +7,10 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,17 +64,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -93,19 +84,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.security.HalalCertificateResult
 import com.example.security.HalalCertificateVerifier
 import com.example.security.HalalVerificationStatus
 import com.example.ui.components.HalalCertificateResultDialog
+import com.example.ui.components.IdMuslimCameraControlDock
+import com.example.ui.components.IdMuslimCameraPermissionCard
+import com.example.ui.components.IdMuslimCameraPreview
+import com.example.ui.components.IdMuslimLowLightChip
+import com.example.ui.components.IdMuslimQrReticleOverlay
 import com.example.ui.components.formatUtcDateTime
 import com.example.ui.components.halalStatusStyle
+import com.example.ui.theme.BrandEmeraldDeep
+import com.example.ui.theme.BrandEmeraldGlow
+import com.example.ui.theme.BrandGoldBright
+import com.example.ui.theme.BrandObsidian
 import com.example.ui.viewmodels.EventViewModel
 import com.example.utils.HapticHelper
+import com.example.utils.IdMuslimCameraUtils
 import com.example.utils.QrCodeAnalyzer
-import java.util.concurrent.Executors
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,13 +115,16 @@ fun HalalCertificateVerifierScreen(
     BackHandler(onBack = onNavigateBack)
 
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
     val language by viewModel.language.collectAsState()
     val isFrench = language.startsWith("fr", ignoreCase = true)
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var isFlashOn by remember { mutableStateOf(false) }
-    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var hasFlashUnit by remember { mutableStateOf(true) }
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var isLowLight by remember { mutableStateOf(false) }
     var manualInput by remember { mutableStateOf("") }
     var activeResult by remember { mutableStateOf<HalalCertificateResult?>(null) }
     var isScanningPaused by remember { mutableStateOf(false) }
@@ -140,14 +142,6 @@ fun HalalCertificateVerifierScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
-    }
-
-    LaunchedEffect(isFlashOn, cameraRef) {
-        try {
-            cameraRef?.cameraControl?.enableTorch(isFlashOn)
-        } catch (_: Exception) {
-            // Device may lack torch hardware
-        }
     }
 
     fun handleVerification(raw: String, sourceLabel: String) {
@@ -178,6 +172,46 @@ fun HalalCertificateVerifierScreen(
             actionType = "HALAL_CERT_SCAN",
             description = desc,
             location = sourceLabel
+        )
+    }
+
+    val galleryQrPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val decoded = IdMuslimCameraUtils.decodeQrFromUri(context, uri)
+                if (!decoded.isNullOrBlank()) {
+                    handleVerification(decoded, "QR Galerie (Photo Picker)")
+                } else {
+                    HapticHelper.performAuthError(context)
+                    Toast.makeText(
+                        context,
+                        if (isFrench) "Aucun QR code trouvé dans cette image" else "No QR code found in this image",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val currentPaused by rememberUpdatedState(isScanningPaused)
+    val currentTab by rememberUpdatedState(selectedTab)
+    val halalQrAnalyzer = remember {
+        QrCodeAnalyzer(
+            onLuminanceUpdated = { avgLuma ->
+                isLowLight = IdMuslimCameraUtils.shouldSuggestTorch(avgLuma, isLowLight)
+            },
+            onQrCodeScanned = { raw ->
+                if (!currentPaused && currentTab == 0 && raw != lastRawScanned) {
+                    coroutineScope.launch {
+                        if (!currentPaused && currentTab == 0 && raw != lastRawScanned) {
+                            lastRawScanned = raw
+                            handleVerification(raw, "QR Caméra (Carte IDMuslim)")
+                        }
+                    }
+                }
+            }
         )
     }
 
@@ -225,10 +259,10 @@ fun HalalCertificateVerifierScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF064E3B),
+                    containerColor = BrandEmeraldDeep,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White,
-                    actionIconContentColor = Color(0xFFFDE68A)
+                    actionIconContentColor = BrandGoldBright
                 )
             )
         }
@@ -241,7 +275,7 @@ fun HalalCertificateVerifierScreen(
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = Color(0xFF047857)
+                contentColor = MaterialTheme.colorScheme.primary
             ) {
                 Tab(
                     selected = selectedTab == 0,
@@ -279,29 +313,141 @@ fun HalalCertificateVerifierScreen(
             when (selectedTab) {
                 0 -> {
                     if (hasCameraPermission) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            HalalCameraPreview(
-                                isPaused = isScanningPaused,
-                                onCameraBound = { cameraRef = it },
-                                onQrDetected = { raw ->
-                                    if (!isScanningPaused && raw != lastRawScanned) {
-                                        lastRawScanned = raw
-                                        handleVerification(raw, "QR Caméra (Carte IDMuslim)")
-                                    }
-                                }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(BrandObsidian)
+                        ) {
+                            IdMuslimCameraPreview(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("halal_camera_preview"),
+                                lensFacing = lensFacing,
+                                isTorchEnabled = isFlashOn,
+                                zoomRatio = zoomRatio,
+                                analyzer = halalQrAnalyzer,
+                                onZoomRatioChanged = { zoomRatio = it },
+                                onHasFlashChanged = { hasFlashUnit = it }
                             )
 
-                            HalalScannerReticleOverlay(
-                                isFrench = isFrench,
+                            IdMuslimQrReticleOverlay(
+                                frameSize = 256.dp,
+                                cornerRadius = 24.dp,
                                 isPaused = isScanningPaused,
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            // Top instruction & low-light suggestion
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 18.dp, start = 20.dp, end = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    color = BrandEmeraldDeep.copy(alpha = 0.88f),
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, BrandGoldBright.copy(alpha = 0.5f))
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Verified,
+                                            contentDescription = null,
+                                            tint = BrandGoldBright,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isFrench) {
+                                                "Placez le QR code du certificat halal dans le cadre"
+                                            } else {
+                                                "Align the halal certificate QR code inside the frame"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+
+                                IdMuslimLowLightChip(
+                                    visible = isLowLight && !isFlashOn && hasFlashUnit && lensFacing == CameraSelector.LENS_FACING_BACK,
+                                    isFrench = isFrench,
+                                    onEnableTorch = { isFlashOn = true }
+                                )
+                            }
+
+                            // Bottom camera dock & supported format hint
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 18.dp, start = 20.dp, end = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                IdMuslimCameraControlDock(
+                                    isFrench = isFrench,
+                                    showTorch = hasFlashUnit && lensFacing == CameraSelector.LENS_FACING_BACK,
+                                    isTorchOn = isFlashOn,
+                                    onToggleTorch = { isFlashOn = !isFlashOn },
+                                    torchTestTag = "halal_dock_torch_button",
+                                    zoomRatio = zoomRatio,
+                                    onToggleZoom = { zoomRatio = if (zoomRatio >= 1.5f) 1f else 2f },
+                                    onPickFromGallery = {
+                                        galleryQrPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    galleryContentDescription = if (isFrench) "Importer un certificat QR" else "Import QR certificate",
+                                    galleryTestTag = "halal_gallery_qr_button",
+                                    onFlipCamera = {
+                                        isFlashOn = false
+                                        zoomRatio = 1f
+                                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                            CameraSelector.LENS_FACING_FRONT
+                                        } else {
+                                            CameraSelector.LENS_FACING_BACK
+                                        }
+                                    }
+                                )
+
+                                Surface(
+                                    color = BrandObsidian.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(
+                                        text = if (isFrench) {
+                                            "Formats : JSON signé (ECDSA P-256), IDMUSLIM:HALAL, portail HTTPS"
+                                        } else {
+                                            "Formats: signed JSON (ECDSA P-256), IDMUSLIM:HALAL, HTTPS portal"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
                         }
                     } else {
-                        CameraPermissionCard(
-                            isFrench = isFrench,
+                        IdMuslimCameraPermissionCard(
+                            title = if (isFrench) "Autorisation caméra requise" else "Camera permission required",
+                            description = if (isFrench) {
+                                "Autorisez l'accès à la caméra pour scanner les QR codes des certificats halal, ou utilisez la saisie manuelle."
+                            } else {
+                                "Allow camera access to scan halal certificate QR codes, or switch to manual paste."
+                            },
+                            primaryLabel = if (isFrench) "Autoriser la caméra" else "Allow camera",
                             onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            onSwitchToManual = { selectedTab = 1 }
+                            primaryTestTag = "halal_request_camera_button",
+                            secondaryLabel = if (isFrench) "Coller un code manuellement" else "Paste code manually",
+                            onSecondaryAction = { selectedTab = 1 },
+                            secondaryTestTag = "halal_switch_manual_button"
                         )
                     }
                 }
@@ -339,16 +485,6 @@ fun HalalCertificateVerifierScreen(
         }
     }
 
-    // Also release torch when leaving screen
-    DisposableEffect(lifecycleOwner) {
-        onDispose {
-            try {
-                cameraRef?.cameraControl?.enableTorch(false)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     activeResult?.let { result ->
         HalalCertificateResultDialog(
             result = result,
@@ -363,269 +499,6 @@ fun HalalCertificateVerifierScreen(
                 selectedTab = 0
             }
         )
-    }
-}
-
-@Composable
-private fun HalalCameraPreview(
-    isPaused: Boolean,
-    onCameraBound: (Camera?) -> Unit,
-    onQrDetected: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val currentPaused by androidx.compose.runtime.rememberUpdatedState(isPaused)
-    val currentOnQrDetected by androidx.compose.runtime.rememberUpdatedState(onQrDetected)
-    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    val previewView = remember {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-        }
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val providerFuture = ProcessCameraProvider.getInstance(context)
-        val listener = Runnable {
-            try {
-                val cameraProvider = providerFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .also { imgAnalysis ->
-                        imgAnalysis.setAnalyzer(
-                            cameraExecutor,
-                            QrCodeAnalyzer { raw ->
-                                if (!currentPaused) {
-                                    previewView.post {
-                                        if (!currentPaused) currentOnQrDetected(raw)
-                                    }
-                                }
-                            }
-                        )
-                    }
-                cameraProvider.unbindAll()
-                val camera = cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    analysis
-                )
-                onCameraBound(camera)
-            } catch (_: Exception) {
-                onCameraBound(null)
-            }
-        }
-        providerFuture.addListener(listener, ContextCompat.getMainExecutor(context))
-
-        onDispose {
-            try {
-                providerFuture.get().unbindAll()
-            } catch (_: Exception) {
-            }
-            onCameraBound(null)
-            cameraExecutor.shutdown()
-        }
-    }
-
-    AndroidView(
-        factory = { previewView },
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("halal_camera_preview")
-    )
-}
-
-@Composable
-private fun HalalScannerReticleOverlay(
-    isFrench: Boolean,
-    isPaused: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val transition = rememberInfiniteTransition(label = "halal_scan_line")
-    val lineProgress by transition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scan_line_y"
-    )
-
-    Box(modifier = modifier) {
-        // Soft scrim banner at top
-        Surface(
-            color = Color(0xFF064E3B).copy(alpha = 0.84f),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, Color(0xFFFDE68A).copy(alpha = 0.5f)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 20.dp, start = 20.dp, end = 20.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Verified,
-                    contentDescription = null,
-                    tint = Color(0xFFFDE68A),
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (isFrench) {
-                        "Placez le QR code du certificat halal dans le cadre"
-                    } else {
-                        "Align the halal certificate QR code inside the frame"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-            }
-        }
-
-        // Corner-bracket reticle with animated scan line
-        Box(
-            modifier = Modifier
-                .size(250.dp)
-                .align(Alignment.Center)
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = 5.dp.toPx()
-                val cornerLen = 36.dp.toPx()
-                val accent = if (isPaused) Color(0xFFFDE68A) else Color(0xFF34D399)
-
-                // Top-left
-                drawLine(accent, Offset(0f, 0f), Offset(cornerLen, 0f), stroke, StrokeCap.Round)
-                drawLine(accent, Offset(0f, 0f), Offset(0f, cornerLen), stroke, StrokeCap.Round)
-                // Top-right
-                drawLine(accent, Offset(size.width - cornerLen, 0f), Offset(size.width, 0f), stroke, StrokeCap.Round)
-                drawLine(accent, Offset(size.width, 0f), Offset(size.width, cornerLen), stroke, StrokeCap.Round)
-                // Bottom-left
-                drawLine(accent, Offset(0f, size.height), Offset(cornerLen, size.height), stroke, StrokeCap.Round)
-                drawLine(accent, Offset(0f, size.height - cornerLen), Offset(0f, size.height), stroke, StrokeCap.Round)
-                // Bottom-right
-                drawLine(accent, Offset(size.width - cornerLen, size.height), Offset(size.width, size.height), stroke, StrokeCap.Round)
-                drawLine(accent, Offset(size.width, size.height - cornerLen), Offset(size.width, size.height), stroke, StrokeCap.Round)
-
-                if (!isPaused) {
-                    val y = size.height * lineProgress
-                    drawLine(
-                        color = Color(0xFFFDE68A),
-                        start = Offset(12.dp.toPx(), y),
-                        end = Offset(size.width - 12.dp.toPx(), y),
-                        strokeWidth = 3.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-            }
-        }
-
-        // Bottom supported formats hint
-        Surface(
-            color = Color.Black.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp, start = 20.dp, end = 20.dp)
-        ) {
-            Text(
-                text = if (isFrench) {
-                    "Formats : JSON signé (ECDSA P-256), IDMUSLIM:HALAL, portail HTTPS"
-                } else {
-                    "Formats: signed JSON (ECDSA P-256), IDMUSLIM:HALAL, HTTPS portal"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.9f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun CameraPermissionCard(
-    isFrench: Boolean,
-    onRequestPermission: () -> Unit,
-    onSwitchToManual: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, Color(0xFF047857).copy(alpha = 0.3f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFECFDF5)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CameraAlt,
-                        contentDescription = null,
-                        tint = Color(0xFF047857),
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = if (isFrench) "Autorisation caméra requise" else "Camera permission required",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = if (isFrench) {
-                        "Autorisez l'accès à la caméra pour scanner les QR codes des certificats halal, ou utilisez la saisie manuelle."
-                    } else {
-                        "Allow camera access to scan halal certificate QR codes, or switch to manual paste."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = onRequestPermission,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("halal_request_camera_button")
-                ) {
-                    Text(if (isFrench) "Autoriser la caméra" else "Allow camera")
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onSwitchToManual,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("halal_switch_manual_button")
-                ) {
-                    Text(if (isFrench) "Coller un code manuellement" else "Paste code manually")
-                }
-            }
-        }
     }
 }
 
@@ -646,8 +519,8 @@ private fun ManualVerificationTab(
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color(0xFFECFDF5),
-            border = BorderStroke(1.dp, Color(0xFF047857).copy(alpha = 0.25f)),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -657,7 +530,7 @@ private fun ManualVerificationTab(
                 Icon(
                     imageVector = Icons.Default.Shield,
                     contentDescription = null,
-                    tint = Color(0xFF047857),
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -668,7 +541,7 @@ private fun ManualVerificationTab(
                         "Paste raw halal certificate content (signed JSON, IDMUSLIM:HALAL:..., or official HTTPS URL) to verify its integrity."
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF064E3B)
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
         }
