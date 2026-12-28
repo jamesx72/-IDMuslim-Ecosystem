@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
@@ -33,7 +34,10 @@ import com.patrykandpatrick.vico.core.entry.entryModelOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AdminDashboardScreen(viewModel: EventViewModel) {
+fun AdminDashboardScreen(
+    viewModel: EventViewModel,
+    onOpenAnalytics: () -> Unit = {}
+) {
     val events by viewModel.allEvents.collectAsState()
     val activityLogs by viewModel.activityLogs.collectAsState()
     val usersList by viewModel.usersList.collectAsState()
@@ -94,6 +98,17 @@ fun AdminDashboardScreen(viewModel: EventViewModel) {
         topBar = {
             TopAppBar(
                 title = { Text("Tableau de Bord Administrateur") },
+                actions = {
+                    IconButton(
+                        onClick = onOpenAnalytics
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Analytics,
+                            contentDescription = "Ouvrir le tableau analytique temps réel",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     titleContentColor = MaterialTheme.colorScheme.onBackground

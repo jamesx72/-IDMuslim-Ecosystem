@@ -1,0 +1,296 @@
+package com.example.data.analytics
+
+import android.content.Context
+import android.util.Log
+import com.example.utils.FirebaseHelper
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+
+/**
+ * Real-time Firestore listener repository for IDMuslim digital identity usage
+ * and Waqf subscription analytics.
+ *
+ * Security & quota invariants:
+ * - Always resolves the named database via [FirebaseHelper.getFirestore].
+ * - Personal scope strictly reads the signed-in user's own subcollections and
+ *   `verification_history` filtered by `subjectUid == uid`.
+ * - Global admin scope is only started when verified custom claims grant admin access.
+ * - Every query is bounded with `.limit(...)` and uses existing composite indexes.
+ */
+class RealtimeAnalyticsRepository(
+    context: Context
+) {
+    private val appContext = context.applicationContext
+
+    private fun firestoreOrNull(): FirebaseFirestore? {
+        return try {
+            if (!FirebaseHelper.isConfigured(appContext)) null
+            else FirebaseHelper.getFirestore(appContext)
+        } catch (e: Exception) {
+            Log.w(TAG, "Firestore unavailable (${e.javaClass.simpleName})")
+            null
+        }
+    }
+
+    fun observePersonalAnalytics(userId: String): Flow<Result<AnalyticsRawSnapshot>> = callbackFlow {
+        val uid = userId.trim()
+        if (uid.isEmpty()) {
+            trySend(Result.success(AnalyticsRawSnapshot()))
+            close()
+            return@callbackFlow
+        }
+        val db = firestoreOrNull()
+        if (db == null) {
+            trySend(Result.failure(IllegalStateException("Firebase Firestore n'est pas configuré.")))
+            close()
+            return@callbackFlow
+        }
+
+        var profile = AnalyticsUserProfileSnapshot()
+        var activities: List<AnalyticsActivityRecord> = emptyList()
+        var verifications: List<AnalyticsVerificationRecord> = emptyList()
+        var subscriptions: List<AnalyticsSubscriptionRecord> = emptyList()
+        var donations: List<AnalyticsDonationRecord> = emptyList()
+        val registrations = mutableListOf<ListenerRegistration>()
+
+        fun emitSnapshot() {
+            trySend(
+                Result.success(
+                    AnalyticsRawSnapshot(
+                        profile = profile,
+                        activities = activities,
+                        verifications = verifications,
+                        subscriptions = subscriptions,
+                        donations = donations,
+                        lastSyncedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            )
+        }
+
+        fun reportError(section: String, error: FirebaseFirestoreException) {
+            Log.w(TAG, "Personal analytics listener warning [$section]: ${error.code}")
+            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                trySend(Result.failure(error))
+            }
+        }
+
+        val userRef = db.collection("users").document(uid)
+
+        registrations += userRef.addSnapshotListener { snap, err ->
+            if (err != null) {
+                reportError("profile", err)
+                return@addSnapshotListener
+            }
+            if (snap != null && snap.exists()) {
+                val data = snap.data.orEmpty()
+                profile = AnalyticsUserProfileSnapshot(
+                    isVerified = data["isVerified"] as? Boolean ?: false,
+                    isRevoked = data["isRevoked"] as? Boolean ?: false,
+                    isSuspended = data["isSuspended"] as? Boolean ?: false,
+                    membershipTier = (data["membershipTier"] as? String).orEmpty().ifBlank { "STANDARD" },
+                    membershipStatus = (data["membershipStatus"] as? String).orEmpty(),
+                    membershipCycle = (data["membershipCycle"] as? String).orEmpty(),
+                    membershipExpiryMillis = AnalyticsAggregator.coerceMillis(data["membershipExpiry"]),
+                    membershipAutoRenew = data["membershipAutoRenew"] as? Boolean ?: false,
+                    waqfContributionTotal = (data["waqfContributionTotal"] as? Number)?.toDouble() ?: 0.0
+                )
+            }
+            emitSnapshot()
+        }
+
+        registrations += userRef.collection("activity_logs")
+            .orderBy("timestamp", Query.Direction.DESCENDING)
+            .limit(MAX_ACTIVITIES_LIMIT)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    reportError("activity_logs", err)
+                    return@addSnapshotListener
+                }
+                activities = snap?.documents.orEmpty().map { doc ->
+                    val data = doc.data.orEmpty()
+                    AnalyticsActivityRecord(
+                        id = doc.id,
+                        actionType = (data["actionType"] as? String)
+                            ?: (data["action"] as? String).orEmpty(),
+                        description = (data["description"] as? String)
+                            ?: (data["details"] as? String).orEmpty(),
+                        status = (data["status"] as? String).orEmpty(),
+                        source = (data["source"] as? String).orEmpty(),
+                        timestampMillis = AnalyticsAggregator.coerceMillis(data["timestamp"])
+                    )
+                }
+                emitSnapshot()
+            }
+
+        // Uses existing composite index: verification_history (subjectUid ASC, verifiedAt DESC)
+        registrations += db.collection("verification_history")
+            .whereEqualTo("subjectUid", uid)
+            .orderBy("verifiedAt", Query.Direction.DESCENDING)
+            .limit(MAX_VERIFICATIONS_LIMIT)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    reportError("verification_history", err)
+                    return@addSnapshotListener
+                }
+                verifications = snap?.documents.orEmpty().map { doc ->
+                    val data = doc.data.orEmpty()
+                    AnalyticsVerificationRecord(
+                        id = doc.id,
+                        subjectUid = (data["subjectUid"] as? String).orEmpty(),
+                        memberRef = (data["memberRef"] as? String).orEmpty(),
+                        idmuslimVerificationState = (data["idmuslimVerificationState"] as? String).orEmpty(),
+                        membershipState = (data["membershipState"] as? String).orEmpty(),
+                        verifiedAtMillis = AnalyticsAggregator.coerceMillis(data["verifiedAt"])
+                    )
+                }
+                emitSnapshot()
+            }
+
+        registrations += userRef.collection("subscriptions")
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .limit(MAX_USER_SUBSCRIPTIONS_LIMIT)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    reportError("subscriptions", err)
+                    return@addSnapshotListener
+                }
+                subscriptions = snap?.documents.orEmpty().map { doc ->
+                    parseSubscriptionDoc(doc.id, doc.data.orEmpty())
+                }
+                emitSnapshot()
+            }
+
+        registrations += userRef.collection("waqf_donations")
+            .orderBy("timestamp", Query.Direction.DESCENDING)
+            .limit(MAX_DONATIONS_LIMIT)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    reportError("waqf_donations", err)
+                    return@addSnapshotListener
+                }
+                donations = snap?.documents.orEmpty().map { doc ->
+                    val data = doc.data.orEmpty()
+                    AnalyticsDonationRecord(
+                        id = doc.id,
+                        provider = (data["provider"] as? String).orEmpty(),
+                        tier = (data["tier"] as? String).orEmpty(),
+                        amount = (data["amount"] as? Number)?.toDouble() ?: 0.0,
+                        currency = (data["currency"] as? String).orEmpty().ifBlank { "EUR" },
+                        status = (data["status"] as? String).orEmpty(),
+                        timestampMillis = AnalyticsAggregator.coerceMillis(data["timestamp"])
+                    )
+                }
+                emitSnapshot()
+            }
+
+        awaitClose {
+            registrations.forEach { reg -> reg.remove() }
+        }
+    }.catch { error ->
+        if (error is CancellationException) throw error
+        emit(Result.failure(error))
+    }
+
+    fun observeGlobalAdminAnalytics(): Flow<Result<AnalyticsRawSnapshot>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null) {
+            trySend(Result.failure(IllegalStateException("Firebase Firestore n'est pas configuré.")))
+            close()
+            return@callbackFlow
+        }
+
+        var verifications: List<AnalyticsVerificationRecord> = emptyList()
+        var subscriptions: List<AnalyticsSubscriptionRecord> = emptyList()
+        val registrations = mutableListOf<ListenerRegistration>()
+
+        fun emitSnapshot() {
+            trySend(
+                Result.success(
+                    AnalyticsRawSnapshot(
+                        verifications = verifications,
+                        subscriptions = subscriptions,
+                        lastSyncedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            )
+        }
+
+        registrations += db.collection("verification_history")
+            .orderBy("verifiedAt", Query.Direction.DESCENDING)
+            .limit(MAX_ADMIN_LIMIT)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    Log.w(TAG, "Admin verification_history listener error: ${err.code}")
+                    trySend(Result.failure(err))
+                    return@addSnapshotListener
+                }
+                verifications = snap?.documents.orEmpty().map { doc ->
+                    val data = doc.data.orEmpty()
+                    AnalyticsVerificationRecord(
+                        id = doc.id,
+                        subjectUid = (data["subjectUid"] as? String).orEmpty(),
+                        memberRef = (data["memberRef"] as? String).orEmpty(),
+                        idmuslimVerificationState = (data["idmuslimVerificationState"] as? String).orEmpty(),
+                        membershipState = (data["membershipState"] as? String).orEmpty(),
+                        verifiedAtMillis = AnalyticsAggregator.coerceMillis(data["verifiedAt"])
+                    )
+                }
+                emitSnapshot()
+            }
+
+        registrations += db.collection("paypal_subscriptions")
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .limit(MAX_ADMIN_LIMIT)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    Log.w(TAG, "Admin paypal_subscriptions listener error: ${err.code}")
+                    trySend(Result.failure(err))
+                    return@addSnapshotListener
+                }
+                subscriptions = snap?.documents.orEmpty().map { doc ->
+                    parseSubscriptionDoc(doc.id, doc.data.orEmpty())
+                }
+                emitSnapshot()
+            }
+
+        awaitClose {
+            registrations.forEach { reg -> reg.remove() }
+        }
+    }.catch { error ->
+        if (error is CancellationException) throw error
+        emit(Result.failure(error))
+    }
+
+    private fun parseSubscriptionDoc(docId: String, data: Map<String, Any>): AnalyticsSubscriptionRecord {
+        return AnalyticsSubscriptionRecord(
+            id = docId,
+            uid = (data["uid"] as? String).orEmpty(),
+            planKey = (data["planKey"] as? String)
+                ?: (data["planType"] as? String).orEmpty(),
+            tier = (data["tier"] as? String).orEmpty(),
+            billingCycle = (data["billingCycle"] as? String).orEmpty(),
+            status = (data["status"] as? String).orEmpty(),
+            amount = (data["amount"] as? Number)?.toDouble() ?: 0.0,
+            currency = (data["currency"] as? String).orEmpty().ifBlank { "EUR" },
+            autoRenew = data["autoRenew"] as? Boolean ?: false,
+            updatedAtMillis = AnalyticsAggregator.coerceMillis(data["updatedAt"] ?: data["createdAt"])
+        )
+    }
+
+    companion object {
+        private const val TAG = "RealtimeAnalyticsRepo"
+        private const val MAX_ACTIVITIES_LIMIT = 200L
+        private const val MAX_VERIFICATIONS_LIMIT = 100L
+        private const val MAX_USER_SUBSCRIPTIONS_LIMIT = 50L
+        private const val MAX_DONATIONS_LIMIT = 100L
+        private const val MAX_ADMIN_LIMIT = 200L
+    }
+}

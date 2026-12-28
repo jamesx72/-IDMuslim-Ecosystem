@@ -96,6 +96,7 @@ fun ProfileScreen(
     onNavigateToDigitalIdQr: () -> Unit = {},
     onNavigateToVerificationHistory: () -> Unit = {},
     onNavigateToHalalVerifier: () -> Unit = {},
+    onNavigateToAnalytics: () -> Unit = {},
     onNavigateToMap: () -> Unit = {},
     onNavigateToWaqfSubscription: () -> Unit = {},
     onNavigateToTasbih: () -> Unit = {}
@@ -1304,6 +1305,21 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 4.dp)
                                 .testTag("profile_verification_history_card")
+                        )
+
+                        DashboardActionCard(
+                            icon = Icons.Default.Analytics,
+                            title = if (isFrenchProfile) "Tableau Analytique (Temps Réel)" else "Live Analytics Dashboard",
+                            subtitle = if (isFrenchProfile) {
+                                "Graphiques Vico : usages identité numérique & abonnements Waqf"
+                            } else {
+                                "Vico charts: digital ID usage & live Waqf subscriptions"
+                            },
+                            onClick = { onNavigateToAnalytics() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .testTag("profile_analytics_dashboard_card")
                         )
 
                         DashboardActionCard(

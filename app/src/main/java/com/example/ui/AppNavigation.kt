@@ -85,6 +85,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     object DigitalIdQr : Screen("digital_id_qr", "Carte QR Sécurisée", Icons.Default.QrCode2)
     object VerificationHistory : Screen("verification_history", "Historique des Vérifications", Icons.Default.History)
     object HalalVerifier : Screen("halal_verifier", "Vérification Halal", Icons.Default.Verified)
+    object Analytics : Screen("analytics", "Analytique", Icons.Default.Analytics)
     object WaqfSubscription : Screen("waqf_subscription", "Abonnement Waqf", Icons.Default.VolunteerActivism)
     object EventDetail : Screen("event_detail/{eventId}", "Détails", null) {
         fun createRoute(eventId: Int) = "event_detail/$eventId"
@@ -112,9 +113,11 @@ fun IDMuslimApp(
 
     val context = LocalContext.current
     var isAdminOrModerator by remember { mutableStateOf(false) }
+    var isStrictAdmin by remember { mutableStateOf(false) }
     DisposableEffect(context) {
         if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
             isAdminOrModerator = false
+            isStrictAdmin = false
             return@DisposableEffect onDispose {}
         }
         val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
@@ -122,16 +125,19 @@ fun IDMuslimApp(
             val user = firebaseAuth.currentUser
             if (user == null) {
                 isAdminOrModerator = false
+                isStrictAdmin = false
             } else {
                 user.getIdToken(false)
                     .addOnSuccessListener { tokenResult ->
                         val claims = tokenResult.claims
                         val role = (claims["role"] as? String)?.uppercase().orEmpty()
                         val isAdminClaim = claims["admin"] == true
-                        isAdminOrModerator = isAdminClaim || role in setOf("MODERATOR", "ADMIN", "SUPER_ADMIN")
+                        isStrictAdmin = isAdminClaim || role in setOf("ADMIN", "SUPER_ADMIN")
+                        isAdminOrModerator = isStrictAdmin || role == "MODERATOR"
                     }
                     .addOnFailureListener {
                         isAdminOrModerator = false
+                        isStrictAdmin = false
                     }
             }
         }
@@ -323,6 +329,9 @@ fun IDMuslimApp(
                             onNavigateToHalalVerifier = {
                                 navController.navigate(Screen.HalalVerifier.route)
                             },
+                            onNavigateToAnalytics = {
+                                navController.navigate(Screen.Analytics.route)
+                            },
                             onNavigateToMap = {
                                 navController.navigate(Screen.Map.route)
                             },
@@ -357,6 +366,18 @@ fun IDMuslimApp(
                         com.example.ui.screens.HalalCertificateVerifierScreen(
                             viewModel = eventViewModel,
                             onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.Analytics.route) {
+                        val activeUid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                        com.example.ui.screens.AnalyticsDashboardScreen(
+                            userId = activeUid,
+                            isAdminEligible = isStrictAdmin,
+                            language = language,
+                            onNavigateBack = { navController.popBackStack() },
+                            onNavigateToWaqfSubscription = {
+                                navController.navigate(Screen.WaqfSubscription.route)
+                            }
                         )
                     }
                     composable(Screen.DigitalWallet.route) {
@@ -426,7 +447,10 @@ fun IDMuslimApp(
                     }
                     composable(Screen.Admin.route) {
                         if (isAdminOrModerator) {
-                            AdminDashboardScreen(viewModel = eventViewModel)
+                            AdminDashboardScreen(
+                                viewModel = eventViewModel,
+                                onOpenAnalytics = { navController.navigate(Screen.Analytics.route) }
+                            )
                         } else {
                             Box(
                                 modifier = Modifier.fillMaxSize().padding(24.dp),
