@@ -186,9 +186,30 @@ gradle.taskGraph.whenReady {
       .any { it.isNotEmpty() }
 
     if (hasInjectedSigning || !hasAnyManualSigningEnv) {
-      logger.lifecycle(
-        "Release signing env vars not set; proceeding with injected/external signing configuration."
-      )
+      if (!hasInjectedSigning && !hasAnyManualSigningEnv) {
+        allTasks
+          .filterIsInstance<com.android.build.gradle.internal.tasks.FinalizeBundleTask>()
+          .filter { it.project == project && it.name == "signReleaseBundle" }
+          .forEach { task ->
+            val currentData = task.signingConfigData?.signingConfigData?.orNull
+            val hasUsableKeystore = currentData != null &&
+              currentData.storeFile != null &&
+              !currentData.keyAlias.isNullOrBlank()
+            if (!hasUsableKeystore) {
+              logger.lifecycle(
+                "No release keystore configured; outputting unsigned bundle in ${task.name} to avoid AGP NullPointerException."
+              )
+              val field = com.android.build.gradle.internal.tasks.FinalizeBundleTask::class.java
+                .getDeclaredField("signingConfigData")
+              field.isAccessible = true
+              field.set(task, null)
+            }
+          }
+      } else {
+        logger.lifecycle(
+          "Release signing env vars not set; proceeding with injected/external signing configuration."
+        )
+      }
       return@whenReady
     }
 
