@@ -69,10 +69,10 @@ fun CommunityPlaceDetailCard(
     }
 
     val websiteUrl = place.services.firstOrNull {
-        it.startsWith("https://") || it.startsWith("http://")
+        it.startsWith("https://", ignoreCase = true)
     }
     val displayTags = place.services.filterNot {
-        it.startsWith("https://") || it.startsWith("http://")
+        it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
     }
 
     Card(
@@ -420,7 +420,7 @@ fun CommunityPlaceDetailCard(
                         onClick = {
                             val parsed = Uri.parse(url)
                             val scheme = parsed.scheme?.lowercase()
-                            val ok = (scheme == "https" || scheme == "http") && runCatching {
+                            val ok = (scheme == "https" && !parsed.host.isNullOrBlank()) && runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
                             }.isSuccess
                             if (!ok) {

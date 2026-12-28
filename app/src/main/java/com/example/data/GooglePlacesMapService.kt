@@ -150,7 +150,7 @@ class GooglePlacesMapService(
                         }
                     )
                 }
-                place.websiteUri?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let {
+                place.websiteUri?.takeIf { it.startsWith("https://", ignoreCase = true) }?.let {
                     add(it)
                 }
                 add("Google Places")

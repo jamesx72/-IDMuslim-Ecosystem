@@ -36,9 +36,11 @@
 -dontwarn okhttp3.**
 -dontwarn retrofit2.**
 
-# WebView JS Bridge (PayPal Hosted Buttons)
--keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
+# Strip verbose, debug, and info Android log calls from release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
 }
 
 # Stripe Android SDK (consumer ProGuard rules are bundled by stripe-core / stripe-3ds2)

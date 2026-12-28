@@ -26,7 +26,10 @@ const paypalBaseUrl = paypalEnvironment === "live" || paypalEnvironment === "pro
   : "https://api-m.sandbox.paypal.com";
 
 const geminiApiKey = process.env.GEMINI_API_KEY || (functions.config().gemini ? functions.config().gemini.api_key : "");
-const geminiModel = (process.env.GEMINI_MODEL || "gemini-3.5-flash").replace(/[^A-Za-z0-9._-]/g, "");
+const rawGeminiModel = String(process.env.GEMINI_MODEL || "gemini-3.5-flash").trim();
+const geminiModel = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawGeminiModel) && !rawGeminiModel.includes("..")
+  ? rawGeminiModel
+  : "gemini-3.5-flash";
 const sendgridApiKey = process.env.SENDGRID_API_KEY || (functions.config().sendgrid ? functions.config().sendgrid.api_key : "");
 const sendgridFromEmail = process.env.SENDGRID_FROM_EMAIL || "noreply@idmuslim.com";
 const sendgridSecurityEmail = process.env.SENDGRID_SECURITY_EMAIL || "security@idmuslim.com";
@@ -833,6 +836,18 @@ async function verifyPayPalWebhookSignature(req) {
   ];
   for (const h of requiredHeaders) {
     if (!req.headers[h]) return false;
+  }
+
+  let certUrl;
+  try {
+    certUrl = new URL(String(req.headers["paypal-cert-url"] || ""));
+  } catch (_err) {
+    return false;
+  }
+  const certHost = certUrl.hostname.toLowerCase();
+  if (certUrl.protocol !== "https:" || (certHost !== "paypal.com" && !certHost.endsWith(".paypal.com"))) {
+    console.warn("PayPal webhook rejected: untrusted paypal-cert-url host.");
+    return false;
   }
 
   const token = await getPayPalAccessToken();
@@ -2354,18 +2369,25 @@ exports.sendTransactionalEmail = sensitiveCallable(
     throw new functions.https.HttpsError("invalid-argument", "Unsupported email template.");
   }
 
-  const isAdmin = context.auth.token?.admin === true;
-  if (templateType === "IDENTITY_VERIFIED" && !isAdmin) {
-    throw new functions.https.HttpsError("permission-denied", "Admin privileges required for identity verification emails.");
+  const callerRole = resolveRoleFromClaims(context.auth.token);
+  const isAdmin = callerRole === "ADMIN" || callerRole === "SUPER_ADMIN";
+  if ((templateType === "IDENTITY_VERIFIED" || templateType === "VERIFICATION_CODE") && !isAdmin) {
+    throw new functions.https.HttpsError("permission-denied", "Admin privileges required for this email template.");
   }
 
   const recipient = String(data?.toEmail || "").trim().toLowerCase();
-  if (!recipient || recipient.length > 254 || !/^\S+@\S+\.\S+$/.test(recipient)) {
+  if (
+    !recipient ||
+    recipient.length > 254 ||
+    /[\r\n\u0000-\u001f]/.test(recipient) ||
+    !/^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/.test(recipient)
+  ) {
     throw new functions.https.HttpsError("invalid-argument", "Invalid recipient email address.");
   }
 
   const callerEmail = String(context.auth.token?.email || "").trim().toLowerCase();
-  if (!isAdmin && (!callerEmail || recipient !== callerEmail)) {
+  const isEmailVerified = context.auth.token?.email_verified === true;
+  if (!isAdmin && (!isEmailVerified || !callerEmail || recipient !== callerEmail)) {
     throw new functions.https.HttpsError("permission-denied", "Non-admin callers may only send emails to their own verified account address.");
   }
 
@@ -3282,61 +3304,65 @@ exports.sendScheduledPrayerRemindersCron = functions.pubsub
       if (snap.empty) break;
 
       for (const settingsDoc of snap.docs) {
-        if (settingsDoc.id !== "notifications") continue;
-        const userRef = settingsDoc.ref.parent.parent;
-        if (!userRef) continue;
+        try {
+          if (settingsDoc.id !== "notifications") continue;
+          const userRef = settingsDoc.ref.parent.parent;
+          if (!userRef) continue;
 
-        const cfg = settingsDoc.data() || {};
-        const lat = Number(cfg.prayerLat);
-        const lng = Number(cfg.prayerLng);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const cfg = settingsDoc.data() || {};
+          const lat = Number(cfg.prayerLat);
+          const lng = Number(cfg.prayerLng);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
 
-        const due = findDuePrayerNotification({
-          now,
-          timezone: String(cfg.prayerTimezone || "UTC"),
-          latitude: lat,
-          longitude: lng,
-          methodId: Number(cfg.prayerCalculationMethod || 12),
-          preReminderMinutes: Number(cfg.prePrayerReminderMinutes ?? 15),
-          windowMinutes: 5,
-        });
-        if (!due) continue;
+          const due = findDuePrayerNotification({
+            now,
+            timezone: String(cfg.prayerTimezone || "UTC"),
+            latitude: lat,
+            longitude: lng,
+            methodId: Number(cfg.prayerCalculationMethod || 12),
+            preReminderMinutes: Number(cfg.prePrayerReminderMinutes ?? 15),
+            windowMinutes: 5,
+          });
+          if (!due) continue;
 
-        const pushStateRef = userRef.collection("push_state").doc("prayer");
-        const [userSnap, stateSnap] = await Promise.all([
-          userRef.get(),
-          pushStateRef.get(),
-        ]);
-        if (!userSnap.exists) continue;
-        const fcmToken = String(userSnap.data()?.fcmToken || "").trim();
-        if (fcmToken.length < 20) continue;
+          const pushStateRef = userRef.collection("push_state").doc("prayer");
+          const [userSnap, stateSnap] = await Promise.all([
+            userRef.get(),
+            pushStateRef.get(),
+          ]);
+          if (!userSnap.exists) continue;
+          const fcmToken = String(userSnap.data()?.fcmToken || "").trim();
+          if (fcmToken.length < 20) continue;
 
-        const lastSentKey = stateSnap.exists ? String(stateSnap.data()?.lastSentKey || "") : "";
-        if (lastSentKey === due.key) continue;
+          const lastSentKey = stateSnap.exists ? String(stateSnap.data()?.lastSentKey || "") : "";
+          if (lastSentKey === due.key) continue;
 
-        const result = await sendUserFcmNotification({
-          userId: userRef.id,
-          fcmToken,
-          title: due.title,
-          body: due.body,
-          type: due.type,
-          channelId: due.channelId,
-          targetRoute: "qibla",
-          priority: "high",
-          extraData: {
-            prayerName: due.prayerName,
-            prayerTime: due.prayerTimeFormatted,
-            isPreReminder: due.isPreReminder ? "true" : "false",
-          },
-        });
+          const result = await sendUserFcmNotification({
+            userId: userRef.id,
+            fcmToken,
+            title: due.title,
+            body: due.body,
+            type: due.type,
+            channelId: due.channelId,
+            targetRoute: "qibla",
+            priority: "high",
+            extraData: {
+              prayerName: due.prayerName,
+              prayerTime: due.prayerTimeFormatted,
+              isPreReminder: due.isPreReminder ? "true" : "false",
+            },
+          });
 
-        if (result.sent) {
-          totalSent += 1;
-          await pushStateRef.set({
-            lastSentKey: due.key,
-            lastPrayerName: due.prayerName,
-            lastSentAt: Date.now(),
-          }, { merge: true });
+          if (result.sent) {
+            totalSent += 1;
+            await pushStateRef.set({
+              lastSentKey: due.key,
+              lastPrayerName: due.prayerName,
+              lastSentAt: Date.now(),
+            }, { merge: true });
+          }
+        } catch (userErr) {
+          console.warn(`sendScheduledPrayerRemindersCron skipped user entry (${userErr?.code || userErr?.name || "error"})`);
         }
       }
 
@@ -3395,9 +3421,10 @@ exports.sendTestPushNotification = sensitiveCallable(
     });
 
     if (!dispatch.sent) {
+      console.warn(`sendTestPushNotification failed (${dispatch.reason || "unknown"})`);
       throw new functions.https.HttpsError(
         "internal",
-        `Échec d'envoi FCM (${dispatch.reason || "erreur inconnue"}).`
+        "Échec d'envoi de la notification push de test. Vérifiez votre enregistrement FCM et réessayez."
       );
     }
 

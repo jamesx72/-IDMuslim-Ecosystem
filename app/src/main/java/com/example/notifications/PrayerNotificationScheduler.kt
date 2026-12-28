@@ -100,7 +100,7 @@ object PrayerNotificationScheduler {
                     Log.d(TAG, "Scheduled Adhan and reminders for $name at ${calendar.time}")
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error scheduling prayer $name: ${e.message}")
+                Log.e(TAG, "Error scheduling prayer $name (${e.javaClass.simpleName})")
             }
         }
     }

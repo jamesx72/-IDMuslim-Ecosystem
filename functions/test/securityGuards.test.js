@@ -121,3 +121,18 @@ test("functions/index.js enforces App Check, rate limiting, real SOS, and real E
   assert.ok(indexJs.includes("exports.cancelEventRegistration"));
   assert.equal(indexJs.includes("Only WAQF_ANNUAL subscription is enabled"), false);
 });
+
+test("production hardening guards are present across Cloud Functions and Firestore rules", () => {
+  const indexJs = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  assert.ok(indexJs.includes('!rawGeminiModel.includes("..")'));
+  assert.ok(indexJs.includes('certHost !== "paypal.com" && !certHost.endsWith(".paypal.com")'));
+  assert.ok(indexJs.includes('templateType === "IDENTITY_VERIFIED" || templateType === "VERIFICATION_CODE"'));
+  assert.ok(indexJs.includes("context.auth.token?.email_verified === true"));
+  assert.ok(indexJs.includes("sendScheduledPrayerRemindersCron skipped user entry"));
+
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  assert.ok(rules.includes("function validOptionalHttpsUrl(data, field, maxLen)"));
+  assert.ok(rules.includes("^image/(jpeg|png|webp|heic|heif)$"));
+  assert.equal(rules.includes("^image/.*"), false);
+});
+

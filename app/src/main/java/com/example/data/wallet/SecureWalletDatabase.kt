@@ -88,7 +88,7 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                         try {
                             database?.rawExecSQL("PRAGMA cipher_memory_security = ON;")
                         } catch (e: Throwable) {
-                            Log.w(TAG, "cipher_memory_security pragma skipped: ${e.message}")
+                            Log.w(TAG, "cipher_memory_security pragma skipped (${e.javaClass.simpleName})")
                         }
                     }
                 }
@@ -148,7 +148,7 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                     }
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "Telemetry pragma read warning: ${e.message}")
+                Log.w(TAG, "Telemetry pragma read warning (${e.javaClass.simpleName})")
             }
 
             val dbFile: File = appContext.getDatabasePath(DB_FILE_NAME)
@@ -167,7 +167,7 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                         headerHex = actualSlice.joinToString(" ") { "%02X".format(it) }
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "Unable to inspect raw db file header: ${e.message}")
+                    Log.w(TAG, "Unable to inspect raw db file header (${e.javaClass.simpleName})")
                 }
             }
 
@@ -208,7 +208,7 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                 WalletVaultKeyManager.commitRotatedPassphraseHex(appContext, newHex)
                 true
             } catch (e: Throwable) {
-                Log.e(TAG, "SQLCipher key rotation failed: ${e.message}")
+                Log.e(TAG, "SQLCipher key rotation failed (${e.javaClass.simpleName})")
                 false
             }
         }

@@ -94,6 +94,18 @@ service cloud.firestore {
         || validOptionalNonNegativeNumber(request.resource.data, field);
     }
 
+    function validOptionalHttpsUrl(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string
+            && data[field].size() <= maxLen
+            && (data[field] == '' || data[field].matches('^https://[^\\s]+$')));
+    }
+
+    function validChangedOptionalHttpsUrl(field, maxLen) {
+      return !(field in request.resource.data.diff(resource.data).affectedKeys())
+        || validOptionalHttpsUrl(request.resource.data, field, maxLen);
+    }
+
     // 1. User Profiles & Digital Identity Documents
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
@@ -110,7 +122,7 @@ service cloud.firestore {
                             && request.resource.data.email.size() <= 320
                             && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)))
                     && validOptionalString(request.resource.data, 'community', 200)
-                    && validOptionalString(request.resource.data, 'avatarUrl', 2048)
+                    && validOptionalHttpsUrl(request.resource.data, 'avatarUrl', 2048)
                     && validOptionalString(request.resource.data, 'idNumber', 100)
                     && validOptionalString(request.resource.data, 'fcmToken', 512)
                     && validOptionalString(request.resource.data, 'expiryDate', 64)
@@ -134,7 +146,7 @@ service cloud.firestore {
                 && request.resource.data.email.size() <= 320
                 && (!('email' in request.auth.token) || request.resource.data.email == request.auth.token.email)))
         && validChangedOptionalString('community', 200)
-        && validChangedOptionalString('avatarUrl', 2048)
+        && validChangedOptionalHttpsUrl('avatarUrl', 2048)
         && validChangedOptionalString('idNumber', 100)
         && validChangedOptionalString('fcmToken', 512)
         && validChangedOptionalString('expiryDate', 64)
@@ -369,7 +381,7 @@ service cloud.firestore {
             'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt'
           ])
           && validOptionalString(request.resource.data, 'name', 512)
-          && validOptionalString(request.resource.data, 'url', 2048)
+          && validOptionalHttpsUrl(request.resource.data, 'url', 2048)
           && (!('storagePath' in request.resource.data) ||
               (request.resource.data.storagePath is string
                && request.resource.data.storagePath.size() <= 512
@@ -393,7 +405,7 @@ service cloud.firestore {
           && (!('mimeType' in request.resource.data) ||
               (request.resource.data.mimeType is string &&
                (request.resource.data.mimeType == 'application/pdf' ||
-                request.resource.data.mimeType.matches('^image/.*'))));
+                request.resource.data.mimeType.matches('^image/(jpeg|png|webp|heic|heif)$'))));
       }
 
       // User's PayPal Subscriptions (strictly server-written)
@@ -529,8 +541,7 @@ service cloud.firestore {
                     && request.resource.data.userId == request.auth.uid
                     && request.resource.data.keys().hasOnly(['userId', 'status', 'documentUrl', 'createdAt'])
                     && request.resource.data.status == 'PENDING'
-                    && (!('documentUrl' in request.resource.data) ||
-                        (request.resource.data.documentUrl is string && request.resource.data.documentUrl.size() <= 2048))
+                    && validOptionalHttpsUrl(request.resource.data, 'documentUrl', 2048)
                     && (!('createdAt' in request.resource.data)
                         || (request.resource.data.createdAt is number && request.resource.data.createdAt >= 0));
       allow update, delete: if isAdmin();
