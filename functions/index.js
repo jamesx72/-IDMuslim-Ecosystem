@@ -3051,12 +3051,26 @@ exports.resolveSosAlert = sensitiveCallable(
     }
 
     const now = Date.now();
-    await alertRef.update({
+    const resolveBatch = db.batch();
+    resolveBatch.update(alertRef, {
       status: "RESOLVED",
       resolvedBy: uid,
       resolvedAt: now,
       updatedAt: now,
     });
+    if (existing.userId) {
+      resolveBatch.set(db.collection("users").doc(existing.userId).collection("activity_logs").doc(), {
+        actionType: "SOS_ALERT_RESOLVED",
+        description: existing.userId === uid
+          ? "Alerte SOS résolue par le membre."
+          : "Alerte SOS résolue par l'équipe de modération.",
+        location: String(existing.location || "Lieu non spécifié").slice(0, 200),
+        status: "RESOLVED",
+        source: "CLOUD_FUNCTION_SOS",
+        timestamp: now,
+      });
+    }
+    await resolveBatch.commit();
 
     return { alertId, status: "RESOLVED", resolvedAt: now };
   }

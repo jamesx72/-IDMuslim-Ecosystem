@@ -3,6 +3,7 @@ package com.example.data.analytics
 import android.content.Context
 import android.util.Log
 import com.example.utils.FirebaseHelper
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
@@ -12,6 +13,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
+import java.util.Date
 
 /**
  * Real-time Firestore listener repository for IDMuslim digital identity usage
@@ -22,7 +24,9 @@ import kotlinx.coroutines.flow.catch
  * - Personal scope strictly reads the signed-in user's own subcollections and
  *   `verification_history` filtered by `subjectUid == uid`.
  * - Global admin scope is only started when verified custom claims grant admin access.
- * - Every query is bounded with `.limit(...)` and uses existing composite indexes.
+ * - Every query is bounded by the active [AnalyticsTimeWindow] cutoff and tight per-window
+ *   `.limit(...)` caps, and confirmed donations are filtered server-side using the
+ *   `waqf_donations (status ASC, timestamp DESC)` composite index.
  */
 class RealtimeAnalyticsRepository(
     context: Context
@@ -39,7 +43,34 @@ class RealtimeAnalyticsRepository(
         }
     }
 
-    fun observePersonalAnalytics(userId: String): Flow<Result<AnalyticsRawSnapshot>> = callbackFlow {
+    private fun activityLimitFor(window: AnalyticsTimeWindow): Long = when (window) {
+        AnalyticsTimeWindow.DAYS_7 -> 40L
+        AnalyticsTimeWindow.DAYS_30 -> 100L
+        AnalyticsTimeWindow.MONTHS_6 -> 150L
+    }
+
+    private fun verificationLimitFor(window: AnalyticsTimeWindow): Long = when (window) {
+        AnalyticsTimeWindow.DAYS_7 -> 30L
+        AnalyticsTimeWindow.DAYS_30 -> 60L
+        AnalyticsTimeWindow.MONTHS_6 -> 100L
+    }
+
+    private fun donationLimitFor(window: AnalyticsTimeWindow): Long = when (window) {
+        AnalyticsTimeWindow.DAYS_7 -> 30L
+        AnalyticsTimeWindow.DAYS_30 -> 60L
+        AnalyticsTimeWindow.MONTHS_6 -> 100L
+    }
+
+    private fun adminLimitFor(window: AnalyticsTimeWindow): Long = when (window) {
+        AnalyticsTimeWindow.DAYS_7 -> 60L
+        AnalyticsTimeWindow.DAYS_30 -> 120L
+        AnalyticsTimeWindow.MONTHS_6 -> 200L
+    }
+
+    fun observePersonalAnalytics(
+        userId: String,
+        window: AnalyticsTimeWindow = AnalyticsTimeWindow.DAYS_7
+    ): Flow<Result<AnalyticsRawSnapshot>> = callbackFlow {
         val uid = userId.trim()
         if (uid.isEmpty()) {
             trySend(Result.success(AnalyticsRawSnapshot()))
@@ -52,6 +83,9 @@ class RealtimeAnalyticsRepository(
             close()
             return@callbackFlow
         }
+
+        val (windowStartMillis, _) = AnalyticsAggregator.computeWindowBounds(window)
+        val windowStartTimestamp = Timestamp(Date(windowStartMillis))
 
         var profile = AnalyticsUserProfileSnapshot()
         var activities: List<AnalyticsActivityRecord> = emptyList()
@@ -106,9 +140,11 @@ class RealtimeAnalyticsRepository(
             emitSnapshot()
         }
 
+        // Bounded by active time window on timestamp (single-field index)
         registrations += userRef.collection("activity_logs")
+            .whereGreaterThanOrEqualTo("timestamp", windowStartMillis)
             .orderBy("timestamp", Query.Direction.DESCENDING)
-            .limit(MAX_ACTIVITIES_LIMIT)
+            .limit(activityLimitFor(window))
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     reportError("activity_logs", err)
@@ -133,8 +169,9 @@ class RealtimeAnalyticsRepository(
         // Uses existing composite index: verification_history (subjectUid ASC, verifiedAt DESC)
         registrations += db.collection("verification_history")
             .whereEqualTo("subjectUid", uid)
+            .whereGreaterThanOrEqualTo("verifiedAt", windowStartTimestamp)
             .orderBy("verifiedAt", Query.Direction.DESCENDING)
-            .limit(MAX_VERIFICATIONS_LIMIT)
+            .limit(verificationLimitFor(window))
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     reportError("verification_history", err)
@@ -154,6 +191,7 @@ class RealtimeAnalyticsRepository(
                 emitSnapshot()
             }
 
+        // User subscriptions remain tightly bounded (active & recent history)
         registrations += userRef.collection("subscriptions")
             .orderBy("updatedAt", Query.Direction.DESCENDING)
             .limit(MAX_USER_SUBSCRIPTIONS_LIMIT)
@@ -168,9 +206,12 @@ class RealtimeAnalyticsRepository(
                 emitSnapshot()
             }
 
+        // Uses composite index: waqf_donations (status ASC, timestamp DESC)
         registrations += userRef.collection("waqf_donations")
+            .whereIn("status", CONFIRMED_DONATION_STATUSES)
+            .whereGreaterThanOrEqualTo("timestamp", windowStartMillis)
             .orderBy("timestamp", Query.Direction.DESCENDING)
-            .limit(MAX_DONATIONS_LIMIT)
+            .limit(donationLimitFor(window))
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     reportError("waqf_donations", err)
@@ -199,13 +240,19 @@ class RealtimeAnalyticsRepository(
         emit(Result.failure(error))
     }
 
-    fun observeGlobalAdminAnalytics(): Flow<Result<AnalyticsRawSnapshot>> = callbackFlow {
+    fun observeGlobalAdminAnalytics(
+        window: AnalyticsTimeWindow = AnalyticsTimeWindow.DAYS_7
+    ): Flow<Result<AnalyticsRawSnapshot>> = callbackFlow {
         val db = firestoreOrNull()
         if (db == null) {
             trySend(Result.failure(IllegalStateException("Firebase Firestore n'est pas configuré.")))
             close()
             return@callbackFlow
         }
+
+        val (windowStartMillis, _) = AnalyticsAggregator.computeWindowBounds(window)
+        val windowStartTimestamp = Timestamp(Date(windowStartMillis))
+        val limit = adminLimitFor(window)
 
         var verifications: List<AnalyticsVerificationRecord> = emptyList()
         var subscriptions: List<AnalyticsSubscriptionRecord> = emptyList()
@@ -224,8 +271,9 @@ class RealtimeAnalyticsRepository(
         }
 
         registrations += db.collection("verification_history")
+            .whereGreaterThanOrEqualTo("verifiedAt", windowStartTimestamp)
             .orderBy("verifiedAt", Query.Direction.DESCENDING)
-            .limit(MAX_ADMIN_LIMIT)
+            .limit(limit)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     Log.w(TAG, "Admin verification_history listener error: ${err.code}")
@@ -246,9 +294,11 @@ class RealtimeAnalyticsRepository(
                 emitSnapshot()
             }
 
+        // Bounded by active time window on updatedAt (single-field index)
         registrations += db.collection("paypal_subscriptions")
+            .whereGreaterThanOrEqualTo("updatedAt", windowStartMillis)
             .orderBy("updatedAt", Query.Direction.DESCENDING)
-            .limit(MAX_ADMIN_LIMIT)
+            .limit(limit)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     Log.w(TAG, "Admin paypal_subscriptions listener error: ${err.code}")
@@ -287,10 +337,7 @@ class RealtimeAnalyticsRepository(
 
     companion object {
         private const val TAG = "RealtimeAnalyticsRepo"
-        private const val MAX_ACTIVITIES_LIMIT = 200L
-        private const val MAX_VERIFICATIONS_LIMIT = 100L
-        private const val MAX_USER_SUBSCRIPTIONS_LIMIT = 50L
-        private const val MAX_DONATIONS_LIMIT = 100L
-        private const val MAX_ADMIN_LIMIT = 200L
+        private const val MAX_USER_SUBSCRIPTIONS_LIMIT = 25L
+        private val CONFIRMED_DONATION_STATUSES = listOf("COMPLETED", "SUCCEEDED", "PAID", "ACTIVE")
     }
 }

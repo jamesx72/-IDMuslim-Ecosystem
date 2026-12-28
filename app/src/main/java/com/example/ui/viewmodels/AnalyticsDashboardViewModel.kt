@@ -40,17 +40,24 @@ class AnalyticsDashboardViewModel(
         val errorMessage: String?
     )
 
-    private val rawStream = combine(selectedScope, refreshTick) { scope, _ ->
-        if (scope == AnalyticsScope.GLOBAL_ADMIN && isAdminEligible) {
+    private data class StreamKey(
+        val scope: AnalyticsScope,
+        val window: AnalyticsTimeWindow,
+        val tick: Long
+    )
+
+    private val rawStream = combine(selectedScope, selectedWindow, refreshTick) { scope, window, tick ->
+        val effectiveScope = if (scope == AnalyticsScope.GLOBAL_ADMIN && isAdminEligible) {
             AnalyticsScope.GLOBAL_ADMIN
         } else {
             AnalyticsScope.PERSONAL
         }
-    }.flatMapLatest { effectiveScope ->
-        val flow = if (effectiveScope == AnalyticsScope.GLOBAL_ADMIN) {
-            repository.observeGlobalAdminAnalytics()
+        StreamKey(scope = effectiveScope, window = window, tick = tick)
+    }.flatMapLatest { key ->
+        val flow = if (key.scope == AnalyticsScope.GLOBAL_ADMIN) {
+            repository.observeGlobalAdminAnalytics(key.window)
         } else {
-            repository.observePersonalAnalytics(userId)
+            repository.observePersonalAnalytics(userId, key.window)
         }
         flow
             .combine(MutableStateFlow(Unit)) { result, _ ->

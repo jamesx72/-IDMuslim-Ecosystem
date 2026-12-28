@@ -173,7 +173,7 @@ service cloud.firestore {
           && (!('source' in request.resource.data) ||
               (request.resource.data.source is string
                && request.resource.data.source.size() <= 100
-               && !(request.resource.data.source in ['CLOUD_FUNCTION_WEBHOOK_SYNC', 'CLOUD_FUNCTION_SUBSCRIPTION_SYNC', 'CLOUD_FUNCTION_SOS'])))
+               && !request.resource.data.source.matches('^CLOUD_FUNCTION_.*')))
           && ('timestamp' in request.resource.data)
           && request.resource.data.timestamp is number
           && request.resource.data.timestamp >= 0

@@ -204,6 +204,17 @@ data class AnalyticsDashboardUiState(
 
 object AnalyticsAggregator {
 
+    fun computeWindowBounds(
+        window: AnalyticsTimeWindow,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Long, Long> {
+        val buckets = buildEmptyBuckets(window, nowMillis, isFr = true, timeZone = timeZone)
+        val start = buckets.firstOrNull()?.startMillis ?: 0L
+        val end = buckets.lastOrNull()?.endMillis ?: nowMillis
+        return start to end
+    }
+
     fun coerceMillis(raw: Any?): Long {
         return when (raw) {
             is Number -> {

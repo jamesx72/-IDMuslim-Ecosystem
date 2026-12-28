@@ -221,4 +221,31 @@ class AnalyticsAggregatorTest {
             AnalyticsAggregator.classifyActivity("SCAN", "Certificat halal validé")
         )
     }
+
+    @Test
+    fun computeWindowBoundsMatchesComputedChartBuckets() {
+        AnalyticsTimeWindow.entries.forEach { window ->
+            val (start, end) = AnalyticsAggregator.computeWindowBounds(
+                window = window,
+                nowMillis = fixedNowMillis,
+                timeZone = utc
+            )
+            val state = AnalyticsAggregator.computeDashboardState(
+                raw = AnalyticsRawSnapshot(),
+                scope = AnalyticsScope.PERSONAL,
+                window = window,
+                requestedCurrency = "EUR",
+                isAdminEligible = false,
+                isLoading = false,
+                isLiveConnected = true,
+                errorMessage = null,
+                isFr = true,
+                nowMillis = fixedNowMillis,
+                timeZone = utc
+            )
+            assertEquals(state.buckets.first().startMillis, start)
+            assertEquals(state.buckets.last().endMillis, end)
+            assertTrue(start < end)
+        }
+    }
 }
