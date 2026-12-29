@@ -153,8 +153,9 @@ dependencies {
 }
 
 // Guard release bundling/packaging against AGP 9.1.1 NullPointerException when no signing config is
-// provided, resolve root-relative keystore paths safely, and preserve any externally injected signing
-// config (init script or -P/-D android.injected.signing.*). Leaves signingConfigs and buildTypes untouched.
+// provided or when key.password is omitted (PKCS12), resolve root-relative keystore paths safely,
+// and preserve externally injected signing configs (init script or -P/-D android.injected.signing.*).
+// Leaves signingConfigs and buildTypes untouched.
 gradle.taskGraph.whenReady {
   val releaseArtifactTasks = setOf(
     "assembleRelease",
@@ -174,6 +175,10 @@ gradle.taskGraph.whenReady {
   }
 
   if (requiresReleaseSigning) {
+    fun readGradleOrSysProp(name: String): String {
+      return (providers.gradleProperty(name).orNull ?: System.getProperty(name)).orEmpty()
+    }
+
     fun resolveKeystoreFile(rawPath: String): java.io.File {
       val moduleFile = file(rawPath)
       if (moduleFile.isFile) return moduleFile
@@ -194,40 +199,110 @@ gradle.taskGraph.whenReady {
       val fromBundle = allTasks
         .filterIsInstance<com.android.build.gradle.internal.tasks.FinalizeBundleTask>()
         .filter { it.project == project && it.name == "signReleaseBundle" }
-        .any { isCompleteSigningData(it.signingConfigData?.signingConfigData?.orNull) }
+        .any { task ->
+          runCatching {
+            isCompleteSigningData(task.signingConfigData?.signingConfigData?.orNull)
+          }.getOrDefault(false)
+        }
       if (fromBundle) return true
       return allTasks
         .filterIsInstance<com.android.build.gradle.internal.tasks.ValidateSigningTask>()
         .filter { it.project == project && it.name == "validateSigningRelease" }
-        .any { isCompleteSigningData(it.signingConfigData.orNull) }
+        .any { task ->
+          runCatching {
+            isCompleteSigningData(task.signingConfigData.orNull)
+          }.getOrDefault(false)
+        }
     }
 
-    fun patchRelativeBundleKeystore(rawPath: String) {
-      val resolved = resolveKeystoreFile(rawPath)
-      if (!resolved.isFile) return
+    fun buildPatchedData(
+      taskName: String,
+      currentData: com.android.build.gradle.internal.signing.SigningConfigData?,
+      rawPathOverride: String?,
+      overrideStorePassword: String?,
+      overrideKeyAlias: String?,
+      overrideKeyPassword: String?,
+      overrideStoreType: String?
+    ): com.android.build.gradle.internal.signing.SigningConfigData? {
+      val currentFile = currentData?.storeFile
+      val resolvedOverride = rawPathOverride?.takeIf { it.isNotEmpty() }?.let { resolveKeystoreFile(it) }
+      val resolvedCurrent = currentFile?.let { f ->
+        if (!f.isAbsolute || !f.isFile) resolveKeystoreFile(f.path) else f
+      }
+      val fixedFile = when {
+        resolvedOverride?.isFile == true -> resolvedOverride
+        resolvedCurrent?.isFile == true -> resolvedCurrent
+        else -> return null
+      }
+
+      val effectiveStorePwd = currentData?.storePassword?.takeIf { it.isNotEmpty() }
+        ?: overrideStorePassword?.takeIf { it.isNotEmpty() }
+      val effectiveKeyAlias = currentData?.keyAlias?.takeIf { it.isNotEmpty() }
+        ?: overrideKeyAlias?.takeIf { it.isNotEmpty() }
+      val rawKeyPwd = currentData?.keyPassword?.takeIf { it.isNotEmpty() }
+        ?: overrideKeyPassword?.takeIf { it.isNotEmpty() }
+      val needsKeyPwdFallback = rawKeyPwd.isNullOrEmpty() && !effectiveStorePwd.isNullOrEmpty()
+      val effectiveKeyPwd = if (needsKeyPwdFallback) effectiveStorePwd else rawKeyPwd
+      val effectiveStoreType = currentData?.storeType?.takeIf { it.isNotEmpty() }
+        ?: overrideStoreType?.takeIf { it.isNotEmpty() }
+
+      val pathChanged = currentFile == null ||
+        !currentFile.isAbsolute ||
+        !currentFile.isFile ||
+        currentFile.absolutePath != fixedFile.absolutePath
+      val fieldsChanged = currentData == null ||
+        currentData.storePassword != effectiveStorePwd ||
+        currentData.keyAlias != effectiveKeyAlias ||
+        currentData.keyPassword != effectiveKeyPwd ||
+        currentData.storeType != effectiveStoreType
+
+      if (!pathChanged && !fieldsChanged) return null
+
+      if (pathChanged) {
+        logger.lifecycle(
+          "Resolved keystore path '${rawPathOverride ?: currentFile?.path}' to '${fixedFile.absolutePath}' for $taskName."
+        )
+      }
+      if (needsKeyPwdFallback) {
+        logger.lifecycle("Defaulted omitted keyPassword to storePassword (PKCS12) for $taskName.")
+      }
+
+      val name = currentData?.name ?: "release"
+      return com.android.build.gradle.internal.signing.SigningConfigData(
+        name,
+        effectiveStoreType,
+        fixedFile,
+        effectiveStorePwd,
+        effectiveKeyAlias,
+        effectiveKeyPwd
+      )
+    }
+
+    fun patchSigningTasks(
+      rawPathOverride: String?,
+      overrideStorePassword: String?,
+      overrideKeyAlias: String?,
+      overrideKeyPassword: String?,
+      overrideStoreType: String?
+    ) {
       allTasks
         .filterIsInstance<com.android.build.gradle.internal.tasks.ValidateSigningTask>()
         .filter { it.project == project && it.name == "validateSigningRelease" }
         .forEach { task ->
           runCatching {
-            val currentData = task.signingConfigData.orNull ?: return@runCatching
-            val currentFile = currentData.storeFile ?: return@runCatching
-            if (!currentFile.isAbsolute || !currentFile.isFile) {
-              val fixedData = currentData.copy(
-                currentData.name,
-                currentData.storeType,
-                resolved,
-                currentData.storePassword,
-                currentData.keyAlias,
-                currentData.keyPassword
-              )
-              task.signingConfigData.set(fixedData)
-              logger.lifecycle(
-                "Resolved relative keystore path '$rawPath' to '${resolved.absolutePath}' for ${task.name}."
-              )
-            }
+            val currentData = task.signingConfigData.orNull
+            val fixedData = buildPatchedData(
+              task.name,
+              currentData,
+              rawPathOverride,
+              overrideStorePassword,
+              overrideKeyAlias,
+              overrideKeyPassword,
+              overrideStoreType
+            ) ?: return@runCatching
+            task.signingConfigData.set(fixedData)
           }.onFailure { e ->
-            logger.warn("Unable to patch relative keystore path on ${task.name}: ${e.javaClass.simpleName}")
+            logger.warn("Unable to patch signing config on ${task.name}: ${e.javaClass.simpleName}")
           }
         }
       allTasks
@@ -235,33 +310,30 @@ gradle.taskGraph.whenReady {
         .filter { it.project == project && it.name == "signReleaseBundle" }
         .forEach { task ->
           runCatching {
-            val provider = task.signingConfigData ?: return@runCatching
-            val currentData = provider.signingConfigData.orNull ?: return@runCatching
-            val currentFile = currentData.storeFile ?: return@runCatching
-            if (!currentFile.isAbsolute || !currentFile.isFile) {
-              val fixedData = currentData.copy(
-                currentData.name,
-                currentData.storeType,
-                resolved,
-                currentData.storePassword,
-                currentData.keyAlias,
-                currentData.keyPassword
-              )
-              val fixedProvider = com.android.build.gradle.internal.signing.SigningConfigDataProvider(
-                providers.provider { fixedData },
-                files(resolved),
-                provider.signingConfigValidationResultDir
-              )
-              val field = com.android.build.gradle.internal.tasks.FinalizeBundleTask::class.java
-                .getDeclaredField("signingConfigData")
-              field.isAccessible = true
-              field.set(task, fixedProvider)
-              logger.lifecycle(
-                "Resolved relative keystore path '$rawPath' to '${resolved.absolutePath}' for ${task.name}."
-              )
-            }
+            val provider = task.signingConfigData
+            val currentData = provider?.signingConfigData?.orNull
+            val fixedData = buildPatchedData(
+              task.name,
+              currentData,
+              rawPathOverride,
+              overrideStorePassword,
+              overrideKeyAlias,
+              overrideKeyPassword,
+              overrideStoreType
+            ) ?: return@runCatching
+            val validationDir = provider?.signingConfigValidationResultDir
+              ?: layout.buildDirectory.dir("intermediates/validate_signing_config/release")
+            val fixedProvider = com.android.build.gradle.internal.signing.SigningConfigDataProvider(
+              providers.provider { fixedData },
+              files(fixedData.storeFile!!),
+              validationDir
+            )
+            val field = com.android.build.gradle.internal.tasks.FinalizeBundleTask::class.java
+              .getDeclaredField("signingConfigData")
+            field.isAccessible = true
+            field.set(task, fixedProvider)
           }.onFailure { e ->
-            logger.warn("Unable to patch relative keystore path on ${task.name}: ${e.javaClass.simpleName}")
+            logger.warn("Unable to patch signing config on ${task.name}: ${e.javaClass.simpleName}")
           }
         }
       allTasks
@@ -273,30 +345,26 @@ gradle.taskGraph.whenReady {
               .getDeclaredField("signingConfigData")
             field.isAccessible = true
             val provider = field.get(task) as? com.android.build.gradle.internal.signing.SigningConfigDataProvider
-              ?: return@runCatching
-            val currentData = provider.signingConfigData.orNull ?: return@runCatching
-            val currentFile = currentData.storeFile ?: return@runCatching
-            if (!currentFile.isAbsolute || !currentFile.isFile) {
-              val fixedData = currentData.copy(
-                currentData.name,
-                currentData.storeType,
-                resolved,
-                currentData.storePassword,
-                currentData.keyAlias,
-                currentData.keyPassword
-              )
-              val fixedProvider = com.android.build.gradle.internal.signing.SigningConfigDataProvider(
-                providers.provider { fixedData },
-                files(resolved),
-                provider.signingConfigValidationResultDir
-              )
-              field.set(task, fixedProvider)
-              logger.lifecycle(
-                "Resolved relative keystore path '$rawPath' to '${resolved.absolutePath}' for ${task.name}."
-              )
-            }
+            val currentData = provider?.signingConfigData?.orNull
+            val fixedData = buildPatchedData(
+              task.name,
+              currentData,
+              rawPathOverride,
+              overrideStorePassword,
+              overrideKeyAlias,
+              overrideKeyPassword,
+              overrideStoreType
+            ) ?: return@runCatching
+            val validationDir = provider?.signingConfigValidationResultDir
+              ?: layout.buildDirectory.dir("intermediates/validate_signing_config/release")
+            val fixedProvider = com.android.build.gradle.internal.signing.SigningConfigDataProvider(
+              providers.provider { fixedData },
+              files(fixedData.storeFile!!),
+              validationDir
+            )
+            field.set(task, fixedProvider)
           }.onFailure { e ->
-            logger.warn("Unable to patch relative keystore path on ${task.name}: ${e.javaClass.simpleName}")
+            logger.warn("Unable to patch signing config on ${task.name}: ${e.javaClass.simpleName}")
           }
         }
     }
@@ -306,32 +374,65 @@ gradle.taskGraph.whenReady {
     val keyPassword = System.getenv("KEY_PASSWORD").orEmpty()
     val keyAlias = System.getenv("KEY_ALIAS")?.trim().orEmpty()
 
-    val injectedStorePath = (
-      providers.gradleProperty("android.injected.signing.store.file").orNull
-        ?: System.getProperty("android.injected.signing.store.file")
-      )?.trim().orEmpty()
+    val injectedStorePath = readGradleOrSysProp("android.injected.signing.store.file").trim()
+    val injectedStorePassword = readGradleOrSysProp("android.injected.signing.store.password")
+    val injectedKeyAlias = readGradleOrSysProp("android.injected.signing.key.alias").trim()
+    val injectedKeyPassword = readGradleOrSysProp("android.injected.signing.key.password")
+    val injectedStoreType = readGradleOrSysProp("android.injected.signing.store.type").trim()
 
-    // 1. If a keystore path was supplied (via injected Gradle property or env var), resolve relative paths.
-    if (injectedStorePath.isNotEmpty()) {
-      patchRelativeBundleKeystore(injectedStorePath)
-    } else if (keystorePath.isNotEmpty()) {
-      patchRelativeBundleKeystore(keystorePath)
+    val hasInjectedSigning = listOf(
+      injectedStorePath,
+      injectedStorePassword,
+      injectedKeyAlias,
+      injectedKeyPassword
+    ).any { it.isNotEmpty() }
+
+    val hasAnyManualSigningEnv = listOf(keystorePath, storePassword, keyPassword, keyAlias)
+      .any { it.isNotEmpty() }
+
+    // 1. Patch relative keystore paths, missing injected fields, or omitted PKCS12 keyPassword
+    // across injected properties, manual env vars, and init-script signing configs.
+    if (hasInjectedSigning) {
+      patchSigningTasks(
+        injectedStorePath.takeIf { it.isNotEmpty() },
+        injectedStorePassword,
+        injectedKeyAlias,
+        injectedKeyPassword,
+        injectedStoreType
+      )
+    } else if (hasAnyManualSigningEnv) {
+      patchSigningTasks(
+        keystorePath.takeIf { it.isNotEmpty() },
+        storePassword,
+        keyAlias,
+        keyPassword,
+        null
+      )
+    } else {
+      patchSigningTasks(null, null, null, null, null)
     }
 
-    // 2. If the task already has a complete signing configuration (env, -P/-D, or external init script),
+    // 2. If the task now has a complete signing configuration (env, -P/-D, or external init script),
     // let AGP's native validateSigningRelease and signReleaseBundle handle validation and signing.
     if (hasTaskCompleteSigning()) {
       return@whenReady
     }
 
-    val hasInjectedSigning = injectedStorePath.isNotEmpty()
-    val hasAnyManualSigningEnv = listOf(keystorePath, storePassword, keyPassword, keyAlias)
-      .any { it.isNotEmpty() }
-
     if (hasInjectedSigning) {
-      logger.lifecycle(
-        "Proceeding with injected signing configuration ($injectedStorePath)."
-      )
+      val ksFile = if (injectedStorePath.isNotEmpty()) resolveKeystoreFile(injectedStorePath) else file(".")
+      val missing = mutableListOf<String>()
+      when {
+        injectedStorePath.isEmpty() -> missing.add("android.injected.signing.store.file (not set or blank)")
+        !ksFile.isFile -> missing.add("android.injected.signing.store.file (file not found: $injectedStorePath)")
+      }
+      if (injectedStorePassword.isEmpty()) missing.add("android.injected.signing.store.password (not set or blank)")
+      if (injectedKeyAlias.isEmpty()) missing.add("android.injected.signing.key.alias (not set or blank)")
+      if (missing.isNotEmpty()) {
+        throw GradleException(
+          "Release build aborted: incomplete injected signing configuration: ${missing.joinToString("; ")}."
+        )
+      }
+      logger.lifecycle("Proceeding with injected signing configuration ($injectedStorePath).")
       return@whenReady
     }
 
