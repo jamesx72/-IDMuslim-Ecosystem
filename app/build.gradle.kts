@@ -190,9 +190,9 @@ gradle.taskGraph.whenReady {
       if (data == null) return false
       val store = data.storeFile ?: return false
       return store.isFile &&
-        !data.storePassword.isNullOrEmpty() &&
-        !data.keyAlias.isNullOrEmpty() &&
-        !data.keyPassword.isNullOrEmpty()
+        !data.storePassword.isNullOrBlank() &&
+        !data.keyAlias.isNullOrBlank() &&
+        !data.keyPassword.isNullOrBlank()
     }
 
     fun hasTaskCompleteSigning(): Boolean {
@@ -235,16 +235,16 @@ gradle.taskGraph.whenReady {
         else -> return null
       }
 
-      val effectiveStorePwd = currentData?.storePassword?.takeIf { it.isNotEmpty() }
-        ?: overrideStorePassword?.takeIf { it.isNotEmpty() }
-      val effectiveKeyAlias = currentData?.keyAlias?.takeIf { it.isNotEmpty() }
-        ?: overrideKeyAlias?.takeIf { it.isNotEmpty() }
-      val rawKeyPwd = currentData?.keyPassword?.takeIf { it.isNotEmpty() }
-        ?: overrideKeyPassword?.takeIf { it.isNotEmpty() }
-      val needsKeyPwdFallback = rawKeyPwd.isNullOrEmpty() && !effectiveStorePwd.isNullOrEmpty()
+      val effectiveStorePwd = currentData?.storePassword?.takeIf { it.isNotBlank() }
+        ?: overrideStorePassword?.takeIf { it.isNotBlank() }
+      val effectiveKeyAlias = currentData?.keyAlias?.takeIf { it.isNotBlank() }
+        ?: overrideKeyAlias?.takeIf { it.isNotBlank() }
+      val rawKeyPwd = currentData?.keyPassword?.takeIf { it.isNotBlank() }
+        ?: overrideKeyPassword?.takeIf { it.isNotBlank() }
+      val needsKeyPwdFallback = rawKeyPwd.isNullOrBlank() && !effectiveStorePwd.isNullOrBlank()
       val effectiveKeyPwd = if (needsKeyPwdFallback) effectiveStorePwd else rawKeyPwd
-      val effectiveStoreType = currentData?.storeType?.takeIf { it.isNotEmpty() }
-        ?: overrideStoreType?.takeIf { it.isNotEmpty() }
+      val effectiveStoreType = currentData?.storeType?.takeIf { it.isNotBlank() }
+        ?: overrideStoreType?.takeIf { it.isNotBlank() }
 
       val pathChanged = currentFile == null ||
         !currentFile.isAbsolute ||
@@ -385,24 +385,24 @@ gradle.taskGraph.whenReady {
       injectedStorePassword,
       injectedKeyAlias,
       injectedKeyPassword
-    ).any { it.isNotEmpty() }
+    ).any { it.isNotBlank() }
 
     val hasAnyManualSigningEnv = listOf(keystorePath, storePassword, keyPassword, keyAlias)
-      .any { it.isNotEmpty() }
+      .any { it.isNotBlank() }
 
     // 1. Patch relative keystore paths, missing injected fields, or omitted PKCS12 keyPassword
     // across injected properties, manual env vars, and init-script signing configs.
     if (hasInjectedSigning) {
       patchSigningTasks(
-        injectedStorePath.takeIf { it.isNotEmpty() },
-        injectedStorePassword,
-        injectedKeyAlias,
-        injectedKeyPassword,
+        injectedStorePath.takeIf { it.isNotBlank() } ?: keystorePath.takeIf { it.isNotBlank() },
+        injectedStorePassword.takeIf { it.isNotBlank() } ?: storePassword,
+        injectedKeyAlias.takeIf { it.isNotBlank() } ?: keyAlias,
+        injectedKeyPassword.takeIf { it.isNotBlank() } ?: keyPassword,
         injectedStoreType
       )
     } else if (hasAnyManualSigningEnv) {
       patchSigningTasks(
-        keystorePath.takeIf { it.isNotEmpty() },
+        keystorePath.takeIf { it.isNotBlank() },
         storePassword,
         keyAlias,
         keyPassword,
@@ -419,20 +419,23 @@ gradle.taskGraph.whenReady {
     }
 
     if (hasInjectedSigning) {
-      val ksFile = if (injectedStorePath.isNotEmpty()) resolveKeystoreFile(injectedStorePath) else file(".")
+      val effectivePath = injectedStorePath.ifBlank { keystorePath }
+      val effectivePwd = injectedStorePassword.ifBlank { storePassword }
+      val effectiveAlias = injectedKeyAlias.ifBlank { keyAlias }
+      val ksFile = if (effectivePath.isNotBlank()) resolveKeystoreFile(effectivePath) else file(".")
       val missing = mutableListOf<String>()
       when {
-        injectedStorePath.isEmpty() -> missing.add("android.injected.signing.store.file (not set or blank)")
-        !ksFile.isFile -> missing.add("android.injected.signing.store.file (file not found: $injectedStorePath)")
+        effectivePath.isBlank() -> missing.add("android.injected.signing.store.file (not set or blank)")
+        !ksFile.isFile -> missing.add("android.injected.signing.store.file (file not found: $effectivePath)")
       }
-      if (injectedStorePassword.isEmpty()) missing.add("android.injected.signing.store.password (not set or blank)")
-      if (injectedKeyAlias.isEmpty()) missing.add("android.injected.signing.key.alias (not set or blank)")
+      if (effectivePwd.isBlank()) missing.add("android.injected.signing.store.password (not set or blank)")
+      if (effectiveAlias.isBlank()) missing.add("android.injected.signing.key.alias (not set or blank)")
       if (missing.isNotEmpty()) {
         throw GradleException(
           "Release build aborted: incomplete injected signing configuration: ${missing.joinToString("; ")}."
         )
       }
-      logger.lifecycle("Proceeding with injected signing configuration ($injectedStorePath).")
+      logger.lifecycle("Proceeding with injected signing configuration ($effectivePath).")
       return@whenReady
     }
 
@@ -468,9 +471,9 @@ gradle.taskGraph.whenReady {
       keystorePath.isEmpty() -> missing.add("KEYSTORE_PATH (not set or blank)")
       !ksFile.isFile -> missing.add("KEYSTORE_PATH (file not found or not a regular file: $keystorePath)")
     }
-    if (storePassword.isEmpty()) missing.add("STORE_PASSWORD (not set or blank)")
-    if (keyPassword.isEmpty()) missing.add("KEY_PASSWORD (not set or blank)")
-    if (keyAlias.isEmpty()) missing.add("KEY_ALIAS (not set or blank)")
+    if (storePassword.isBlank()) missing.add("STORE_PASSWORD (not set or blank)")
+    if (keyPassword.isBlank()) missing.add("KEY_PASSWORD (not set or blank)")
+    if (keyAlias.isBlank()) missing.add("KEY_ALIAS (not set or blank)")
 
     if (missing.isNotEmpty()) {
       throw GradleException(
