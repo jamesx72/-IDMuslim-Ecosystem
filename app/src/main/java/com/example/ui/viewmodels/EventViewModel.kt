@@ -1008,8 +1008,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val docId = if (user != null) {
             val logRef = db.collection("users").document(user.uid)
                 .collection("activity_logs").document()
-            val payload = hashMapOf(
+            val payload = hashMapOf<String, Any>(
                 "timestamp" to ts,
+                "serverTimestamp" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
                 "actionType" to safeAction,
                 "description" to safeDescription,
                 "location" to safeLocation
@@ -1055,8 +1056,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
-                val data = hashMapOf(
+                val data = hashMapOf<String, Any>(
                     "timestamp" to ts,
+                    "serverTimestamp" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
                     "actionType" to safeAction,
                     "description" to safeDescription,
                     "location" to safeLocation
@@ -1900,7 +1902,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             "url" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
                             "storagePath" to storagePath,
                             "mimeType" to resolvedMime,
-                            "uploadedAt" to timestamp
+                            "uploadedAt" to timestamp,
+                            "serverUploadedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
                         )
                         val db = FirebaseHelper.getFirestore(getApplication())
                         val docRef = db.collection("users").document(user.uid)

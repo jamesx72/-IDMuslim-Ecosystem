@@ -59,7 +59,7 @@ object WalletVaultKeyManager {
     }
 
     /**
-     * Returns a fresh UTF-8 byte array copy suitable for [net.sqlcipher.database.SupportFactory].
+     * Returns a fresh UTF-8 byte array copy suitable for [net.zetetic.database.sqlcipher.SupportOpenHelperFactory].
      */
     fun getPassphraseBytes(context: Context): ByteArray {
         return getPassphraseHex(context).toByteArray(Charsets.UTF_8)

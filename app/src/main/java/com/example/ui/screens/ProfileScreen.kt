@@ -414,7 +414,8 @@ fun ProfileScreen(
                     decoder.isMutableRequired = true
                 }
             } else {
-                android.provider.MediaStore.Images.Media.getBitmap(resolver, uri)
+                resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                    ?: throw IllegalStateException("Unable to decode image stream")
             }
             
             // 3. Rotate bitmap if required based on EXIF
@@ -3962,7 +3963,7 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                             }
                             
                             Spacer(modifier = Modifier.height(14.dp))
-                            Divider()
+                            HorizontalDivider()
                             Spacer(modifier = Modifier.height(14.dp))
                             
                             // Visual checkboxes representing uploaded statuses

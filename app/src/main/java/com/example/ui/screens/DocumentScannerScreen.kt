@@ -45,7 +45,7 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -412,7 +412,7 @@ fun DocumentScannerScreen(
                                 modifier = Modifier.testTag("doc_scanner_rotate_button")
                             ) {
                                 Icon(
-                                    Icons.Default.RotateRight,
+                                    Icons.AutoMirrored.Filled.RotateRight,
                                     contentDescription = "Pivoter de 90°",
                                     tint = MaterialTheme.colorScheme.primary
                                 )

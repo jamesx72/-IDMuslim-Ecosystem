@@ -101,8 +101,9 @@ fun WalletDocumentFormDialog(
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     }
                 } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        android.graphics.BitmapFactory.decodeStream(stream)
+                    } ?: throw IllegalStateException("Unable to decode image stream")
                 }
                 val maxDim = 900
                 val ratio = minOf(maxDim.toFloat() / rawBitmap.width, maxDim.toFloat() / rawBitmap.height, 1f)

@@ -59,7 +59,7 @@ fun NotificationsDialog(
                     }
                 }
 
-                Divider()
+                HorizontalDivider()
 
                 if (notifications.isEmpty()) {
                     Box(

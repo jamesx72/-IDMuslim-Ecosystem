@@ -51,7 +51,7 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 adhan = "1.2.1"
 pdfboxAndroid = "2.0.27.0"
-sqlcipher = "4.5.4"
+sqlcipher = "4.22.0"
 sqliteKtx = "2.5.0"
 playServicesPay = "16.1.0"
 
@@ -124,7 +124,7 @@ androidx-credentials-play-services = { group = "androidx.credentials", name = "c
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 adhan = { group = "com.batoulapps.adhan", name = "adhan", version.ref = "adhan" }
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
-sqlcipher = { group = "net.zetetic", name = "android-database-sqlcipher", version.ref = "sqlcipher" }
+sqlcipher = { group = "net.zetetic", name = "sqlcipher-android", version.ref = "sqlcipher" }
 androidx-sqlite-ktx = { group = "androidx.sqlite", name = "sqlite-ktx", version.ref = "sqliteKtx" }
 play-services-pay = { group = "com.google.android.gms", name = "play-services-pay", version.ref = "playServicesPay" }
 

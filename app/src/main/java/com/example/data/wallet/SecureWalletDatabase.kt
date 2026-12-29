@@ -6,9 +6,9 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.example.security.WalletVaultKeyManager
-import net.sqlcipher.database.SQLiteDatabase
-import net.sqlcipher.database.SQLiteDatabaseHook
-import net.sqlcipher.database.SupportFactory
+import net.zetetic.database.sqlcipher.SQLiteConnection
+import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.io.File
 import java.io.FileInputStream
 
@@ -77,22 +77,22 @@ abstract class SecureWalletDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_1_2)
 
             try {
-                SQLiteDatabase.loadLibs(appContext)
+                System.loadLibrary("sqlcipher")
                 val passphraseBytes = WalletVaultKeyManager.getPassphraseBytes(appContext)
                 val hook = object : SQLiteDatabaseHook {
-                    override fun preKey(database: SQLiteDatabase?) {
+                    override fun preKey(connection: SQLiteConnection) {
                         // Default SQLCipher 4 KDF & page parameters
                     }
 
-                    override fun postKey(database: SQLiteDatabase?) {
+                    override fun postKey(connection: SQLiteConnection) {
                         try {
-                            database?.rawExecSQL("PRAGMA cipher_memory_security = ON;")
+                            connection.execute("PRAGMA cipher_memory_security = ON;", null, null)
                         } catch (e: Throwable) {
                             Log.w(TAG, "cipher_memory_security pragma skipped (${e.javaClass.simpleName})")
                         }
                     }
                 }
-                val factory = SupportFactory(passphraseBytes, hook, true)
+                val factory = SupportOpenHelperFactory(passphraseBytes, hook, true)
                 builder.openHelperFactory(factory)
                 sqlCipherActiveOnRuntime = true
             } catch (t: Throwable) {
@@ -175,7 +175,7 @@ abstract class SecureWalletDatabase : RoomDatabase() {
 
             return SqlCipherVaultTelemetry(
                 isSqlCipherActive = effectiveSqlCipher,
-                cipherVersion = cipherVersion.ifBlank { if (effectiveSqlCipher) "4.5.4 Community" else "JVM Test Mode" },
+                cipherVersion = cipherVersion.ifBlank { if (effectiveSqlCipher) "4.22.0 Community" else "JVM Test Mode" },
                 cipherAlgorithm = "AES-256-CBC • HMAC-SHA512 • PBKDF2",
                 kdfIterations = kdfIter,
                 pageSize = pageSize,

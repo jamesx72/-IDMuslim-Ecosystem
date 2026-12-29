@@ -177,7 +177,7 @@ service cloud.firestore {
         allow create: if isAdmin() || (
           isOwner(userId)
           && request.resource.data.keys().hasOnly([
-            'timestamp', 'actionType', 'description', 'action', 'details', 'location', 'status', 'source'
+            'timestamp', 'serverTimestamp', 'actionType', 'description', 'action', 'details', 'location', 'status', 'source'
           ])
           && (!('source' in request.resource.data) ||
               (request.resource.data.source is string
@@ -186,6 +186,10 @@ service cloud.firestore {
           && ('timestamp' in request.resource.data)
           && request.resource.data.timestamp is number
           && request.resource.data.timestamp >= 0
+          && request.resource.data.timestamp <= request.time.toMillis() + 300000
+          && (!('serverTimestamp' in request.resource.data)
+              || (request.resource.data.serverTimestamp is timestamp
+                  && request.resource.data.serverTimestamp <= request.time))
           && (!('actionType' in request.resource.data)
               || (request.resource.data.actionType is string
                   && request.resource.data.actionType.size() <= 100
@@ -432,7 +436,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly([
             'name', 'url', 'storagePath', 'docType', 'mimeType', 'eccAlgorithm',
             'eccFingerprint', 'sha256PlaintextHex', 'sha256CiphertextHex',
-            'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt'
+            'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt', 'serverUploadedAt'
           ])
           && validOptionalString(request.resource.data, 'name', 512)
           && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'url', 4096)
@@ -456,6 +460,10 @@ service cloud.firestore {
           && ('uploadedAt' in request.resource.data)
           && request.resource.data.uploadedAt is number
           && request.resource.data.uploadedAt >= 0
+          && request.resource.data.uploadedAt <= request.time.toMillis() + 300000
+          && (!('serverUploadedAt' in request.resource.data)
+              || (request.resource.data.serverUploadedAt is timestamp
+                  && request.resource.data.serverUploadedAt <= request.time))
           && (!('mimeType' in request.resource.data) ||
               (request.resource.data.mimeType is string &&
                (request.resource.data.mimeType == 'application/pdf' ||
@@ -464,9 +472,11 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly([
             'name', 'url', 'storagePath', 'docType', 'mimeType', 'eccAlgorithm',
             'eccFingerprint', 'sha256PlaintextHex', 'sha256CiphertextHex',
-            'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt'
+            'ecdsaSignatureBase64', 'encryptedSizeBytes', 'status', 'uploadedAt', 'serverUploadedAt'
           ])
           && (!('storagePath' in resource.data) || request.resource.data.storagePath == resource.data.storagePath)
+          && (!('uploadedAt' in resource.data) || request.resource.data.uploadedAt == resource.data.uploadedAt)
+          && (!('serverUploadedAt' in resource.data) || request.resource.data.serverUploadedAt == resource.data.serverUploadedAt)
           && validOptionalString(request.resource.data, 'name', 512)
           && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'url', 4096)
           && (!('storagePath' in request.resource.data) ||
@@ -489,6 +499,10 @@ service cloud.firestore {
           && ('uploadedAt' in request.resource.data)
           && request.resource.data.uploadedAt is number
           && request.resource.data.uploadedAt >= 0
+          && request.resource.data.uploadedAt <= request.time.toMillis() + 300000
+          && (!('serverUploadedAt' in request.resource.data)
+              || (request.resource.data.serverUploadedAt is timestamp
+                  && request.resource.data.serverUploadedAt <= request.time))
           && (!('mimeType' in request.resource.data) ||
               (request.resource.data.mimeType is string &&
                (request.resource.data.mimeType == 'application/pdf' ||

@@ -121,7 +121,8 @@ fun EditProfileScreen(
                             }
                         }
                     } else {
-                        android.provider.MediaStore.Images.Media.getBitmap(resolver, uri)
+                        resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                            ?: throw IllegalStateException("Unable to decode image stream")
                     }
 
                     val matrix = android.graphics.Matrix()

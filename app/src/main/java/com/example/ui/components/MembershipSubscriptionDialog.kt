@@ -581,7 +581,7 @@ fun MembershipSubscriptionDialog(
                                         }
                                     }
 
-                                    Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
 
                                     // Payment Method Form Details
                                     when (selectedPaymentMethod) {
@@ -1479,7 +1479,7 @@ fun CryptoPaymentConfigForm(
                     }
                 }
 
-                Divider(color = Color(0xFFF59E0B).copy(alpha = 0.3f))
+                HorizontalDivider(color = Color(0xFFF59E0B).copy(alpha = 0.3f))
 
                 Text("ADRESSE DE DÉPÔT SÉCURISÉE", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color(0xFF92400E))
                 Row(
@@ -1617,7 +1617,7 @@ fun CurrentSubscriptionStatusCard(
                     }
                 }
 
-                Divider(color = Color.White.copy(alpha = 0.2f), thickness = 0.8.dp)
+                HorizontalDivider(color = Color.White.copy(alpha = 0.2f), thickness = 0.8.dp)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

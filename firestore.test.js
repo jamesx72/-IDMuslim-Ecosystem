@@ -1,0 +1,391 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+const ADMIN_UID = "admin_789";
+const MOD_UID = "mod_101";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+// --- 1. Unauthenticated Access & Public Catalogs ---
+
+test("Unauthenticated user: denied user records, allowed public mosques/events reads", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("mosques").doc("m1").set({ name: "Grand Mosque" });
+    await db.collection("events").doc("e1").set({ title: "Community Dinner" });
+    await db.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      fullName: "Alice",
+      createdAt: Date.now() - 10000,
+    });
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertSucceeds(unauthDb.collection("mosques").doc("m1").get());
+  await assertSucceeds(unauthDb.collection("events").doc("e1").get());
+
+  await assertFails(unauthDb.collection("mosques").doc("m2").set({ name: "Fake" }));
+  await assertFails(unauthDb.collection("events").doc("e2").set({ title: "Fake" }));
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("documents").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("activity_logs").get()
+  );
+});
+
+// --- 2. Cross-User Isolation & Protected User Profile Fields ---
+
+test("Users: cross-user isolation across profile and private subcollections", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const userRef = db.collection("users").doc(BOB_UID);
+    await userRef.set({ uid: BOB_UID, fullName: "Bob", createdAt: Date.now() - 5000 });
+    await userRef.collection("documents").doc("d1").set({
+      name: "Bob ID",
+      uploadedAt: Date.now() - 5000,
+    });
+    await userRef.collection("activity_logs").doc("l1").set({
+      action: "LOGIN",
+      timestamp: Date.now() - 5000,
+    });
+    await userRef.collection("private_profile").doc("identity").set({ dob: "ENC::abc" });
+    await userRef.collection("settings").doc("privacy").set({ showEmail: false });
+    await userRef.collection("payout_settings").doc("default").set({ defaultCurrency: "EUR" });
+    await userRef.collection("received_payments").doc("rp1").set({ amount: 50, currency: "EUR" });
+    await userRef.collection("family_members").doc("fm1").set({ fullName: "Child", createdAt: Date.now() - 5000 });
+    await userRef.collection("room_backups").doc("latest").set({ encryptedJsonBlob: "ENC::xyz" });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobRef = aliceDb.collection("users").doc(BOB_UID);
+
+  await assertFails(bobRef.get());
+  await assertFails(bobRef.update({ fullName: "Hijacked" }));
+  await assertFails(bobRef.collection("documents").doc("d1").get());
+  await assertFails(bobRef.collection("activity_logs").doc("l1").get());
+  await assertFails(bobRef.collection("private_profile").doc("identity").get());
+  await assertFails(bobRef.collection("settings").doc("privacy").get());
+  await assertFails(bobRef.collection("payout_settings").doc("default").get());
+  await assertFails(bobRef.collection("received_payments").doc("rp1").get());
+  await assertFails(bobRef.collection("family_members").doc("fm1").get());
+  await assertFails(bobRef.collection("room_backups").doc("latest").get());
+});
+
+test("Users: owner cannot escalate role, isAdmin, membershipTier, or walletBalance", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com" })
+    .firestore();
+  const aliceRef = aliceDb.collection("users").doc(ALICE_UID);
+
+  await assertSucceeds(
+    aliceRef.set({
+      uid: ALICE_UID,
+      fullName: "Alice",
+      email: "alice@example.com",
+      community: "Paris",
+      createdAt: Date.now() - 5000,
+      updatedAt: Date.now() - 5000,
+    })
+  );
+
+  await assertFails(aliceRef.update({ role: "ADMIN" }));
+  await assertFails(aliceRef.update({ isAdmin: true }));
+  await assertFails(aliceRef.update({ membershipTier: "PATRON" }));
+  await assertFails(aliceRef.update({ walletBalance: 999999 }));
+  await assertFails(aliceRef.delete());
+
+  await assertSucceeds(
+    aliceRef.update({
+      fullName: "Alice M.",
+      updatedAt: Date.now() - 1000,
+    })
+  );
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { role: "ADMIN" }).firestore();
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).get());
+});
+
+// --- 3. Activity Logs: Server Timestamp & Anti-Spoofing ---
+
+test("activity_logs: valid Kotlin payload succeeds; spoofed source/action and future timestamps fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const logsRef = aliceDb.collection("users").doc(ALICE_UID).collection("activity_logs");
+  const now = Date.now();
+
+  await assertSucceeds(
+    logsRef.doc("log_valid").set({
+      action: "DOCUMENT_UPLOAD",
+      actionType: "VAULT_SYNC",
+      details: "Encrypted passport synced",
+      description: "Encrypted passport synced",
+      status: "SUCCESS",
+      source: "ANDROID_CLIENT",
+      timestamp: now - 1000,
+      serverTimestamp: new Date(now - 1000),
+    })
+  );
+
+  await assertFails(
+    logsRef.doc("log_spoof_src").set({
+      action: "PAYMENT_CONFIRMED",
+      source: "CLOUD_FUNCTION_STRIPE",
+      timestamp: now - 1000,
+    })
+  );
+  await assertFails(
+    logsRef.doc("log_spoof_action").set({
+      action: "ADMIN_REVOKE_CARD",
+      timestamp: now - 1000,
+    })
+  );
+  await assertFails(
+    logsRef.doc("log_spoof_action_type").set({
+      actionType: "ADMIN_OVERRIDE",
+      timestamp: now - 1000,
+    })
+  );
+  await assertFails(
+    logsRef.doc("log_future_ms").set({
+      action: "LOGIN",
+      timestamp: now + 600000,
+    })
+  );
+  await assertFails(
+    logsRef.doc("log_future_ts").set({
+      action: "LOGIN",
+      timestamp: now - 1000,
+      serverTimestamp: new Date(now + 60000),
+    })
+  );
+  await assertFails(logsRef.doc("log_valid").update({ status: "TAMPERED" }));
+  await assertFails(logsRef.doc("log_valid").delete());
+});
+
+// --- 4. Documents: Server Timestamp & Immutable uploadedAt/serverUploadedAt/storagePath ---
+
+test("documents: valid create/update succeed; future timestamps and immutable field mutation fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const docsRef = aliceDb.collection("users").doc(ALICE_UID).collection("documents");
+  const now = Date.now();
+  const initialUploadedAt = now - 10000;
+  const initialServerTs = new Date(now - 10000);
+  const validStoragePath = `encrypted_documents/${ALICE_UID}/passport_01.enc`;
+
+  await assertSucceeds(
+    docsRef.doc("doc_1").set({
+      name: "Passport.pdf",
+      url: "https://storage.googleapis.com/bucket/passport_01.enc",
+      storagePath: validStoragePath,
+      docType: "PASSPORT",
+      mimeType: "application/pdf",
+      eccAlgorithm: "ECDH-P256",
+      encryptedSizeBytes: 2048,
+      status: "ENCRYPTED",
+      uploadedAt: initialUploadedAt,
+      serverUploadedAt: initialServerTs,
+    })
+  );
+
+  await assertFails(
+    docsRef.doc("doc_future").set({
+      name: "Future.pdf",
+      uploadedAt: now + 600000,
+    })
+  );
+  await assertFails(
+    docsRef.doc("doc_bad_path").set({
+      name: "Traversal.pdf",
+      storagePath: `encrypted_documents/${BOB_UID}/secret.enc`,
+      uploadedAt: now - 1000,
+    })
+  );
+
+  await assertSucceeds(
+    docsRef.doc("doc_1").update({
+      name: "Passport (Renewed).pdf",
+      status: "VERIFIED",
+      uploadedAt: initialUploadedAt,
+      serverUploadedAt: initialServerTs,
+      storagePath: validStoragePath,
+    })
+  );
+
+  await assertFails(
+    docsRef.doc("doc_1").update({
+      uploadedAt: now - 1000,
+    })
+  );
+  await assertFails(
+    docsRef.doc("doc_1").update({
+      serverUploadedAt: new Date(now - 1000),
+    })
+  );
+  await assertFails(
+    docsRef.doc("doc_1").update({
+      storagePath: `encrypted_documents/${ALICE_UID}/other.enc`,
+    })
+  );
+});
+
+// --- 5. Server-Only Collections Deny Client Writes ---
+
+test("Server-written collections deny all client writes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceUserRef = aliceDb.collection("users").doc(ALICE_UID);
+
+  await assertFails(
+    aliceUserRef.collection("payments").doc("p1").set({ amount: 100 })
+  );
+  await assertFails(
+    aliceUserRef.collection("subscriptions").doc("s1").set({ status: "ACTIVE" })
+  );
+  await assertFails(
+    aliceUserRef.collection("waqf_donations").doc("w1").set({ amount: 50 })
+  );
+  await assertFails(
+    aliceDb.collection("stripe_events").doc("evt_1").set({ type: "paid" })
+  );
+  await assertFails(
+    aliceDb.collection("tickets").doc("t1").set({ userId: ALICE_UID })
+  );
+  await assertFails(
+    aliceDb.collection("rate_limits").doc("k1").set({ count: 0 })
+  );
+  await assertFails(aliceDb.collection("rate_limits").doc("k1").get());
+});
+
+// --- 6. Verification Requests, Emergency Declarations, Payment Intents ---
+
+test("verification_requests: owner can create PENDING only; cannot self-approve", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { role: "ADMIN" }).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("verification_requests").doc("req_1").set({
+      userId: ALICE_UID,
+      status: "PENDING",
+      documentUrl: "https://storage.googleapis.com/bucket/id.enc",
+      createdAt: Date.now() - 1000,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("verification_requests").doc("req_2").set({
+      userId: ALICE_UID,
+      status: "APPROVED",
+      createdAt: Date.now() - 1000,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("verification_requests").doc("req_1").update({ status: "APPROVED" })
+  );
+  await assertSucceeds(
+    adminDb.collection("verification_requests").doc("req_1").update({ status: "APPROVED" })
+  );
+});
+
+test("emergency_declarations: owner and moderator read; bounded coords enforced", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const modDb = testEnv.authenticatedContext(MOD_UID, { role: "MODERATOR" }).firestore();
+
+  await assertFails(
+    aliceDb.collection("emergency_declarations").doc("em_bad").set({
+      userId: ALICE_UID,
+      status: "ACTIVE",
+      latitude: 120,
+      longitude: 2.35,
+      createdAt: Date.now() - 1000,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("emergency_declarations").doc("em_1").set({
+      userId: ALICE_UID,
+      status: "ACTIVE",
+      latitude: 48.8566,
+      longitude: 2.3522,
+      accuracyMeters: 15,
+      includeMedicalInfo: false,
+      createdAt: Date.now() - 1000,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("emergency_declarations").doc("em_1").get());
+  await assertSucceeds(modDb.collection("emergency_declarations").doc("em_1").get());
+  await assertFails(bobDb.collection("emergency_declarations").doc("em_1").get());
+});
+
+test("payment_intents: client cannot create; owner may only transition PENDING to CANCELED", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("payment_intents").doc("pi_1").set({
+      userId: ALICE_UID,
+      status: "PENDING",
+      amount: 1000,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertFails(
+    aliceDb.collection("payment_intents").doc("pi_new").set({
+      userId: ALICE_UID,
+      status: "PENDING",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("payment_intents").doc("pi_1").update({ status: "SUCCEEDED" })
+  );
+  await assertFails(
+    bobDb.collection("payment_intents").doc("pi_1").update({ status: "CANCELED" })
+  );
+  await assertFails(
+    aliceDb.collection("payment_intents").doc("pi_1").update({
+      status: "CANCELED",
+      canceledAt: new Date(Date.now() + 60000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("payment_intents").doc("pi_1").update({
+      status: "CANCELED",
+      canceledAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});

@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -341,7 +341,7 @@ fun WaqfSubscriptionsVicoChartCard(
 
         if (!hasData) {
             AnalyticsChartEmptyState(
-                icon = Icons.Default.ShowChart,
+                icon = Icons.AutoMirrored.Filled.ShowChart,
                 accentColor = goldColor,
                 title = if (isFr) "Aucune contribution Waqf sur la période" else "No Waqf contributions yet",
                 subtitle = if (isFr) {

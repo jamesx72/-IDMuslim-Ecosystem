@@ -10,9 +10,9 @@ import com.example.data.tasbih.DhikrEntity
 import com.example.data.tasbih.TasbihDao
 import com.example.data.tasbih.TasbihDailyLogEntity
 import com.example.security.DatabaseKeyManager
-import net.sqlcipher.database.SQLiteDatabase
-import net.sqlcipher.database.SQLiteDatabaseHook
-import net.sqlcipher.database.SupportFactory
+import net.zetetic.database.sqlcipher.SQLiteConnection
+import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [
@@ -86,20 +86,20 @@ abstract class AppDatabase : RoomDatabase() {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
                     val appContext = context.applicationContext
-                    SQLiteDatabase.loadLibs(appContext)
+                    System.loadLibrary("sqlcipher")
                     val passphrase = DatabaseKeyManager.getPassphrase(appContext)
                     val hook = object : SQLiteDatabaseHook {
-                        override fun preKey(database: SQLiteDatabase?) {}
-                        override fun postKey(database: SQLiteDatabase?) {
+                        override fun preKey(connection: SQLiteConnection) {}
+                        override fun postKey(connection: SQLiteConnection) {
                             try {
-                                database?.rawExecSQL("PRAGMA cipher_memory_security = ON;")
+                                connection.execute("PRAGMA cipher_memory_security = ON;", null, null)
                             } catch (_: Throwable) {
                             }
                         }
                     }
-                    // Let SupportFactory clear the passphrase after the first open; zeroing it
+                    // Let SupportOpenHelperFactory clear the passphrase after the first open; zeroing it
                     // immediately here wipes the array before Room calls getWritableDatabase().
-                    val factory = SupportFactory(passphrase, hook, true)
+                    val factory = SupportOpenHelperFactory(passphrase, hook, true)
 
                     Room.databaseBuilder(
                         appContext,

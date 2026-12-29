@@ -19,9 +19,9 @@
 
 # Room & SQLCipher
 -keep class * extends androidx.room.RoomDatabase { *; }
--keep class net.sqlcipher.** { *; }
--keep class net.sqlcipher.database.** { *; }
--dontwarn net.sqlcipher.**
+-keep class net.zetetic.database.** { *; }
+-keep class net.zetetic.database.sqlcipher.** { *; }
+-dontwarn net.zetetic.database.**
 
 # Moshi / Retrofit / OkHttp
 -keepclassmembers class * {

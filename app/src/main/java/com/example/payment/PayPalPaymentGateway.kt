@@ -462,6 +462,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     "status" to "SERVER_CAPTURED",
                     "details" to "Paiement PayPal capturé et vérifié côté serveur ($serverTier • $serverCycle • $serverCurrency).",
                     "timestamp" to now,
+                    "serverTimestamp" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
                     "source" to "PAYPAL_CHECKOUT_GATEWAY"
                 )
                 val safeCaptureDocId = "paypal_${serverCaptureId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80)}"

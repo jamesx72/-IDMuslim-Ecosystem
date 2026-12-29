@@ -990,7 +990,8 @@ test("V4 Audit: strict release signing, no BAA prefix heuristic, out-of-order we
   assert.equal(gradle.includes("my-upload-key.jks"), false);
   assert.equal(gradle.includes('keyAlias = "upload"'), false);
   assert.ok(gradle.includes('System.getenv("KEY_ALIAS")'));
-  assert.ok(gradle.includes('isKeyEntry(keyAlias)'));
+  assert.ok(gradle.includes('isCompleteSigningData'));
+  assert.ok(gradle.includes('Release build aborted: missing or incomplete signing configuration'));
   assert.ok(gradle.includes("isMinifyEnabled = true"));
   assert.ok(gradle.includes("abortOnError = true"));
 

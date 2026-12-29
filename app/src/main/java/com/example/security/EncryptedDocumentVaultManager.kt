@@ -10,6 +10,7 @@ import com.example.data.wallet.encryptedFields
 import com.example.utils.FirebaseHelper
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
@@ -271,6 +272,7 @@ object EncryptedDocumentVaultManager {
                     logRef,
                     mapOf(
                         "timestamp" to System.currentTimeMillis(),
+                        "serverTimestamp" to FieldValue.serverTimestamp(),
                         "actionType" to "VAULT_DOCUMENT_DELETED",
                         "description" to "Deleted encrypted vault document metadata.",
                         "status" to "SUCCESS"
@@ -397,7 +399,8 @@ object EncryptedDocumentVaultManager {
                 "ecdsaSignatureBase64" to entity.ecdsaSignatureBase64,
                 "encryptedSizeBytes" to entity.encryptedSizeBytes,
                 "status" to "SYNCED_CLOUD",
-                "uploadedAt" to now
+                "uploadedAt" to now,
+                "serverUploadedAt" to FieldValue.serverTimestamp()
             )
 
             val db = FirebaseHelper.getFirestore()
@@ -410,6 +413,7 @@ object EncryptedDocumentVaultManager {
                 logRef,
                 mapOf(
                     "timestamp" to now,
+                    "serverTimestamp" to FieldValue.serverTimestamp(),
                     "actionType" to "VAULT_DOCUMENT_SYNCED",
                     "description" to "Synced encrypted vault document metadata.",
                     "status" to "SUCCESS"

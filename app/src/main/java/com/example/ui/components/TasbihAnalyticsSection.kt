@@ -12,7 +12,7 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -199,7 +199,7 @@ fun TasbihAnalyticsSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             TasbihKpiCard(
-                icon = Icons.Default.TrendingUp,
+                icon = Icons.AutoMirrored.Filled.TrendingUp,
                 label = if (isFr) "7 derniers jours" else "Last 7 Days",
                 value = "%,d".format(analytics.weekTotal),
                 subtitle = String.format(
