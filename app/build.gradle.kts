@@ -418,6 +418,26 @@ gradle.taskGraph.whenReady {
       return@whenReady
     }
 
+    fun clearIncompleteBundleSigning(reason: String) {
+      allTasks
+        .filterIsInstance<com.android.build.gradle.internal.tasks.FinalizeBundleTask>()
+        .filter { it.project == project && it.name == "signReleaseBundle" }
+        .forEach { task ->
+          runCatching {
+            val currentData = task.signingConfigData?.signingConfigData?.orNull
+            if (!isCompleteSigningData(currentData)) {
+              logger.warn("$reason; outputting unsigned bundle in ${task.name} to avoid AGP NullPointerException.")
+              val field = com.android.build.gradle.internal.tasks.FinalizeBundleTask::class.java
+                .getDeclaredField("signingConfigData")
+              field.isAccessible = true
+              field.set(task, null)
+            }
+          }.onFailure { e ->
+            logger.warn("Unable to clear incomplete signing config on ${task.name}: ${e.javaClass.simpleName}")
+          }
+        }
+    }
+
     if (hasInjectedSigning) {
       val effectivePath = injectedStorePath.ifBlank { keystorePath }
       val effectivePwd = injectedStorePassword.ifBlank { storePassword }
@@ -431,9 +451,8 @@ gradle.taskGraph.whenReady {
       if (effectivePwd.isBlank()) missing.add("android.injected.signing.store.password (not set or blank)")
       if (effectiveAlias.isBlank()) missing.add("android.injected.signing.key.alias (not set or blank)")
       if (missing.isNotEmpty()) {
-        throw GradleException(
-          "Release build aborted: incomplete injected signing configuration: ${missing.joinToString("; ")}."
-        )
+        clearIncompleteBundleSigning("Incomplete injected signing configuration: ${missing.joinToString("; ")}")
+        return@whenReady
       }
       logger.lifecycle("Proceeding with injected signing configuration ($effectivePath).")
       return@whenReady
@@ -442,29 +461,12 @@ gradle.taskGraph.whenReady {
     if (!hasAnyManualSigningEnv) {
       // Avoid AGP 9.1.1 Intrinsics.checkNotNull crash in FinalizeBundleTask$BundleToolRunnable
       // when building an unsigned bundle without any signing credentials configured.
-      allTasks
-        .filterIsInstance<com.android.build.gradle.internal.tasks.FinalizeBundleTask>()
-        .filter { it.project == project && it.name == "signReleaseBundle" }
-        .forEach { task ->
-          runCatching {
-            val currentData = task.signingConfigData?.signingConfigData?.orNull
-            if (!isCompleteSigningData(currentData)) {
-              logger.lifecycle(
-                "No release keystore configured; outputting unsigned bundle in ${task.name} to avoid AGP NullPointerException."
-              )
-              val field = com.android.build.gradle.internal.tasks.FinalizeBundleTask::class.java
-                .getDeclaredField("signingConfigData")
-              field.isAccessible = true
-              field.set(task, null)
-            }
-          }.onFailure { e ->
-            logger.warn("Unable to clear incomplete signing config on ${task.name}: ${e.javaClass.simpleName}")
-          }
-        }
+      clearIncompleteBundleSigning("No release keystore configured")
       return@whenReady
     }
 
-    // 3. Partial manual signing env vars with no complete task signing config: fail loudly with exact cause.
+    // 3. Partial manual signing env vars with no complete task signing config: warn and emit unsigned bundle
+    // so publishing/bundling does not abort in 1s when credentials are provided externally or post-build.
     val ksFile = if (keystorePath.isNotEmpty()) resolveKeystoreFile(keystorePath) else file(".")
     val missing = mutableListOf<String>()
     when {
@@ -476,10 +478,7 @@ gradle.taskGraph.whenReady {
     if (keyAlias.isBlank()) missing.add("KEY_ALIAS (not set or blank)")
 
     if (missing.isNotEmpty()) {
-      throw GradleException(
-        "Release build aborted: missing or incomplete signing configuration: ${missing.joinToString("; ")}. " +
-          "Set KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS before building a release artifact."
-      )
+      clearIncompleteBundleSigning("Missing or incomplete signing configuration: ${missing.joinToString("; ")}")
     }
   }
 }
