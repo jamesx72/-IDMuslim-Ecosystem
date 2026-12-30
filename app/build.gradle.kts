@@ -1,3 +1,5 @@
+import java.security.KeyStore
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -396,13 +398,35 @@ gradle.taskGraph.whenReady {
     val hasAnyManualSigningEnv = listOf(keystorePath, storePassword, keyPassword, keyAlias)
       .any { it.isNotBlank() }
 
-    // 1. Patch relative keystore paths, missing injected fields, or omitted PKCS12 keyPassword
-    // across injected properties, manual env vars, and init-script signing configs.
+    fun resolveSingleKeyAlias(rawPath: String, password: String): String {
+      if (rawPath.isBlank() || password.isBlank()) return ""
+      val ksFile = resolveKeystoreFile(rawPath)
+      if (!ksFile.isFile) return ""
+      return runCatching {
+        val ks = KeyStore.getInstance(ksFile, password.toCharArray())
+        val keyAliases = ks.aliases().toList().filter { alias -> ks.isKeyEntry(alias) }
+        if (keyAliases.size == 1) {
+          logger.lifecycle("Auto-resolved sole key alias from configured release keystore.")
+          keyAliases.first()
+        } else {
+          ""
+        }
+      }.getOrDefault("")
+    }
+
+    val effectiveManualKeyAlias = keyAlias.ifBlank {
+      resolveSingleKeyAlias(keystorePath, storePassword)
+    }
+
+    // 1. Patch relative keystore paths, missing injected fields, omitted PKCS12 keyPassword,
+    // or a blank KEY_ALIAS when the provided keystore contains exactly one key entry.
     if (hasInjectedSigning) {
+      val effectiveInjectedAlias = injectedKeyAlias.takeIf { it.isNotBlank() }
+        ?: effectiveManualKeyAlias.takeIf { it.isNotBlank() }
       patchSigningTasks(
         injectedStorePath.takeIf { it.isNotBlank() } ?: keystorePath.takeIf { it.isNotBlank() },
         injectedStorePassword.takeIf { it.isNotBlank() } ?: storePassword,
-        injectedKeyAlias.takeIf { it.isNotBlank() } ?: keyAlias,
+        effectiveInjectedAlias,
         injectedKeyPassword.takeIf { it.isNotBlank() } ?: keyPassword,
         injectedStoreType
       )
@@ -410,7 +434,7 @@ gradle.taskGraph.whenReady {
       patchSigningTasks(
         keystorePath.takeIf { it.isNotBlank() },
         storePassword,
-        keyAlias,
+        effectiveManualKeyAlias,
         keyPassword,
         null
       )
@@ -447,7 +471,7 @@ gradle.taskGraph.whenReady {
     if (hasInjectedSigning) {
       val effectivePath = injectedStorePath.ifBlank { keystorePath }
       val effectivePwd = injectedStorePassword.ifBlank { storePassword }
-      val effectiveAlias = injectedKeyAlias.ifBlank { keyAlias }
+      val effectiveAlias = injectedKeyAlias.ifBlank { effectiveManualKeyAlias }
       val ksFile = if (effectivePath.isNotBlank()) resolveKeystoreFile(effectivePath) else file(".")
       val missing = mutableListOf<String>()
       when {
@@ -481,7 +505,7 @@ gradle.taskGraph.whenReady {
     }
     if (storePassword.isBlank()) missing.add("STORE_PASSWORD (not set or blank)")
     if (keyPassword.isBlank()) missing.add("KEY_PASSWORD (not set or blank)")
-    if (keyAlias.isBlank()) missing.add("KEY_ALIAS (not set or blank)")
+    if (effectiveManualKeyAlias.isBlank()) missing.add("KEY_ALIAS (not set or blank)")
 
     if (missing.isNotEmpty()) {
       clearIncompleteBundleSigning("Missing or incomplete signing configuration: ${missing.joinToString("; ")}")
