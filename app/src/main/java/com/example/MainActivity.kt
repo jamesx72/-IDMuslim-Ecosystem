@@ -59,6 +59,7 @@ class MainActivity : FragmentActivity() {
     com.example.utils.FirebaseHelper.initialize(this)
     ApiClient.initialize(this)
     EmailService.initialize(ApiClient.getSessionManager())
+    com.example.ads.AdsManager.setup(applicationContext)
     applyScreenSecurityFlag()
 
     // Lock immediately on cold start when biometric lock is enabled for an active session
@@ -195,6 +196,8 @@ class MainActivity : FragmentActivity() {
   override fun onResume() {
     super.onResume()
     applyScreenSecurityFlag()
+    com.example.ads.AdsManager.onActivityResumed(this)
+    com.example.ads.AdsManager.gatherConsentIfEligible(this)
     checkTimeoutAndLock(returningFromBackground = leftForegroundAt > 0L)
     if (isSessionLocked && !isBiometricPromptShowing && !hasAutoPromptedForLock) {
       hasAutoPromptedForLock = true
@@ -243,6 +246,11 @@ class MainActivity : FragmentActivity() {
     if (!isBiometricPromptShowing) {
       leftForegroundAt = System.currentTimeMillis()
     }
+  }
+
+  override fun onDestroy() {
+    com.example.ads.AdsManager.onActivityDestroyed(this)
+    super.onDestroy()
   }
 
   private fun isUserAuthenticated(): Boolean {

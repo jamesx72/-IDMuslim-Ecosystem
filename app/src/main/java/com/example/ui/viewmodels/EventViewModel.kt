@@ -1225,7 +1225,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun setupRealtimeIdentitySync(force: Boolean = false) {
         if (!_isBackgroundSyncEnabled.value) return
         if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) return
-        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val user = FirebaseAuth.getInstance().currentUser ?: run {
+            com.example.ads.AdsManager.updateSubscriptionSnapshot(
+                com.example.ads.SubscriptionSnapshot(
+                    verificationState = com.example.ads.SubscriptionVerificationState.GUEST,
+                    isAuthenticated = false
+                )
+            )
+            return
+        }
         val allListenersActive = activeSyncUid == user.uid &&
             userDocListenerRegistration != null &&
             privateIdentityListenerRegistration != null &&
@@ -1240,11 +1248,39 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         stopRealtimeSecurityStatusListener()
         activeSyncUid = user.uid
 
+        // Keep ads suppressed while authoritative Firestore subscription state is loading.
+        com.example.ads.AdsManager.updateSubscriptionSnapshot(
+            com.example.ads.SubscriptionSnapshot(
+                verificationState = com.example.ads.SubscriptionVerificationState.VERIFYING,
+                isAuthenticated = true
+            )
+        )
+
         // 1. Listen to Public Profile (users/{uid})
         userDocListenerRegistration?.remove()
         userDocListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                if (error != null) {
+                    com.example.ads.AdsManager.updateSubscriptionSnapshot(
+                        com.example.ads.SubscriptionSnapshot(
+                            verificationState = com.example.ads.SubscriptionVerificationState.ERROR,
+                            isAuthenticated = true
+                        )
+                    )
+                    return@addSnapshotListener
+                }
+                if (snapshot == null || !snapshot.exists()) {
+                    com.example.ads.AdsManager.updateSubscriptionSnapshot(
+                        com.example.ads.SubscriptionSnapshot(
+                            verificationState = com.example.ads.SubscriptionVerificationState.VERIFIED,
+                            tier = "STANDARD",
+                            status = "STANDARD",
+                            isAuthenticated = true,
+                            serverSyncedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                    return@addSnapshotListener
+                }
                 triggerCardSyncPulse()
                 val sessionManager = com.example.network.ApiClient.getSessionManager()
                 
@@ -1369,22 +1405,39 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     sessionManager.savePaypalSubscriptionId(paypalSubId)
                 }
 
-                // Determine active vs expired state in real time
+                // Determine active vs expired state in real time from authoritative Firestore fields
                 val nowTime = System.currentTimeMillis()
-                val effectiveExpiry = expiryTimestampFromDoc ?: sessionManager.getMembershipExpiryTimestamp()
-                val isTierExpired = effectiveExpiry in 1..nowTime && (tierFromDoc != "STANDARD" || membershipStatusStr.equals("EXPIRED", ignoreCase = true))
+                val normalizedTier = com.example.ads.AdsEligibilityManager.normalizeTier(tierFromDoc)
+                val normalizedRawStatus = com.example.ads.AdsEligibilityManager.normalizeStatus(membershipStatusStr)
+                val authoritativeExpiry = expiryTimestampFromDoc ?: 0L
+                val isTierExpired = authoritativeExpiry in 1..nowTime &&
+                    (normalizedTier != "STANDARD" || normalizedRawStatus == "EXPIRED")
 
                 val resolvedStatus = when {
                     isRevokedOrSuspended -> "SUSPENDED"
-                    membershipStatusStr.equals("PAST_DUE", ignoreCase = true) -> "PAST_DUE"
-                    isTierExpired || membershipStatusStr.equals("EXPIRED", ignoreCase = true) -> "EXPIRED"
-                    membershipStatusStr.equals("CANCELED", ignoreCase = true) -> "CANCELED"
-                    (tierFromDoc == "EMERALD" || tierFromDoc == "WAQF_PATRON" || membershipStatusStr.equals("ACTIVE", ignoreCase = true) || membershipStatusStr.equals("VERIFIED_PREMIUM", ignoreCase = true)) && !isTierExpired -> "ACTIVE"
+                    normalizedRawStatus == "PAST_DUE" -> "PAST_DUE"
+                    normalizedRawStatus == "PENDING" -> "PENDING"
+                    isTierExpired || normalizedRawStatus == "EXPIRED" -> "EXPIRED"
+                    normalizedRawStatus == "CANCELED" -> "CANCELED"
+                    (normalizedTier == "EMERALD" || normalizedTier == "WAQF_PATRON" || normalizedRawStatus == "ACTIVE") && !isTierExpired -> "ACTIVE"
                     else -> "STANDARD"
                 }
 
                 _membershipStatus.value = resolvedStatus
                 sessionManager.saveMembershipStatus(resolvedStatus)
+
+                com.example.ads.AdsManager.updateSubscriptionSnapshot(
+                    com.example.ads.SubscriptionSnapshot(
+                        verificationState = com.example.ads.SubscriptionVerificationState.VERIFIED,
+                        tier = normalizedTier,
+                        status = resolvedStatus,
+                        expiryTimestampMs = authoritativeExpiry,
+                        autoRenew = autoRenewFromDoc ?: false,
+                        isAuthenticated = true,
+                        isAccountSuspended = isRevokedOrSuspended,
+                        serverSyncedAtMs = nowTime
+                    )
+                )
 
                 if (resolvedStatus == "ACTIVE") {
                     _isUserVerified.value = true
@@ -3532,7 +3585,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val avatarUrl = (roomProfile?.avatarUrl?.takeIf { it.isNotBlank() }) ?: (sessionManager.getProfilePhotoBase64() ?: "")
                 val isVerified = roomProfile?.isVerified ?: sessionManager.isUserVerified()
                 val verificationStatus = (roomProfile?.membershipStatus?.takeIf { it.isNotBlank() }) ?: sessionManager.getVerificationStatus()
-                val membershipTier = if (isVerified) "Émeraude" else "Standard"
+                val membershipTier = com.example.ads.AdsEligibilityManager.normalizeTier(_membershipTier.value)
+                    .takeIf { it != "STANDARD" }
+                    ?: if (isVerified) "EMERALD" else "STANDARD"
                 val issueDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
                 val expiryDate = (roomProfile?.expiryDate?.takeIf { it.isNotBlank() }) ?: (sessionManager.getExpiryDate() ?: "2029-12-31")
                 val nfcSerial = "NFC-${UUID.randomUUID().toString().take(8).uppercase()}"

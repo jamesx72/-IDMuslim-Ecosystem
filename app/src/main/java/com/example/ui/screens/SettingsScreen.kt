@@ -904,6 +904,77 @@ fun SettingsScreen(
                 }
             }
 
+            // Ads & Privacy Status Section (respects Emerald & Waqf ad-free guarantee + UMP consent)
+            val adEligibility by com.example.ads.AdsManager.eligibility.collectAsState()
+            val adSubscriptionSnapshot by com.example.ads.AdsManager.subscriptionSnapshot.collectAsState()
+            val isPrivacyOptionsReq by com.example.ads.AdsManager.isPrivacyOptionsRequired.collectAsState()
+            val adsHostActivity = remember(context) { context.findFragmentActivity() }
+
+            Text(
+                text = Translations.get(language, "ads_privacy_title"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+                    .testTag("ads_privacy_card"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    val statusMessage = when {
+                        adEligibility.isWaqfActive -> Translations.get(language, "ads_privacy_exempt_waqf")
+                        adEligibility.isEmeraldActive -> Translations.get(language, "ads_privacy_exempt_emerald")
+                        adSubscriptionSnapshot.verificationState == com.example.ads.SubscriptionVerificationState.VERIFYING ->
+                            Translations.get(language, "ads_privacy_verifying")
+                        else -> Translations.get(language, "ads_privacy_standard_desc")
+                    }
+                    val statusTint = if (adEligibility.isPremiumUser) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (adEligibility.isPremiumUser) Icons.Default.CheckCircle else Icons.Default.Shield,
+                            contentDescription = Translations.get(language, "ads_privacy_title"),
+                            tint = statusTint
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (adEligibility.isPremiumUser) FontWeight.SemiBold else FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (!adEligibility.isPremiumUser && isPrivacyOptionsReq && adsHostActivity != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                com.example.ads.AdsManager.showPrivacyOptions(adsHostActivity) { err ->
+                                    if (!err.isNullOrBlank()) {
+                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("ads_privacy_options_button")
+                        ) {
+                            Text(Translations.get(language, "ads_privacy_manage_btn"))
+                        }
+                    }
+                }
+            }
+
             // Data Protection Shield & Audit Section
             Text(
                 text = "Sécurité des Données & Chiffrement",

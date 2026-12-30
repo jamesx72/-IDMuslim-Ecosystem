@@ -520,6 +520,35 @@ service cloud.firestore {
         allow read: if isOwner(userId) || isAdmin();
         allow create, update, delete: if false;
       }
+
+      // User's Advertising Telemetry & Audit Events (append-only, non-financial, never grants entitlements)
+      match /ad_events/{eventId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId)
+          && request.resource.data.keys().hasOnly([
+            'eventType', 'provider', 'placementTag', 'rewardAmount',
+            'timestampMs', 'transactionId', 'rewardType', 'errorCode'
+          ])
+          && ('eventType' in request.resource.data)
+          && request.resource.data.eventType is string
+          && request.resource.data.eventType.size() > 0
+          && request.resource.data.eventType.size() <= 48
+          && ('provider' in request.resource.data)
+          && (request.resource.data.provider in ['ADMOB', 'UNITY', 'NONE'])
+          && validOptionalString(request.resource.data, 'placementTag', 64)
+          && validOptionalString(request.resource.data, 'transactionId', 80)
+          && validOptionalString(request.resource.data, 'rewardType', 48)
+          && ('rewardAmount' in request.resource.data)
+          && request.resource.data.rewardAmount is number
+          && request.resource.data.rewardAmount >= 0
+          && request.resource.data.rewardAmount <= 100
+          && ('timestampMs' in request.resource.data)
+          && request.resource.data.timestampMs is number
+          && request.resource.data.timestampMs >= 0
+          && request.resource.data.timestampMs <= request.time.toMillis() + 300000
+          && (!('errorCode' in request.resource.data) || request.resource.data.errorCode is number);
+        allow update, delete: if false;
+      }
     }
 
     // 2. Stripe & PayPal Webhook Events & Subscriptions Registry (Admin SDK / Cloud Functions only)

@@ -19,6 +19,8 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    manifestPlaceholders["ADMOB_APP_ID"] = System.getenv("ADMOB_APP_ID")?.trim().takeUnless { it.isNullOrEmpty() }
+      ?: "YOUR_ADMOB_APP_ID"
   }
 
   signingConfigs {
@@ -132,6 +134,10 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.adhan)
+  implementation(libs.firebase.config)
+  implementation(libs.play.services.ads)
+  implementation(libs.unity.ads)
+  implementation(libs.user.messaging.platform)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
