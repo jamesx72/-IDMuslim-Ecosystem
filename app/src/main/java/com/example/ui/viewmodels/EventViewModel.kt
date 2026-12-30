@@ -2457,6 +2457,74 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Links the currently signed-in Firebase Auth account (Google ID) to the local encrypted
+     * Room profile immediately after authentication and ensures Firestore real-time listeners
+     * are attached for the active UID.
+     */
+    fun onUserAuthenticated() {
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val fallbackName = user.displayName?.takeIf { it.isNotBlank() }
+            ?: _profileFullName.value?.takeIf { it.isNotBlank() }
+            ?: "Citoyen IDMuslim"
+        val idNumber = "IDM-${user.uid.take(8).uppercase()}"
+        val photoHttpsUrl = user.photoUrl
+            ?.toString()
+            ?.takeIf { it.startsWith("https://") && it.length <= 2048 }
+            .orEmpty()
+
+        if (_profileFullName.value.isNullOrBlank() && fallbackName.isNotBlank()) {
+            _profileFullName.value = fallbackName
+            com.example.network.ApiClient.getSessionManager().saveProfileFullName(fallbackName)
+        }
+        user.email?.takeIf { it.isNotBlank() }?.let { email ->
+            com.example.network.ApiClient.getSessionManager().saveUserEmail(email)
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dao = awaitUserProfileDao()
+                val existing = dao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                if (existing == null) {
+                    val seeded = com.example.data.UserProfileEntity(
+                        uid = user.uid,
+                        fullName = fallbackName,
+                        avatarUrl = photoHttpsUrl,
+                        membershipStatus = _verificationStatus.value.ifBlank { "Non Vérifié" },
+                        isVerified = _isUserVerified.value,
+                        community = _profileCommunityAffiliation.value.orEmpty(),
+                        expiryDate = _profileExpiryDate.value.orEmpty(),
+                        dob = _profileDob.value.orEmpty(),
+                        residency = _profileResidency.value.orEmpty(),
+                        passportNumber = _profilePassportNumber.value.orEmpty(),
+                        licenseNumber = _profileLicenseNumber.value.orEmpty(),
+                        docType = _profileDocType.value.orEmpty(),
+                        docNumber = _profileDocNumber.value.orEmpty(),
+                        issuingCountry = _profileIssuingCountry.value.orEmpty(),
+                        idNumber = idNumber,
+                        lastSyncTime = System.currentTimeMillis()
+                    ).encrypted(cryptoManager)
+                    dao.insertUserProfile(seeded)
+                } else if (existing.idNumber.isBlank() || (existing.avatarUrl.isNullOrBlank() && photoHttpsUrl.isNotBlank())) {
+                    val patched = existing.copy(
+                        idNumber = existing.idNumber.ifBlank { idNumber },
+                        avatarUrl = existing.avatarUrl?.takeIf { it.isNotBlank() } ?: photoHttpsUrl,
+                        fullName = existing.fullName.ifBlank { fallbackName },
+                        lastSyncTime = System.currentTimeMillis()
+                    ).encrypted(cryptoManager)
+                    dao.insertUserProfile(patched)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("EventViewModel", "Unable to seed linked local profile: ${e.javaClass.simpleName}")
+            }
+        }
+
+        setupRealtimeIdentitySync(force = true)
+        loadProfileFromFirestore(force = true)
+    }
+
     fun loadProfileFromFirestore(force: Boolean = false) {
         val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
         val hasActiveListeners = _isBackgroundSyncEnabled.value &&

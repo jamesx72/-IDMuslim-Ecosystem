@@ -103,13 +103,19 @@ private suspend fun finalizeSignedInUser(
         ?: displayNameFallback?.takeIf { it.isNotBlank() }
         ?: "Citoyen IDMuslim"
     val email = firebaseUser.email?.takeIf { it.isNotBlank() } ?: emailFallback.orEmpty()
+    val idNumber = "IDM-${firebaseUser.uid.take(8).uppercase()}"
+    val photoHttpsUrl = firebaseUser.photoUrl
+        ?.toString()
+        ?.takeIf { it.startsWith("https://") && it.length <= 2048 }
+    val now = System.currentTimeMillis()
 
-    ApiClient.getSessionManager().saveProfileFullName(fullName)
+    val sessionManager = ApiClient.getSessionManager()
+    sessionManager.saveProfileFullName(fullName)
     if (email.isNotBlank()) {
-        ApiClient.getSessionManager().saveUserEmail(email)
+        sessionManager.saveUserEmail(email)
     }
 
-    runCatching {
+    try {
         val db = FirebaseHelper.getFirestore(context)
         val userRef = db.collection("users").document(firebaseUser.uid)
         val snapshot = userRef.get().await()
@@ -117,22 +123,51 @@ private suspend fun finalizeSignedInUser(
             val initialProfile = mutableMapOf<String, Any>(
                 "uid" to firebaseUser.uid,
                 "fullName" to fullName,
-                "createdAt" to System.currentTimeMillis()
+                "idNumber" to idNumber,
+                "createdAt" to now,
+                "updatedAt" to now
             )
             if (email.isNotBlank()) {
                 initialProfile["email"] = email
             }
+            if (photoHttpsUrl != null) {
+                initialProfile["avatarUrl"] = photoHttpsUrl
+            }
             userRef.set(initialProfile, SetOptions.merge()).await()
+        } else {
+            val backfill = mutableMapOf<String, Any>()
+            if (snapshot.getString("fullName").isNullOrBlank()) {
+                backfill["fullName"] = fullName
+            }
+            if (snapshot.getString("idNumber").isNullOrBlank()) {
+                backfill["idNumber"] = idNumber
+            }
+            if (snapshot.getString("email").isNullOrBlank() && email.isNotBlank()) {
+                backfill["email"] = email
+            }
+            if (snapshot.getString("avatarUrl").isNullOrBlank() && photoHttpsUrl != null) {
+                backfill["avatarUrl"] = photoHttpsUrl
+            }
+            if (backfill.isNotEmpty()) {
+                backfill["updatedAt"] = now
+                userRef.set(backfill, SetOptions.merge()).await()
+            }
         }
-    }.onFailure { e ->
-        Log.w(AUTH_TAG, "Unable to bootstrap Firestore profile doc: ${e.javaClass.simpleName}")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(AUTH_TAG, "Unable to bootstrap/link Firestore profile doc: ${e.javaClass.simpleName}")
     }
 
-    runCatching {
+    try {
         val token = firebaseUser.getIdToken(false).await().token.orEmpty()
         if (token.isNotBlank()) {
-            ApiClient.getSessionManager().saveAuthToken(token)
+            sessionManager.saveAuthToken(token)
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(AUTH_TAG, "Unable to refresh ID token after sign-in: ${e.javaClass.simpleName}")
     }
 }
 
@@ -523,7 +558,7 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                 Text(
                     text = Translations.get(language, "auth_connect_digital_id"),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = Color(0xFFE7EFEA).copy(alpha = 0.86f),
+                    color = Color.White.copy(alpha = 0.86f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(bottom = 28.dp)
                 )
@@ -707,6 +742,25 @@ fun AuthScreen(language: String = "fr", onAuthSuccess: () -> Unit) {
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        ) {
+                            Text(
+                                text = if (isFrench) {
+                                    "La connexion Email / Mot de passe nécessite une activation manuelle dans la console Firebase."
+                                } else {
+                                    "Email/Password sign-in requires manual activation in the Firebase Console."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
                     }

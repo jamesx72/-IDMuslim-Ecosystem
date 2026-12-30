@@ -85,6 +85,7 @@ import com.example.R
 import com.example.network.PlacesApiClient
 import com.example.ui.components.ProfileAttachedDocumentRow
 import com.example.ui.components.ProfileIdentityHeaderCard
+import com.example.ui.components.ProfileLinkedAuthAccountCard
 import com.example.ui.components.ProfileOcrScanBanner
 import com.example.ui.components.ProfileSectionCard
 import com.example.ui.components.ProfileUnsavedChangesBanner
@@ -501,6 +502,23 @@ fun EditProfileScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         }
+                    )
+
+                    val providerLabel = remember(currentUser, isFrench) {
+                        val providerIds = currentUser?.providerData?.map { it.providerId }.orEmpty()
+                        when {
+                            "google.com" in providerIds -> "Google ID"
+                            "password" in providerIds -> if (isFrench) "Email" else "Email"
+                            else -> "Firebase"
+                        }
+                    }
+                    ProfileLinkedAuthAccountCard(
+                        providerLabel = providerLabel,
+                        email = currentUser?.email,
+                        uid = currentUser?.uid,
+                        memberId = resolvedMemberId,
+                        isEmailVerified = currentUser?.isEmailVerified == true,
+                        isFrench = isFrench
                     )
 
                     ProfileOcrScanBanner(

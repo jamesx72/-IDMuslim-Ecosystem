@@ -295,6 +295,7 @@ fun IDMuslimApp(
                     }
                     composable(Screen.Auth.route) {
                         AuthScreen(language = language, onAuthSuccess = {
+                            eventViewModel.onUserAuthenticated()
                             navController.navigate(Screen.Dashboard.route) {
                                 popUpTo(Screen.Auth.route) { inclusive = true }
                             }
