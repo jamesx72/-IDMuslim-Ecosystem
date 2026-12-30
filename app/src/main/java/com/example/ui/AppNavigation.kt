@@ -24,6 +24,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -217,16 +220,23 @@ fun IDMuslimApp(
 
     val themeAnimationKey = if (isSolarAdaptive) "${solarState.phase.name}_$useDarkTheme" else "$useDarkTheme"
 
+    val layoutDirection = if (language.equals("ar", ignoreCase = true)) {
+        LayoutDirection.Rtl
+    } else {
+        LayoutDirection.Ltr
+    }
+
     Crossfade(
         targetState = themeAnimationKey,
         animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
         label = "theme_crossfade_root"
     ) { _ ->
-        com.example.ui.theme.IDMuslimTheme(
-            darkTheme = useDarkTheme,
-            solarAdaptive = isSolarAdaptive,
-            solarState = solarState
-        ) {
+        CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+            com.example.ui.theme.IDMuslimTheme(
+                darkTheme = useDarkTheme,
+                solarAdaptive = isSolarAdaptive,
+                solarState = solarState
+            ) {
             Scaffold(
                 bottomBar = {
                     if (showBottomNav) {
@@ -529,6 +539,7 @@ fun IDMuslimApp(
                         )
                     }
                 }
+            }
             }
         }
     }

@@ -240,11 +240,19 @@ fun SettingsScreen(
                     },
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isWaqfTier) Color(0xFFFFFBEB) else if (isEmeraldTier) Color(0xFFECFDF5) else MaterialTheme.colorScheme.surfaceVariant
+                    containerColor = when {
+                        isWaqfTier -> MaterialTheme.colorScheme.secondaryContainer
+                        isEmeraldTier -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
                 ),
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
-                    if (isWaqfTier) Color(0xFFD97706).copy(alpha = 0.5f) else if (isEmeraldTier) Color(0xFF10B981).copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                    when {
+                        isWaqfTier -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                        isEmeraldTier -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    }
                 )
             ) {
                 Row(
@@ -258,46 +266,74 @@ fun SettingsScreen(
                         Icon(
                             imageVector = if (isWaqfTier) Icons.Default.VolunteerActivism else if (isEmeraldTier) Icons.Default.WorkspacePremium else Icons.Default.CardMembership,
                             contentDescription = null,
-                            tint = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else MaterialTheme.colorScheme.primary
+                            tint = when {
+                                isWaqfTier -> MaterialTheme.colorScheme.secondary
+                                isEmeraldTier -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.primary
+                            }
                         )
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = when {
-                                        isWaqfTier -> "Adhésion Mécène Waqf"
-                                        isEmeraldTier -> "Adhésion Émeraude Privilège"
-                                        else -> "Adhésion Standard Gratuit"
+                                        isWaqfTier -> Translations.get(language, "membership_waqf_title")
+                                        isEmeraldTier -> Translations.get(language, "membership_emerald_title")
+                                        else -> Translations.get(language, "membership_free_title")
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isWaqfTier) Color(0xFF92400E) else if (isEmeraldTier) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface
+                                    color = when {
+                                        isWaqfTier -> MaterialTheme.colorScheme.onSecondaryContainer
+                                        isEmeraldTier -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
-                                    color = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else Color(0xFF64748B)
+                                    color = when {
+                                        isWaqfTier -> MaterialTheme.colorScheme.secondary
+                                        isEmeraldTier -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.outline
+                                    }
                                 ) {
                                     Text(
                                         text = if (isWaqfTier) "WAQF" else if (isEmeraldTier) "PRO" else "FREE",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = Color.White,
+                                        color = when {
+                                            isWaqfTier -> MaterialTheme.colorScheme.onSecondary
+                                            isEmeraldTier -> MaterialTheme.colorScheme.onPrimary
+                                            else -> MaterialTheme.colorScheme.surface
+                                        },
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                     )
                                 }
                             }
                             Text(
-                                text = if (isWaqfTier || isEmeraldTier) "Gérer la formule, le cycle et le mécénat" else "Débloquer PDF illimité, Wallet, NFC & Waqf",
+                                text = if (isWaqfTier || isEmeraldTier) {
+                                    Translations.get(language, "membership_manage_subtitle")
+                                } else {
+                                    Translations.get(language, "membership_upgrade_subtitle")
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (isWaqfTier) Color(0xFFB45309) else if (isEmeraldTier) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    isWaqfTier -> MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    isEmeraldTier -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                     }
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = when {
+                            isWaqfTier -> MaterialTheme.colorScheme.onSecondaryContainer
+                            isEmeraldTier -> MaterialTheme.colorScheme.onPrimaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
             }
@@ -336,21 +372,13 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
                             Text(
-                                text = if (language.equals("fr", ignoreCase = true)) {
-                                    "Abonnement Waqf (PayPal)"
-                                } else {
-                                    "Waqf Subscription (PayPal)"
-                                },
+                                text = Translations.get(language, "waqf_paypal_title"),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = if (language.equals("fr", ignoreCase = true)) {
-                                    "Mensuel ou annuel • Vérifié via PayPal & Firestore"
-                                } else {
-                                    "Monthly or annual • Verified via PayPal & Firestore"
-                                },
+                                text = Translations.get(language, "waqf_paypal_subtitle"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
@@ -366,7 +394,7 @@ fun SettingsScreen(
 
             // Payment Reception & Payout Gateway Section
             Text(
-                text = "Réception & Encaissement des Paiements",
+                text = Translations.get(language, "payment_reception_section_title"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -383,11 +411,11 @@ fun SettingsScreen(
                     },
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = Color(0xFF047857).copy(alpha = 0.08f)
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                 ),
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
-                    Color(0xFF059669).copy(alpha = 0.35f)
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                 )
             ) {
                 Row(
@@ -400,14 +428,14 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Surface(
                             shape = CircleShape,
-                            color = Color(0xFF047857).copy(alpha = 0.15f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             modifier = Modifier.size(40.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.AccountBalance,
                                     contentDescription = null,
-                                    tint = Color(0xFF047857),
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -416,36 +444,44 @@ fun SettingsScreen(
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "Canaux de Réception & Collecte",
+                                    text = Translations.get(language, "payment_reception_card_title"),
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF065F46)
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xFF059669)
+                                    color = MaterialTheme.colorScheme.primary
                                 ) {
                                     Text(
-                                        text = if (payoutConfig.isConfigured) "ACTIF" else "CONFIGURER",
+                                        text = if (payoutConfig.isConfigured) {
+                                            Translations.get(language, "payment_reception_configured_badge")
+                                        } else {
+                                            Translations.get(language, "payment_reception_configure_badge")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                     )
                                 }
                             }
                             Text(
-                                text = if (payoutConfig.iban.isNotBlank()) "IBAN ${payoutConfig.iban.take(8)}... • Stripe & QR POS actifs" else "IBAN SEPA, Stripe Connect, PayPal & Crypto USDT",
+                                text = if (payoutConfig.iban.isNotBlank()) {
+                                    "IBAN ${payoutConfig.iban.take(8)}... • Stripe & QR POS"
+                                } else {
+                                    Translations.get(language, "payment_reception_default_subtitle")
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF047857)
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
                         }
                     }
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = Color(0xFF047857)
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -888,7 +924,7 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Shield, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF10B981))
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text("Chiffrement Client Android KeyStore (AES-256-GCM)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
@@ -1019,7 +1055,11 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
                             Text(Translations.get(language, "mfa_enrollment"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            Text(if (isMfaEnrolled) Translations.get(language, "enabled") else Translations.get(language, "disabled"), style = MaterialTheme.typography.bodyMedium, color = if (isMfaEnrolled) androidx.compose.ui.graphics.Color(0xFF10B981) else MaterialTheme.colorScheme.error)
+                            Text(
+                                if (isMfaEnrolled) Translations.get(language, "enabled") else Translations.get(language, "disabled"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isMfaEnrolled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                     Button(onClick = { showMfaEnrollment = true }, enabled = !isMfaEnrolled && user != null) {
@@ -1729,23 +1769,23 @@ fun SettingsScreen(
                     ) { theme ->
                         val previewBg = when (theme) {
                             "dark" -> com.example.ui.theme.BrandObsidian
-                            "light" -> Color(0xFFF8F6F0)
+                            "light" -> com.example.ui.theme.backgroundLight
                             else -> MaterialTheme.colorScheme.surface
                         }
                         val previewBorder = when (theme) {
                             "dark" -> com.example.ui.theme.BrandGold.copy(alpha = 0.55f)
-                            "light" -> Color(0xFF9E7413).copy(alpha = 0.45f)
+                            "light" -> com.example.ui.theme.secondaryLight.copy(alpha = 0.45f)
                             else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
                         }
                         val previewContentColor = when (theme) {
-                            "dark" -> Color(0xFFF2F7F4)
-                            "light" -> Color(0xFF0B1C15)
+                            "dark" -> com.example.ui.theme.onBackgroundDark
+                            "light" -> com.example.ui.theme.onBackgroundLight
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         val previewLabel = when (theme) {
-                            "dark" -> "Sombre Émeraude & Or Actif"
-                            "light" -> "Mode Clair Ivoire Actif"
-                            else -> "Mode Système (Adaptatif)"
+                            "dark" -> Translations.get(language, "theme_preview_dark")
+                            "light" -> Translations.get(language, "theme_preview_light")
+                            else -> Translations.get(language, "theme_preview_system")
                         }
                         val previewIcon = when (theme) {
                             "dark" -> Icons.Default.DarkMode

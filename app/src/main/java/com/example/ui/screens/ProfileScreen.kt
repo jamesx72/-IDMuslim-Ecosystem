@@ -921,15 +921,15 @@ fun ProfileScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text(
-                                                text = "COMPTE SUSPENDU / RÉVOQUÉ",
+                                                text = Translations.get(language, "account_suspended_title"),
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF991B1B)
+                                                color = MaterialTheme.colorScheme.onErrorContainer
                                             )
                                             Text(
-                                                text = "La validité de cette carte d'identité numérique a été suspendue par un administrateur. Contactez le support pour régulariser votre situation.",
+                                                text = Translations.get(language, "account_suspended_desc"),
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFFB91C1C)
+                                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f)
                                             )
                                         }
                                     }
@@ -950,11 +950,12 @@ fun ProfileScreen(
                             )
 
                             // Offline Mode Indicator & Last Synced Timestamp
-                            val formattedSyncTime = remember(lastBackgroundSyncTime) {
+                            val neverLabel = Translations.get(language, "sync_never")
+                            val formattedSyncTime = remember(lastBackgroundSyncTime, neverLabel) {
                                 if (lastBackgroundSyncTime > 0) {
                                     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(lastBackgroundSyncTime))
                                 } else {
-                                    "Jamais"
+                                    neverLabel
                                 }
                             }
 
@@ -964,20 +965,16 @@ fun ProfileScreen(
                                     .padding(horizontal = 20.dp, vertical = 4.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (!isOnline) {
-                                        Color(0xFFFEF3C7) // Warm Amber tint
-                                    } else if (isCardSyncing) {
-                                        Color(0xFFECFDF5) // Soft Emerald tint
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    containerColor = when {
+                                        !isOnline -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                                        isCardSyncing -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                     }
                                 ),
-                                border = if (!isOnline) {
-                                    androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f))
-                                } else if (isCardSyncing) {
-                                    androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.6f))
-                                } else {
-                                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                                border = when {
+                                    !isOnline -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+                                    isCardSyncing -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                    else -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                                 }
                             ) {
                                 Row(
@@ -995,14 +992,14 @@ fun ProfileScreen(
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(12.dp),
                                                 strokeWidth = 2.dp,
-                                                color = Color(0xFF10B981)
+                                                color = MaterialTheme.colorScheme.primary
                                             )
                                         } else {
                                             Box(
                                                 modifier = Modifier
                                                     .size(10.dp)
                                                     .background(
-                                                        color = if (!isOnline) Color(0xFFF59E0B) else Color(0xFF10B981),
+                                                        color = if (!isOnline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                                                         shape = CircleShape
                                                     )
                                             )
@@ -1010,21 +1007,31 @@ fun ProfileScreen(
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column {
                                             Text(
-                                                text = if (!isOnline) {
-                                                    "Mode Hors-Ligne • ID Valide Localement"
-                                                } else if (isCardSyncing) {
-                                                    "Synchronisation en direct (Firestore)"
-                                                } else {
-                                                    "Synchronisé au Cloud Sécurisé"
+                                                text = when {
+                                                    !isOnline -> Translations.get(language, "sync_offline_local_title")
+                                                    isCardSyncing -> Translations.get(language, "sync_live_title")
+                                                    else -> Translations.get(language, "sync_cloud_ok_title")
                                                 },
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (!isOnline) Color(0xFF92400E) else if (isCardSyncing) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface
+                                                color = when {
+                                                    !isOnline -> MaterialTheme.colorScheme.onSecondaryContainer
+                                                    isCardSyncing -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                    else -> MaterialTheme.colorScheme.onSurface
+                                                }
                                             )
                                             Text(
-                                                text = if (isCardSyncing) "Mise à jour instantanée du cache IDMuslim..." else "Dernière synchro : $formattedSyncTime",
+                                                text = if (isCardSyncing) {
+                                                    Translations.get(language, "sync_updating_desc")
+                                                } else {
+                                                    "${Translations.get(language, "sync_last_prefix")} $formattedSyncTime"
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = if (!isOnline) Color(0xFFB45309) else if (isCardSyncing) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = when {
+                                                    !isOnline -> MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                                    isCardSyncing -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
                                             )
                                         }
                                     }
@@ -1041,16 +1048,15 @@ fun ProfileScreen(
                                             label = "btnSyncAngle"
                                         )
                                         IconButton(
-                                            onClick = { 
+                                            onClick = {
                                                 HapticHelper.performClick(context, haptic)
-                                                viewModel.forceCloudSync() 
-                                            },
-                                            modifier = Modifier.size(32.dp)
+                                                viewModel.forceCloudSync()
+                                            }
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Refresh,
-                                                contentDescription = "Synchroniser maintenant",
-                                                tint = if (isCardSyncing) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                                                contentDescription = Translations.get(language, "sync_now_cd"),
+                                                tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier
                                                     .size(18.dp)
                                                     .then(if (isCardSyncing) Modifier.graphicsLayer { rotationZ = btnSyncAngle } else Modifier)
@@ -1059,8 +1065,8 @@ fun ProfileScreen(
                                     } else {
                                         Icon(
                                             imageVector = Icons.Default.Security,
-                                            contentDescription = "Chiffrement local actif",
-                                            tint = Color(0xFFD97706),
+                                            contentDescription = Translations.get(language, "sync_local_enc_cd"),
+                                            tint = MaterialTheme.colorScheme.secondary,
                                             modifier = Modifier.size(20.dp).padding(end = 4.dp)
                                         )
                                     }
@@ -1136,40 +1142,64 @@ fun ProfileScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
                                                 text = when {
-                                                    isWaqfTier -> "Adhésion Mécène Waqf"
-                                                    isEmeraldTier -> "Adhésion Émeraude Privilège"
-                                                    else -> "Adhésion Standard Gratuit"
+                                                    isWaqfTier -> Translations.get(language, "membership_waqf_title")
+                                                    isEmeraldTier -> Translations.get(language, "membership_emerald_title")
+                                                    else -> Translations.get(language, "membership_free_title")
                                                 },
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isWaqfTier) Color(0xFF92400E) else if (isEmeraldTier) Color(0xFF065F46) else MaterialTheme.colorScheme.onSurface
+                                                color = when {
+                                                    isWaqfTier -> MaterialTheme.colorScheme.onSecondaryContainer
+                                                    isEmeraldTier -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                    else -> MaterialTheme.colorScheme.onSurface
+                                                }
                                             )
                                             Surface(
                                                 shape = RoundedCornerShape(4.dp),
-                                                color = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else Color(0xFF64748B)
+                                                color = when {
+                                                    isWaqfTier -> MaterialTheme.colorScheme.secondary
+                                                    isEmeraldTier -> MaterialTheme.colorScheme.primary
+                                                    else -> MaterialTheme.colorScheme.outline
+                                                }
                                             ) {
                                                 Text(
                                                     text = if (isWaqfTier) "WAQF" else if (isEmeraldTier) "PRO" else "FREE",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontSize = 8.sp,
                                                     fontWeight = FontWeight.Black,
-                                                    color = Color.White,
+                                                    color = when {
+                                                        isWaqfTier -> MaterialTheme.colorScheme.onSecondary
+                                                        isEmeraldTier -> MaterialTheme.colorScheme.onPrimary
+                                                        else -> MaterialTheme.colorScheme.surface
+                                                    },
                                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                                 )
                                             }
                                         }
                                         Text(
-                                            text = if (isWaqfTier || isEmeraldTier) "Hologramme, Wallet & PDF illimités • Gérer" else "Passer à Émeraude & Mécénat Waqf",
+                                            text = if (isWaqfTier || isEmeraldTier) {
+                                                Translations.get(language, "membership_profile_manage_subtitle")
+                                            } else {
+                                                Translations.get(language, "membership_profile_upgrade_subtitle")
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (isWaqfTier) Color(0xFFB45309) else if (isEmeraldTier) Color(0xFF047857) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = when {
+                                                isWaqfTier -> MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                                isEmeraldTier -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
                                     }
                                 }
 
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Gérer adhésion",
-                                    tint = if (isWaqfTier) Color(0xFFD97706) else if (isEmeraldTier) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    contentDescription = Translations.get(language, "membership_manage_subtitle"),
+                                    tint = when {
+                                        isWaqfTier -> MaterialTheme.colorScheme.onSecondaryContainer
+                                        isEmeraldTier -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                         }
@@ -4417,13 +4447,16 @@ fun CredentialsDashboardSection(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .background(if (isVerified) Color(0xFFD1E7DD) else Color(0xFFFFF3CD)),
+                        .background(
+                            if (isVerified) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.secondaryContainer
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isVerified) Icons.Default.CheckCircle else Icons.Default.Warning,
                         contentDescription = "Status Icon",
-                        tint = if (isVerified) Color(0xFF0F5132) else Color(0xFF664D03),
+                        tint = if (isVerified) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -5663,11 +5696,15 @@ fun PayPalWebView(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
             shape = RoundedCornerShape(24.dp),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 1.5.dp,
                 androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xFF059669), Color(0xFFFDE68A), Color(0xFFD97706))
+                    listOf(
+                        com.example.ui.theme.BrandEmeraldGlow,
+                        com.example.ui.theme.BrandGoldBright,
+                        com.example.ui.theme.BrandGold
+                    )
                 )
             ),
             shadowElevation = 12.dp
@@ -5678,7 +5715,10 @@ fun PayPalWebView(
                         .fillMaxWidth()
                         .background(
                             androidx.compose.ui.graphics.Brush.linearGradient(
-                                listOf(Color(0xFF064E3B), Color(0xFF047857))
+                                listOf(
+                                    com.example.ui.theme.BrandEmeraldDeep,
+                                    com.example.ui.theme.BrandEmeraldMidnight
+                                )
                             )
                         )
                         .padding(horizontal = 12.dp, vertical = 12.dp)
@@ -5700,7 +5740,7 @@ fun PayPalWebView(
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = if (isFrench) "Paiement PayPal Sécurisé" else "Secure PayPal Payment",
+                                text = Translations.get(if (isFrench) "fr" else "en", "paypal_dialog_title"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
@@ -5709,7 +5749,7 @@ fun PayPalWebView(
                             Text(
                                 text = "${String.format(java.util.Locale.US, "%.2f", amountEur)} $currencySymbol • CUSTOM TABS",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFFDE68A),
+                                color = com.example.ui.theme.BrandGoldBright,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -5726,8 +5766,8 @@ fun PayPalWebView(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF047857).copy(alpha = 0.07f),
-                        border = BorderStroke(1.dp, Color(0xFF047857).copy(alpha = 0.22f)),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -5738,16 +5778,12 @@ fun PayPalWebView(
                                 text = description,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF064E3B)
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = if (isFrench) {
-                                    "Pour votre sécurité, PayPal s'ouvre exclusivement dans Chrome Custom Tabs sur paypal.com. Aucun script ni WebView embarqué n'est utilisé."
-                                } else {
-                                    "For your security, PayPal opens exclusively in Chrome Custom Tabs on paypal.com. No embedded WebView or inline scripts are used."
-                                },
+                                text = Translations.get(if (isFrench) "fr" else "en", "paypal_dialog_security_note"),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF475569)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
