@@ -25,4 +25,8 @@
     <string name="dashboard_logo_cd">Logo officiel IDMuslim</string>
     <string name="dashboard_notifications_cd">Ouvrir les notifications</string>
     <string name="dashboard_settings_cd">Ouvrir les paramètres</string>
+    <string name="profile_back_cd">Retour</string>
+    <string name="profile_photo_cd">Photo de profil IDMuslim</string>
+    <string name="profile_change_photo_cd">Modifier la photo de profil</string>
+    <string name="profile_delete_document_cd">Supprimer le document</string>
 </resources>
