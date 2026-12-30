@@ -22,4 +22,7 @@
     <string name="biometric_relock_cd_fr">Verrouiller les données sensibles</string>
     <string name="biometric_relock_cd_en">Lock sensitive details</string>
     <string name="community_badge_icon_cd">Badge communautaire et état de vérification cryptographique</string>
+    <string name="dashboard_logo_cd">Logo officiel IDMuslim</string>
+    <string name="dashboard_notifications_cd">Ouvrir les notifications</string>
+    <string name="dashboard_settings_cd">Ouvrir les paramètres</string>
 </resources>

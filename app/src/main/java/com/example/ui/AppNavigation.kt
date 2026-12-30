@@ -68,7 +68,8 @@ import com.example.ui.screens.CommunityMapScreen
 sealed class Screen(val route: String, val title: String, val icon: ImageVector?) {
     object Splash : Screen("splash", "Splash", null)
     object Auth : Screen("auth", "Authentification", null)
-    object Profile : Screen("profile", "Profil", Icons.Default.Home)
+    object Dashboard : Screen("dashboard", "Accueil", Icons.Default.Home)
+    object Profile : Screen("profile", "Profil", Icons.Default.Badge)
     object Scanner : Screen("scanner", "Scanner", Icons.Default.QrCodeScanner)
     object Events : Screen("events", "Événements", Icons.Default.Event)
     object Map : Screen("map", "Carte", Icons.Default.LocationOn)
@@ -93,6 +94,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
 }
 
 val baseBottomNavItems = listOf(
+    Screen.Dashboard,
     Screen.Profile,
     Screen.Scanner,
     Screen.Events,
@@ -280,7 +282,8 @@ fun IDMuslimApp(
                             val isUserLoggedIn = com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() &&
                                 com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null
                             if (isUserLoggedIn) {
-                                navController.navigate(Screen.Profile.route) {
+                                val postSplashRoute = if (startRoute == Screen.Profile.route) Screen.Profile.route else Screen.Dashboard.route
+                                navController.navigate(postSplashRoute) {
                                     popUpTo(Screen.Splash.route) { inclusive = true }
                                 }
                             } else {
@@ -292,10 +295,57 @@ fun IDMuslimApp(
                     }
                     composable(Screen.Auth.route) {
                         AuthScreen(language = language, onAuthSuccess = {
-                            navController.navigate(Screen.Profile.route) {
+                            navController.navigate(Screen.Dashboard.route) {
                                 popUpTo(Screen.Auth.route) { inclusive = true }
                             }
                         })
+                    }
+                    composable(Screen.Dashboard.route) {
+                        com.example.ui.screens.DashboardScreen(
+                            viewModel = eventViewModel,
+                            isAdminOrModerator = isAdminOrModerator,
+                            isDarkThemeActive = useDarkTheme,
+                            onNavigateToProfile = {
+                                navController.navigate(Screen.Profile.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onNavigateToDigitalIdQr = { navController.navigate(Screen.DigitalIdQr.route) },
+                            onNavigateToScanner = {
+                                navController.navigate(Screen.Scanner.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onNavigateToDigitalWallet = { navController.navigate(Screen.DigitalWallet.route) },
+                            onNavigateToQibla = { navController.navigate(Screen.Qibla.route) },
+                            onNavigateToTasbih = { navController.navigate(Screen.Tasbih.route) },
+                            onNavigateToHalalVerifier = { navController.navigate(Screen.HalalVerifier.route) },
+                            onNavigateToMap = { navController.navigate(Screen.Map.route) },
+                            onNavigateToEvents = {
+                                navController.navigate(Screen.Events.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onNavigateToVerificationHistory = { navController.navigate(Screen.VerificationHistory.route) },
+                            onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
+                            onNavigateToAdmin = {
+                                navController.navigate(Screen.Admin.route) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
                     }
                     composable(Screen.Profile.route) {
                         ProfileScreen(
