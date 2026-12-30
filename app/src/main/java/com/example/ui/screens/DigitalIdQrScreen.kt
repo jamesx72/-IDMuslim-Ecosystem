@@ -35,7 +35,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.security.BiometricHelper
@@ -50,16 +52,22 @@ import com.example.ui.components.OfflineQrVerifierPanel
 import com.example.ui.components.RelockOnBackground
 import com.example.ui.components.UnverifiedQrLockedCard
 import com.example.ui.components.findFragmentActivity
+import com.example.ui.theme.BrandEmeraldDeep
+import com.example.ui.theme.BrandGoldBright
+import com.example.ui.theme.BrandGoldMuted
 import com.example.ui.viewmodels.EventViewModel
 import com.example.utils.QRCodeGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private val ScreenEmeraldDeep = Color(0xFF064E3B)
-private val ScreenEmeraldMid = Color(0xFF047857)
-private val ScreenGoldSoft = Color(0xFFFDE68A)
-private val ScreenGoldRich = Color(0xFFD97706)
+private val ScreenEmeraldDeep = BrandEmeraldDeep
+private val ScreenEmeraldMid = BrandEmeraldDeep
+private val ScreenGoldSoft = BrandGoldBright
+private val ScreenGoldRich = BrandGoldMuted
 
 private enum class DigitalIdQrTab {
     MY_CARD,
@@ -162,7 +170,7 @@ fun DigitalIdQrContent(
     BackHandler(onBack = onNavigateBack)
 
     var selectedTab by remember { mutableStateOf(DigitalIdQrTab.MY_CARD) }
-    var selectedValidity by remember { mutableStateOf(OfflineQrValidity.OFFLINE_24H) }
+    var selectedValidity by remember { mutableStateOf(OfflineQrValidity.LIVE_30S) }
     var disclosure by remember { mutableStateOf(OfflineQrDisclosure()) }
     var brightnessBoost by remember { mutableStateOf(false) }
 
@@ -177,6 +185,7 @@ fun DigitalIdQrContent(
     var generationError by remember { mutableStateOf<String?>(null) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var secondsLeft by remember { mutableLongStateOf(selectedValidity.seconds) }
+    var selfVerifyResult by remember { mutableStateOf<OfflineVerificationResult?>(null) }
 
     var verifierInput by remember { mutableStateOf("") }
     var verificationResult by remember { mutableStateOf<OfflineVerificationResult?>(null) }
@@ -325,6 +334,7 @@ fun DigitalIdQrContent(
                 signedQr = qr
                 qrBitmap = bmp
                 secondsLeft = selectedValidity.seconds
+                selfVerifyResult = null
             }
             .onFailure { err ->
                 signedQr = null
@@ -440,8 +450,8 @@ fun DigitalIdQrContent(
                 // Pill Tab Switcher (48dp touch targets)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = ScreenEmeraldDeep.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, ScreenEmeraldMid.copy(alpha = 0.2f)),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -615,26 +625,35 @@ fun DigitalIdQrContent(
                                         )
                                     }
 
-                                    // Action Row
+                                    // Action Row (single-line labels with 48dp touch targets)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         OutlinedButton(
                                             onClick = { refreshNonce += 1 },
                                             shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(1.2.dp, ScreenEmeraldMid),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
                                                 .testTag("refresh_qr_button")
                                         ) {
-                                            Icon(Icons.Default.Refresh, contentDescription = null, tint = ScreenEmeraldDeep, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
                                             Text(
                                                 text = if (isFrench) "Actualiser" else "Refresh",
-                                                color = ScreenEmeraldDeep,
-                                                fontWeight = FontWeight.SemiBold
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
 
@@ -645,18 +664,27 @@ fun DigitalIdQrContent(
                                             },
                                             enabled = signedQr != null,
                                             shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(1.2.dp, ScreenEmeraldMid),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
                                                 .testTag("copy_qr_token_button")
                                         ) {
-                                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = ScreenEmeraldDeep, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                Icons.Default.ContentCopy,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
                                             Text(
                                                 text = if (isFrench) "Copier" else "Copy",
-                                                color = ScreenEmeraldDeep,
-                                                fontWeight = FontWeight.SemiBold
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
 
@@ -676,6 +704,7 @@ fun DigitalIdQrContent(
                                                 )
                                             },
                                             enabled = signedQr != null,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = ScreenEmeraldDeep,
                                                 contentColor = ScreenGoldSoft
@@ -686,20 +715,38 @@ fun DigitalIdQrContent(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("share_qr_button")
                                         ) {
-                                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
                                             Text(
                                                 text = if (isFrench) "Partager" else "Share",
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
+
+                                    // Interactive Cryptographic Signature Details & Self-Check
+                                    signedQr?.let { qr ->
+                                        QrSignatureDetailsCard(
+                                            signedQr = qr,
+                                            selfVerifyResult = selfVerifyResult,
+                                            isFrench = isFrench,
+                                            onCopySignature = {
+                                                copySensitiveText(context, qr.signatureBase64, isFrench)
+                                            },
+                                            onSelfVerify = {
+                                                selfVerifyResult = OfflineIdentityQrCodec.verify(qr.qrContent)
+                                            }
+                                        )
                                     }
 
                                     // Security indicator footer
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
-                                        color = ScreenGoldSoft.copy(alpha = 0.2f),
-                                        border = BorderStroke(1.dp, ScreenGoldRich.copy(alpha = 0.35f)),
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -710,14 +757,14 @@ fun DigitalIdQrContent(
                                             Icon(
                                                 imageVector = if (defaultSecureWindow) Icons.Default.PhonelinkLock else Icons.Default.Security,
                                                 contentDescription = null,
-                                                tint = ScreenGoldRich,
+                                                tint = MaterialTheme.colorScheme.secondary,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
                                                 text = if (isFrench) {
-                                                    "Signature matérielle ECDSA P-256 (protocole v3.0). Ce QR reste vérifiable hors-ligne jusqu'à son expiration."
+                                                    "Signature matérielle ECDSA P-256 (protocole v3.0). Rotation dynamique automatique et vérification hors-ligne intégrée."
                                                 } else {
-                                                    "Hardware-backed ECDSA P-256 signature (protocol v3.0). This QR remains verifiable offline until it expires."
+                                                    "Hardware-backed ECDSA P-256 signature (protocol v3.0). Automatic dynamic rotation with built-in offline verification."
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -785,7 +832,7 @@ private fun QrTabChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) ScreenGoldSoft else ScreenEmeraldDeep,
+                tint = if (selected) ScreenGoldSoft else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -793,8 +840,9 @@ private fun QrTabChip(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) ScreenGoldSoft else ScreenEmeraldDeep,
-                maxLines = 1
+                color = if (selected) ScreenGoldSoft else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -806,8 +854,211 @@ private fun SectionHeaderLabel(text: String) {
         text = text,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.Bold,
-        color = ScreenEmeraldDeep
+        color = MaterialTheme.colorScheme.primary
     )
+}
+
+@Composable
+private fun QrSignatureDetailsCard(
+    signedQr: SignedOfflineIdentityQr,
+    selfVerifyResult: OfflineVerificationResult?,
+    isFrench: Boolean,
+    onCopySignature: () -> Unit,
+    onSelfVerify: () -> Unit
+) {
+    val timeFormatter = remember(isFrench) {
+        SimpleDateFormat("HH:mm:ss", if (isFrench) Locale.FRENCH else Locale.ENGLISH)
+    }
+    val issuedLabel = remember(signedQr.issuedAtSeconds, timeFormatter) {
+        timeFormatter.format(Date(signedQr.issuedAtSeconds * 1000L))
+    }
+    val expiresLabel = remember(signedQr.expiresAtSeconds, timeFormatter) {
+        timeFormatter.format(Date(signedQr.expiresAtSeconds * 1000L))
+    }
+    val signaturePreview = remember(signedQr.signatureBase64) {
+        val sig = signedQr.signatureBase64
+        if (sig.length > 26) "${sig.take(14)}…${sig.takeLast(8)}" else sig
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("qr_signature_details_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Key,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (isFrench) "Signature cryptographique" else "Cryptographic signature",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        text = "SHA256withECDSA",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            SignatureMetaRow(
+                label = if (isFrench) "Empreinte clé" else "Key fingerprint",
+                value = signedQr.publicKeyFingerprint
+            )
+            SignatureMetaRow(
+                label = if (isFrench) "Signature" else "Signature",
+                value = signaturePreview
+            )
+            SignatureMetaRow(
+                label = if (isFrench) "Nonce / Émission" else "Nonce / Issued",
+                value = "#${signedQr.nonce.take(8).uppercase()} • $issuedLabel → $expiresLabel"
+            )
+
+            selfVerifyResult?.let { result ->
+                val isValid = result.isCryptographicallyValid
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isValid) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qr_self_verify_result_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isValid) Icons.Default.Verified else Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = if (isValid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isFrench) result.reasonFr else result.reasonEn,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isValid) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCopySignature,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_qr_signature_button")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isFrench) "Copier sig." else "Copy sig.",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Button(
+                    onClick = onSelfVerify,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("self_verify_qr_button")
+                ) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isFrench) "Vérifier" else "Verify",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignatureMetaRow(
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 private fun copySensitiveText(context: Context, value: String, isFrench: Boolean) {

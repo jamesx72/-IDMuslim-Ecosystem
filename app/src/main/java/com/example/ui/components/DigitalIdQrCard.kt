@@ -178,8 +178,11 @@ fun DigitalIdQrCard(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = Color.Black.copy(alpha = 0.25f),
-                        border = BorderStroke(1.dp, QrGoldSoft.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("offline_ready_badge")
+                        border = BorderStroke(
+                            1.dp,
+                            if (isRotating) QrEmeraldBright.copy(alpha = 0.75f) else QrGoldSoft.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.testTag(if (isRotating) "dynamic_qr_live_badge" else "offline_ready_badge")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -187,13 +190,26 @@ fun DigitalIdQrCard(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                imageVector = if (isOnline) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                imageVector = when {
+                                    isRotating -> Icons.Default.Sync
+                                    isOnline -> Icons.Default.Wifi
+                                    else -> Icons.Default.WifiOff
+                                },
                                 contentDescription = null,
-                                tint = if (isOnline) Color(0xFF6EE7B7) else QrGoldSoft,
+                                tint = when {
+                                    isRotating && secondsLeft <= 8L -> QrGoldSoft
+                                    isRotating || isOnline -> Color(0xFF6EE7B7)
+                                    else -> QrGoldSoft
+                                },
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = if (isFrench) "HORS-LIGNE PRÊT" else "OFFLINE READY",
+                                text = when {
+                                    isRotating && isFrench -> "DYNAMIQUE • ${secondsLeft}s"
+                                    isRotating -> "LIVE • ${secondsLeft}s"
+                                    isFrench -> "HORS-LIGNE PRÊT"
+                                    else -> "OFFLINE READY"
+                                },
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.6.sp,
