@@ -294,7 +294,7 @@ fun SettingsScreen(
                                     color = when {
                                         isWaqfTier -> MaterialTheme.colorScheme.secondary
                                         isEmeraldTier -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.outline
+                                        else -> MaterialTheme.colorScheme.outlineVariant
                                     }
                                 ) {
                                     Text(
@@ -305,7 +305,7 @@ fun SettingsScreen(
                                         color = when {
                                             isWaqfTier -> MaterialTheme.colorScheme.onSecondary
                                             isEmeraldTier -> MaterialTheme.colorScheme.onPrimary
-                                            else -> MaterialTheme.colorScheme.surface
+                                            else -> MaterialTheme.colorScheme.onSurface
                                         },
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                     )
@@ -1244,7 +1244,7 @@ fun SettingsScreen(
                                 Text(
                                     text = "IDMUSLIM CARD",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.92f),
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 1.sp
                                 )
@@ -1283,7 +1283,7 @@ fun SettingsScreen(
                         Text(
                             text = Translations.get(language, "shahada_text"),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = previewShahadaSize),
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.88f),
                             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
@@ -1304,7 +1304,7 @@ fun SettingsScreen(
                                     text = previewDisplayName.uppercase(),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = previewNameSize),
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = com.example.ui.theme.onBackgroundDark
                                 )
                                 Text(
                                     text = previewMemberId,
@@ -1316,12 +1316,13 @@ fun SettingsScreen(
 
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = Color.White.copy(alpha = 0.15f)
+                                color = com.example.ui.theme.BrandEmeraldMidnight.copy(alpha = 0.55f),
+                                border = androidx.compose.foundation.BorderStroke(0.5.dp, com.example.ui.theme.BrandGold.copy(alpha = 0.5f))
                             ) {
                                 Text(
                                     text = if (isSolarAdaptiveTheme) "SOLAR ACTIVE" else "CHIP SECURED",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    color = com.example.ui.theme.BrandGoldBright,
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1447,7 +1448,7 @@ fun SettingsScreen(
                                                 .size(12.dp)
                                                 .clip(CircleShape)
                                                 .background(c)
-                                                .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), CircleShape)
                                         )
                                     }
                                 }

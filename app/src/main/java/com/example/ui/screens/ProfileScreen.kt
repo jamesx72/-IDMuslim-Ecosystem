@@ -602,7 +602,7 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Red)
+                                    .background(MaterialTheme.colorScheme.error)
                                     .align(Alignment.TopEnd)
                             )
                         }
@@ -614,7 +614,7 @@ fun ProfileScreen(
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(2.dp, Color.White, CircleShape)
+                            .border(2.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f), CircleShape)
                             .clickable { showProfileMenu = true },
                         contentAlignment = Alignment.Center
                     ) {
@@ -643,7 +643,7 @@ fun ProfileScreen(
                                 Icon(
                                     imageVector = Icons.Default.WorkspacePremium,
                                     contentDescription = null,
-                                    tint = Color(0xFFFFD700)
+                                    tint = MaterialTheme.colorScheme.secondary
                                 )
                             },
                             onClick = {
@@ -680,7 +680,7 @@ fun ProfileScreen(
                                 Icon(
                                     imageVector = Icons.Default.EnhancedEncryption,
                                     contentDescription = null,
-                                    tint = Color(0xFF10B981)
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             },
                             onClick = {
@@ -694,7 +694,7 @@ fun ProfileScreen(
                                 Icon(
                                     imageVector = Icons.Default.AccountBalanceWallet,
                                     contentDescription = null,
-                                    tint = Color(0xFF38BDF8)
+                                    tint = MaterialTheme.colorScheme.tertiary
                                 )
                             },
                             onClick = {
@@ -708,7 +708,7 @@ fun ProfileScreen(
                                 Icon(
                                     imageVector = Icons.Default.Nfc,
                                     contentDescription = null,
-                                    tint = Color(0xFF10B981)
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             },
                             onClick = {
@@ -1159,7 +1159,7 @@ fun ProfileScreen(
                                                 color = when {
                                                     isWaqfTier -> MaterialTheme.colorScheme.secondary
                                                     isEmeraldTier -> MaterialTheme.colorScheme.primary
-                                                    else -> MaterialTheme.colorScheme.outline
+                                                    else -> MaterialTheme.colorScheme.outlineVariant
                                                 }
                                             ) {
                                                 Text(
@@ -1170,7 +1170,7 @@ fun ProfileScreen(
                                                     color = when {
                                                         isWaqfTier -> MaterialTheme.colorScheme.onSecondary
                                                         isEmeraldTier -> MaterialTheme.colorScheme.onPrimary
-                                                        else -> MaterialTheme.colorScheme.surface
+                                                        else -> MaterialTheme.colorScheme.onSurface
                                                     },
                                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                                 )
@@ -2272,7 +2272,7 @@ fun DigitalCardSection(
     val themeColors = when (cardTheme) {
         1 -> listOf(Color(0xFF003366), Color(0xFF001133)) // Ocean
         2 -> listOf(Color(0xFF550000), Color(0xFF220000)) // Ruby
-        else -> listOf(Color(0xFF1B4D3E), Color(0xFF0A261E)) // Default Emerald
+        else -> listOf(com.example.ui.theme.BrandEmeraldDeep, com.example.ui.theme.BrandEmeraldMidnight) // Default Emerald
     }
 
     Card(
@@ -2294,7 +2294,7 @@ fun DigitalCardSection(
                 )
                 .background(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.15f), Color.Transparent),
+                        colors = listOf(com.example.ui.theme.BrandEmeraldGlow.copy(alpha = 0.14f), Color.Transparent),
                         center = androidx.compose.ui.geometry.Offset(0f, 0f),
                         radius = 1000f
                     )
@@ -2314,7 +2314,7 @@ fun DigitalCardSection(
                         Text(
                             text = Translations.get(language, "identity_card"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = com.example.ui.theme.BrandGoldBright.copy(alpha = 0.9f),
                             letterSpacing = 1.sp
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -2326,7 +2326,7 @@ fun DigitalCardSection(
                                 text = if (privacyMode) Translations.get(language, "hidden_field") else if (fullName.isNotBlank()) fullName.uppercase() else Translations.get(language, "user").uppercase(),
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = com.example.ui.theme.onBackgroundDark,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             com.example.ui.components.DigitalVerifiedBadge(
@@ -2352,7 +2352,7 @@ fun DigitalCardSection(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
-                                    .border(2.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                                    .border(2.dp, com.example.ui.theme.BrandGold.copy(alpha = 0.65f), CircleShape),
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop
                             )
                         }
@@ -2378,7 +2378,7 @@ fun DigitalCardSection(
                                 Text(
                                     text = Translations.get(language, "date_of_birth"),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                                     letterSpacing = 1.sp,
                                     fontSize = 8.sp
                                 )
@@ -2386,7 +2386,7 @@ fun DigitalCardSection(
                                     text = if (privacyMode) Translations.get(language, "hidden_field") else if (dateOfBirth.isNotBlank()) dateOfBirth else "--/--/----",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color.White,
+                                    color = com.example.ui.theme.onBackgroundDark,
                                     fontSize = 12.sp
                                 )
                             }
@@ -2395,7 +2395,7 @@ fun DigitalCardSection(
                                 Text(
                                     text = Translations.get(language, "residence"),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                                     letterSpacing = 1.sp,
                                     fontSize = 8.sp
                                 )
@@ -2403,7 +2403,7 @@ fun DigitalCardSection(
                                     text = if (privacyMode) Translations.get(language, "hidden_field") else if (residency.isNotBlank()) residency else Translations.get(language, "not_specified"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color.White,
+                                    color = com.example.ui.theme.onBackgroundDark,
                                     fontSize = 12.sp
                                 )
                             }
@@ -2414,7 +2414,7 @@ fun DigitalCardSection(
                                 Text(
                                     text = Translations.get(language, "id_number"),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                                     letterSpacing = 1.sp,
                                     fontSize = 8.sp
                                 )
@@ -2423,7 +2423,7 @@ fun DigitalCardSection(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                     letterSpacing = 1.sp,
-                                    color = Color.White,
+                                    color = com.example.ui.theme.BrandGoldBright,
                                     fontSize = 12.sp
                                 )
                             }
@@ -2432,7 +2432,7 @@ fun DigitalCardSection(
                                 Text(
                                     text = Translations.get(language, "expiry_date"),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                                     letterSpacing = 1.sp,
                                     fontSize = 8.sp
                                 )
@@ -2441,7 +2441,7 @@ fun DigitalCardSection(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                     letterSpacing = 1.sp,
-                                    color = Color.White,
+                                    color = com.example.ui.theme.onBackgroundDark,
                                     fontSize = 12.sp
                                 )
                             }
@@ -2451,7 +2451,7 @@ fun DigitalCardSection(
                                 Text(
                                     text = "AFFILIATION",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                                     letterSpacing = 1.sp,
                                     fontSize = 8.sp
                                 )
@@ -2459,7 +2459,7 @@ fun DigitalCardSection(
                                     text = if (privacyMode) Translations.get(language, "hidden_field") else if (communityAffiliation.isNotBlank()) communityAffiliation else "--",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color.White,
+                                    color = com.example.ui.theme.onBackgroundDark,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -2471,7 +2471,7 @@ fun DigitalCardSection(
                             Text(
                                 text = Translations.get(language, "signature"),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                                 letterSpacing = 1.sp,
                                 fontSize = 8.sp
                             )
@@ -2480,7 +2480,7 @@ fun DigitalCardSection(
                                 modifier = Modifier
                                     .width(80.dp)
                                     .height(1.dp)
-                                    .background(Color.White.copy(alpha = 0.4f))
+                                    .background(com.example.ui.theme.BrandGold.copy(alpha = 0.55f))
                             )
                         }
                     }
@@ -2488,11 +2488,11 @@ fun DigitalCardSection(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.1f))
-                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                            .background(com.example.ui.theme.BrandEmeraldMidnight.copy(alpha = 0.45f))
+                            .border(1.dp, com.example.ui.theme.BrandGold.copy(alpha = 0.45f), RoundedCornerShape(8.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(modifier = Modifier.size(24.dp).border(2.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(4.dp)))
+                        Box(modifier = Modifier.size(24.dp).border(2.dp, com.example.ui.theme.BrandGoldBright.copy(alpha = 0.6f), RoundedCornerShape(4.dp)))
                     }
                 }
             }
@@ -2668,7 +2668,7 @@ fun ProfileQrSection(
                     Icon(
                         imageVector = Icons.Default.Security,
                         contentDescription = "Sécurité",
-                        tint = if (isVerified) Color(0xFF34D399) else Color(0xFFFBBF24),
+                        tint = if (isVerified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -2743,7 +2743,7 @@ fun ProfileQrSection(
                     CircularProgressIndicator(
                         progress = { secondsLeft / 30f },
                         modifier = Modifier.size(190.dp),
-                        color = if (isVerified) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
+                        color = if (isVerified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                         strokeWidth = 3.dp,
                         trackColor = MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
                     )
@@ -3094,7 +3094,7 @@ fun TicketHistoryCard(ticket: TicketEntity, event: EventEntity, language: String
                     Text(
                         text = "Billet: ${ticket.status}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (ticket.status == "Valid") Color(0xFF34D399) else Color.Gray,
+                        color = if (ticket.status == "Valid") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -3646,7 +3646,7 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                                     .fillMaxSize(0.85f)
                                     .border(
                                         width = 2.dp,
-                                        color = if (docPhotoCaptured) Color.Green.copy(alpha = 0.8f) 
+                                        color = if (docPhotoCaptured) com.example.ui.theme.BrandEmeraldGlow.copy(alpha = 0.9f) 
                                                 else if (isDocScanning) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
                                                 else Color.White.copy(alpha = 0.4f),
                                         shape = RoundedCornerShape(12.dp)
@@ -3685,13 +3685,13 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "Success check",
-                                            tint = Color.Green,
+                                            tint = com.example.ui.theme.BrandEmeraldGlow,
                                             modifier = Modifier.size(40.dp)
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
                                             text = "DOCUMENT CAPTURÉ ET VALIDÉ",
-                                            color = Color.Green,
+                                            color = com.example.ui.theme.BrandEmeraldGlow,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.labelSmall
                                         )
@@ -3808,7 +3808,7 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                             .background(Color.Black)
                             .border(
                                 width = 3.dp,
-                                color = if (selfieCaptured) Color.Green 
+                                color = if (selfieCaptured) com.example.ui.theme.BrandEmeraldGlow 
                                         else if (isSelfieScanning) MaterialTheme.colorScheme.primary
                                         else Color.White.copy(alpha = 0.4f),
                                 shape = CircleShape
@@ -3848,13 +3848,13 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Success selfie",
-                                    tint = Color.Green,
+                                    tint = com.example.ui.theme.BrandEmeraldGlow,
                                     modifier = Modifier.size(48.dp)
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = "SELFIE COMPATIBLE",
-                                    color = Color.Green,
+                                    color = com.example.ui.theme.BrandEmeraldGlow,
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.labelSmall
                                 )
@@ -3998,13 +3998,13 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                             
                             // Visual checkboxes representing uploaded statuses
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = Color.Green, modifier = Modifier.size(18.dp))
+                                Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text("Copie photo du $docType validée", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = Color.Green, modifier = Modifier.size(18.dp))
+                                Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text("Test de présence biométrique (Selfie) validé", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             }
@@ -4085,7 +4085,7 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = "Success Verification",
-                        tint = Color.Green,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(72.dp)
                     )
                     Spacer(modifier = Modifier.height(16.dp))
@@ -4392,11 +4392,11 @@ fun CredentialsDashboardSection(
     onStartVerification: () -> Unit = {}
 ) {
     val certColors = if (verificationStatus == "SUSPENDED") {
-        listOf(Color(0xFF991B1B), Color(0xFF7F1D1D)) // Dark Red for suspended
+        listOf(com.example.ui.theme.errorContainerDark, com.example.ui.theme.onErrorDark) // High-contrast crimson for suspended
     } else if (isVerified) {
-        listOf(Color(0xFF0F5A47), Color(0xFF1B4D3E)) // Dark Emerald for verified
+        listOf(com.example.ui.theme.BrandEmeraldDeep, com.example.ui.theme.BrandEmeraldMidnight) // Deep Emerald for verified
     } else {
-        listOf(Color(0xFF4A4A4A), Color(0xFF2C2C2C)) // Dark Slate for unverified
+        listOf(com.example.ui.theme.BrandEmeraldMidnight, com.example.ui.theme.BrandObsidian) // Obsidian Emerald for unverified
     }
 
     Column(
@@ -4533,26 +4533,27 @@ fun CredentialsDashboardSection(
                             Text(
                                 text = "IDMUSLIM SECURITY SYSTEMS",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = com.example.ui.theme.BrandGoldBright.copy(alpha = 0.85f),
                                 letterSpacing = 1.sp
                             )
                             Text(
                                 text = Translations.get(language, "credential_certificate").uppercase(),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = com.example.ui.theme.onBackgroundDark
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .background(Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                                .background(com.example.ui.theme.BrandEmeraldMidnight.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .border(1.dp, com.example.ui.theme.BrandGold.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = if (isVerified) "ORIGINAL VRAI" else "PROVISOIRE",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = com.example.ui.theme.BrandGoldBright
                             )
                         }
                     }
@@ -4562,14 +4563,14 @@ fun CredentialsDashboardSection(
                     Text(
                         text = "TITULAIRE DU JUSTIFICATIF",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.5f),
+                        color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                         letterSpacing = 1.sp
                     )
                     Text(
                         text = if (fullName.isNotBlank()) fullName.uppercase() else "CITOYEN",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = com.example.ui.theme.onBackgroundDark
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -4582,13 +4583,13 @@ fun CredentialsDashboardSection(
                             Text(
                                 text = "N° DE CITOYEN",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.5f)
+                                color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f)
                             )
                             Text(
                                 text = memberId,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                color = Color.White,
+                                color = com.example.ui.theme.BrandGoldBright,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -4596,12 +4597,12 @@ fun CredentialsDashboardSection(
                             Text(
                                 text = "VALIDITÉ",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.5f)
+                                color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f)
                             )
                             Text(
                                 text = "JUSQU'AU $expiryDate",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
+                                color = com.example.ui.theme.onBackgroundDark,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -4609,7 +4610,7 @@ fun CredentialsDashboardSection(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.2f), thickness = 1.dp)
+                    HorizontalDivider(color = com.example.ui.theme.BrandGold.copy(alpha = 0.35f), thickness = 1.dp)
 
                     Spacer(modifier = Modifier.height(12.dp))
 
@@ -4621,14 +4622,14 @@ fun CredentialsDashboardSection(
                         Text(
                             text = Translations.get(language, "authorized_by"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.6f),
+                            color = com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f),
                             fontSize = 8.sp
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Security,
                                 contentDescription = "Shield Verified",
-                                tint = if (isVerified) Color(0xFF25D366) else Color.White.copy(alpha = 0.5f),
+                                tint = if (isVerified) com.example.ui.theme.BrandEmeraldGlow else com.example.ui.theme.onBackgroundDark.copy(alpha = 0.7f),
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -4636,7 +4637,7 @@ fun CredentialsDashboardSection(
                                 text = if (verificationStatus == "SUSPENDED") "SUSPENDED" else if (isVerified) "VERIFIED" else verificationStatus.ifEmpty { "UNVERIFIED" },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (verificationStatus == "SUSPENDED") Color(0xFFEF4444) else if (isVerified) Color(0xFF25D366) else Color.White.copy(alpha = 0.5f)
+                                color = if (verificationStatus == "SUSPENDED") MaterialTheme.colorScheme.error else if (isVerified) com.example.ui.theme.BrandEmeraldGlow else com.example.ui.theme.onBackgroundDark.copy(alpha = 0.75f)
                             )
                         }
                     }
@@ -5558,7 +5559,7 @@ fun PaymentDialog(
                                             Icon(
                                                 imageVector = if (cryptoAddressCopied) Icons.Default.CheckCircle else Icons.Default.Link,
                                                 contentDescription = "Copy",
-                                                tint = if (cryptoAddressCopied) Color(0xFF1B4D3E) else MaterialTheme.colorScheme.primary,
+                                                tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -5735,7 +5736,7 @@ fun PayPalWebView(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = if (isFrench) "Fermer" else "Close",
-                                tint = Color.White
+                                tint = com.example.ui.theme.onBackgroundDark
                             )
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -5743,7 +5744,7 @@ fun PayPalWebView(
                                 text = Translations.get(if (isFrench) "fr" else "en", "paypal_dialog_title"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
+                                color = com.example.ui.theme.onBackgroundDark
                             )
                             val currencySymbol = if (effectiveCurrency == "USD") "$" else "€"
                             Text(
@@ -5817,7 +5818,10 @@ fun PayPalWebView(
                     } else {
                         Button(
                             onClick = { openInCustomTabs() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF003087)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
+                            ),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -5827,14 +5831,14 @@ fun PayPalWebView(
                             Icon(
                                 imageVector = Icons.Default.Public,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (isFrench) "Continuer sur PayPal (Custom Tabs)" else "Continue on PayPal (Custom Tabs)",
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSecondary
                             )
                         }
 
@@ -5920,7 +5924,10 @@ fun PayPalWebView(
                                     }
                                 },
                                 enabled = !isVerifying,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF064E3B)),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -5930,7 +5937,7 @@ fun PayPalWebView(
                                 Text(
                                     text = if (isFrench) "Vérifier le statut serveur" else "Verify server status",
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
                             }
                         }
@@ -6019,8 +6026,8 @@ fun VerificationStatusDashboard(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isVerified) Color(0xFFD1E7DD)
-                            else if (isPending) MaterialTheme.colorScheme.tertiaryContainer
+                            if (isVerified) MaterialTheme.colorScheme.primaryContainer
+                            else if (isPending) MaterialTheme.colorScheme.secondaryContainer
                             else MaterialTheme.colorScheme.surfaceVariant
                         ),
                     contentAlignment = Alignment.Center
@@ -6030,8 +6037,8 @@ fun VerificationStatusDashboard(
                                       else if (isPending) Icons.Default.Refresh 
                                       else Icons.Default.Security,
                         contentDescription = "Status Indicator",
-                        tint = if (isVerified) Color(0xFF0F5132) 
-                               else if (isPending) MaterialTheme.colorScheme.onTertiaryContainer
+                        tint = if (isVerified) MaterialTheme.colorScheme.primary
+                               else if (isPending) MaterialTheme.colorScheme.secondary
                                else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp)
                     )
@@ -6067,9 +6074,9 @@ fun VerificationStatusDashboard(
                                 .clip(CircleShape)
                                 .background(
                                     if (isBetweenCompleted) {
-                                        if (isVerified) Color(0xFF198754) else MaterialTheme.colorScheme.primary
+                                        MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
+                                        MaterialTheme.colorScheme.outlineVariant
                                     }
                                 )
                         )
@@ -6086,7 +6093,7 @@ fun VerificationStatusDashboard(
                                 .clip(CircleShape)
                                 .background(
                                     if (isTrue) {
-                                        if (isVerified) Color(0xFFE8F5E9) else MaterialTheme.colorScheme.primaryContainer
+                                        MaterialTheme.colorScheme.primaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.surfaceVariant
                                     }
@@ -6094,9 +6101,9 @@ fun VerificationStatusDashboard(
                                 .border(
                                     width = 2.dp,
                                     color = if (isTrue) {
-                                        if (isVerified) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary
+                                        MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                        MaterialTheme.colorScheme.outline
                                     },
                                     shape = CircleShape
                                 ),
@@ -6106,14 +6113,14 @@ fun VerificationStatusDashboard(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Done",
-                                    tint = if (isVerified) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             } else if (isTrue && index == steps.lastIndex) {
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Success",
-                                    tint = Color(0xFF239B56),
+                                    tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             } else {
@@ -6227,13 +6234,13 @@ fun VerificationSuccessAlert(
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFE8F5E9)),
+                            .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Success Star",
-                            tint = Color(0xFF2E7D32),
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(40.dp)
                         )
                     }
@@ -6261,7 +6268,10 @@ fun VerificationSuccessAlert(
                         onDismiss()
                         onViewId()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
                     Text("Visualiser ma Carte d'Identité")
