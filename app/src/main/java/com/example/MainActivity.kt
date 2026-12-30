@@ -21,6 +21,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.withFrameNanos
 import com.example.network.ApiClient
 import com.example.network.EmailService
 import com.example.nfc.ProfileApduService
@@ -48,6 +53,8 @@ class MainActivity : FragmentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
+    enableEdgeToEdge()
+
     // Initialize secure network stack, Firebase and middleware
     com.example.utils.FirebaseHelper.initialize(this)
     ApiClient.initialize(this)
@@ -63,8 +70,9 @@ class MainActivity : FragmentActivity() {
       isSessionLocked = savedInstanceState.getBoolean(STATE_SESSION_LOCKED, false)
     }
 
-    enableEdgeToEdge()
-    com.example.notifications.PushNotificationManager.ensureNotificationChannels(this)
+    lifecycleScope.launch(Dispatchers.IO) {
+      com.example.notifications.PushNotificationManager.ensureNotificationChannels(applicationContext)
+    }
     handlePayPalReturnIntent(intent)
     handleNotificationIntent(intent)
     setContent {
@@ -73,7 +81,10 @@ class MainActivity : FragmentActivity() {
           android.Manifest.permission.POST_NOTIFICATIONS
         )
         LaunchedEffect(permissionState.status.isGranted) {
+          // Wait until initial frame transaction commits so system permission dialog never stalls SurfaceSyncGroup
+          withFrameNanos { }
           if (!permissionState.status.isGranted) {
+            delay(500L)
             permissionState.launchPermissionRequest()
           } else if (isUserAuthenticated()) {
             com.example.notifications.PushNotificationManager.syncFcmConfiguration(this@MainActivity)
@@ -81,6 +92,7 @@ class MainActivity : FragmentActivity() {
         }
       } else {
         LaunchedEffect(Unit) {
+          withFrameNanos { }
           if (isUserAuthenticated()) {
             com.example.notifications.PushNotificationManager.syncFcmConfiguration(this@MainActivity)
           }
@@ -91,9 +103,11 @@ class MainActivity : FragmentActivity() {
       val isFrench = remember {
         ApiClient.getSessionManager().getLanguage().equals("fr", ignoreCase = true)
       }
-      val canAuth = remember(isSessionLocked) { BiometricHelper.canAuthenticate(this) }
+      val canAuth = remember(isSessionLocked) {
+        if (isSessionLocked) BiometricHelper.canAuthenticate(this) else false
+      }
       val methodsLabel = remember(isSessionLocked, isFrench) {
-        BiometricHelper.getSupportedMethodsLabel(this, isFrench)
+        if (isSessionLocked) BiometricHelper.getSupportedMethodsLabel(this, isFrench) else ""
       }
 
       Box(modifier = Modifier.fillMaxSize()) {

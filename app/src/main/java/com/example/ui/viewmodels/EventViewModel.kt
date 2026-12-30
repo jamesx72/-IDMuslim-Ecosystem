@@ -8,16 +8,22 @@ import com.example.data.EventEntity
 import com.example.data.EventRepository
 import com.example.data.TicketEntity
 import com.example.network.EmailService
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 import android.net.Uri
@@ -42,14 +48,18 @@ import com.example.data.EncryptedLocalIdBackup
 import com.example.data.LocalBackupPublicSummary
 import com.example.data.DecryptedIdentityPayload
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val cryptoManager = CryptoManager.getInstance()
-    private val repository: EventRepository
-    private val activityLogDao: com.example.data.ActivityLogDao
-    private val communityPostDao: com.example.data.CommunityPostDao
-    private val userProfileDao: com.example.data.UserProfileDao
-    private val documentDao: com.example.data.DocumentDao
-    private val cachedPlaceDao: com.example.data.CachedPlaceDao
+    private val databaseDeferred = CompletableDeferred<AppDatabase>()
+    private val databaseReady = MutableStateFlow<AppDatabase?>(null)
+    private suspend fun awaitDb(): AppDatabase = databaseDeferred.await()
+    private suspend fun awaitRepository(): EventRepository = EventRepository(awaitDb().eventDao())
+    private suspend fun awaitActivityLogDao(): com.example.data.ActivityLogDao = awaitDb().activityLogDao()
+    private suspend fun awaitCommunityPostDao(): com.example.data.CommunityPostDao = awaitDb().communityPostDao()
+    private suspend fun awaitUserProfileDao(): com.example.data.UserProfileDao = awaitDb().userProfileDao()
+    private suspend fun awaitDocumentDao(): com.example.data.DocumentDao = awaitDb().documentDao()
+    private suspend fun awaitCachedPlaceDao(): com.example.data.CachedPlaceDao = awaitDb().cachedPlaceDao()
 
     val communityMapRepository = com.example.data.CommunityMapRepository()
     private val googlePlacesMapService = com.example.data.GooglePlacesMapService()
@@ -82,7 +92,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAccountSuspended = MutableStateFlow(com.example.network.ApiClient.getSessionManager().isAccountSuspended())
     val isAccountSuspended: StateFlow<Boolean> = _isAccountSuspended.asStateFlow()
 
-    private val _isDeviceCompromised = MutableStateFlow(com.example.security.DeviceIntegrityChecker.isCompromised(application))
+    private val _isDeviceCompromised = MutableStateFlow(false)
     val isDeviceCompromised: StateFlow<Boolean> = _isDeviceCompromised.asStateFlow()
 
     private val _verificationStep = MutableStateFlow("")
@@ -91,7 +101,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val _usersList = MutableStateFlow<List<com.example.data.UserDto>>(emptyList())
     val usersList: StateFlow<List<com.example.data.UserDto>> = _usersList.asStateFlow()
 
-    private val _profilePhotoBase64 = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getProfilePhotoBase64())
+    private val _profilePhotoBase64 = MutableStateFlow<String?>(null)
     val profilePhotoBase64: StateFlow<String?> = _profilePhotoBase64.asStateFlow()
 
     private val _cardTheme = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getCardTheme())
@@ -397,10 +407,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     val localBackupFiles: StateFlow<List<File>> = _localBackupFiles.asStateFlow()
 
     // --- Payout & Payment Reception Configuration StateFlows ---
-    private val _payoutConfig = MutableStateFlow(loadInitialPayoutConfig())
+    private val _payoutConfig = MutableStateFlow(com.example.data.PayoutConfig())
     val payoutConfig: StateFlow<com.example.data.PayoutConfig> = _payoutConfig.asStateFlow()
 
-    private val _receivedPayments = MutableStateFlow<List<com.example.data.ReceivedPaymentRecord>>(loadInitialReceivedPayments())
+    private val _receivedPayments = MutableStateFlow<List<com.example.data.ReceivedPaymentRecord>>(emptyList())
     val receivedPayments: StateFlow<List<com.example.data.ReceivedPaymentRecord>> = _receivedPayments.asStateFlow()
 
     private fun loadInitialPayoutConfig(): com.example.data.PayoutConfig {
@@ -483,16 +493,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        val database = AppDatabase.getDatabase(application)
-        val eventDao = database.eventDao()
-        activityLogDao = database.activityLogDao()
-        communityPostDao = database.communityPostDao()
-        userProfileDao = database.userProfileDao()
-        documentDao = database.documentDao()
-        cachedPlaceDao = database.cachedPlaceDao()
-        repository = EventRepository(eventDao)
-
-        cachedCommunityPlaces = cachedPlaceDao.getAllCachedPlaces()
+        cachedCommunityPlaces = databaseReady
+            .filterNotNull()
+            .flatMapLatest { db -> db.cachedPlaceDao().getAllCachedPlaces() }
             .map { list -> list.map { it.toCommunityPlace() } }
             .stateIn(
                 scope = viewModelScope,
@@ -500,7 +503,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 initialValue = emptyList()
             )
 
-        cachedDocuments = documentDao.getAllDocuments()
+        cachedDocuments = databaseReady
+            .filterNotNull()
+            .flatMapLatest { db -> db.documentDao().getAllDocuments() }
             .map { list -> list.map { it.decrypted(cryptoManager) } }
             .stateIn(
                 scope = viewModelScope,
@@ -509,7 +514,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             )
 
         val uid = try { FirebaseAuth.getInstance().currentUser?.uid ?: "" } catch (e: Throwable) { "" }
-        cachedUserProfile = userProfileDao.getUserProfile(uid)
+        cachedUserProfile = databaseReady
+            .filterNotNull()
+            .flatMapLatest { db -> db.userProfileDao().getUserProfile(uid) }
             .map { entity -> entity?.decrypted(cryptoManager) }
             .stateIn(
                 scope = viewModelScope,
@@ -517,17 +524,49 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 initialValue = null
             )
 
-        communityPosts = communityPostDao.getAllPosts().stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        communityPosts = databaseReady
+            .filterNotNull()
+            .flatMapLatest { db -> db.communityPostDao().getAllPosts() }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
-        activityLogs = activityLogDao.getAllLogs().stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        activityLogs = databaseReady
+            .filterNotNull()
+            .flatMapLatest { db -> db.activityLogDao().getAllLogs() }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
+
+        // Move heavy native SQLCipher loading, KeyStore checks, disk scans, and JSON reflection off the main thread
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val database = AppDatabase.getDatabase(application)
+                databaseDeferred.complete(database)
+                databaseReady.value = database
+            } catch (e: Throwable) {
+                databaseDeferred.completeExceptionally(e)
+                android.util.Log.e("EventViewModel", "Database initialization failed: ${e.javaClass.simpleName}", e)
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _isDeviceCompromised.value = com.example.security.DeviceIntegrityChecker.isCompromised(application)
+            if (_profilePhotoBase64.value == null) {
+                _profilePhotoBase64.value = com.example.network.ApiClient.getSessionManager().getProfilePhotoBase64()
+            }
+            if (!_payoutConfig.value.isConfigured) {
+                _payoutConfig.value = loadInitialPayoutConfig()
+            }
+            if (_receivedPayments.value.isEmpty()) {
+                _receivedPayments.value = loadInitialReceivedPayments()
+            }
+            refreshLocalBackupList(application)
+        }
 
         viewModelScope.launch {
             cachedUserProfile.collect { profile ->
@@ -570,8 +609,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            documentDao.getAllDocuments().collect { docs ->
-                val decryptedDocs = docs.map { it.decrypted(cryptoManager) }
+            awaitDocumentDao().getAllDocuments().collect { docs ->
+                val decryptedDocs = withContext(Dispatchers.Default) {
+                    docs.map { it.decrypted(cryptoManager) }
+                }
                 if (decryptedDocs.isNotEmpty() || _userDocuments.value.isEmpty()) {
                     _userDocuments.value = decryptedDocs.map { doc ->
                         UserDocument(doc.id, doc.name, doc.url, doc.uploadedAt)
@@ -628,18 +669,16 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        refreshLocalBackupList(application)
-
         // Seed and sync offline-first map places (mosques, halal spots, events) into Room
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val (savedLat, savedLng, _) = com.example.network.ApiClient.getSessionManager().getLastSolarLocation()
                 val userLat = if (savedLat != 0.0) savedLat else com.example.data.CommunityMapRepository.DEFAULT_LAT
                 val userLng = if (savedLng != 0.0) savedLng else com.example.data.CommunityMapRepository.DEFAULT_LNG
-                val existingCount = cachedPlaceDao.getPlaceCount()
-                val currentEvents = repository.allEvents.first()
+                val existingCount = awaitCachedPlaceDao().getPlaceCount()
+                val currentEvents = awaitRepository().allEvents.first()
                 if (existingCount == 0) {
-                    communityMapRepository.syncPlacesWithCache(cachedPlaceDao, userLat, userLng, currentEvents)
+                    communityMapRepository.syncPlacesWithCache(awaitCachedPlaceDao(), userLat, userLng, currentEvents)
                 }
                 _isMapPlacesCached.value = true
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -650,13 +689,13 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Keep Room places cache synchronized with any event updates
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
-                repository.allEvents.collect { dbEvents ->
+                awaitRepository().allEvents.collect { dbEvents ->
                     val (savedLat, savedLng, _) = com.example.network.ApiClient.getSessionManager().getLastSolarLocation()
                     val userLat = if (savedLat != 0.0) savedLat else com.example.data.CommunityMapRepository.DEFAULT_LAT
                     val userLng = if (savedLng != 0.0) savedLng else com.example.data.CommunityMapRepository.DEFAULT_LNG
-                    communityMapRepository.syncPlacesWithCache(cachedPlaceDao, userLat, userLng, dbEvents)
+                    communityMapRepository.syncPlacesWithCache(awaitCachedPlaceDao(), userLat, userLng, dbEvents)
                     _isMapPlacesCached.value = true
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -679,7 +718,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val sessionManager = com.example.network.ApiClient.getSessionManager()
         val authorName = sessionManager.getProfileFullName()?.takeIf { it.isNotEmpty() } ?: "Admin"
         viewModelScope.launch {
-            communityPostDao.insertPost(
+            awaitCommunityPostDao().insertPost(
                 com.example.data.CommunityPostEntity(
                     title = title,
                     content = content,
@@ -695,7 +734,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteCommunityPost(postId: Int) {
         viewModelScope.launch {
-            communityPostDao.deletePost(postId)
+            awaitCommunityPostDao().deletePost(postId)
             logActivity("DELETE_POST", "Deleted post ID: $postId")
         }
     }
@@ -1025,7 +1064,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun persistLocalActivityLog(entry: FirestoreActivityLog) {
         viewModelScope.launch {
-            activityLogDao.insertLog(
+            awaitActivityLogDao().insertLog(
                 com.example.data.ActivityLogEntity(
                     timestamp = entry.timestamp,
                     actionType = entry.actionType,
@@ -1045,7 +1084,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             val safeAction = actionType.take(100)
             val safeDescription = description.take(1000)
             val safeLocation = location.take(200)
-            activityLogDao.insertLog(
+            awaitActivityLogDao().insertLog(
                 com.example.data.ActivityLogEntity(
                     timestamp = ts,
                     actionType = safeAction,
@@ -1256,7 +1295,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     viewModelScope.launch {
-                        val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                        val existing = awaitUserProfileDao().getUserProfileSync(user.uid)?.decrypted(cryptoManager)
                         val updatedProfile = com.example.data.UserProfileEntity(
                             uid = user.uid,
                             fullName = it.fullName.ifEmpty { existing?.fullName ?: "" },
@@ -1276,7 +1315,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             lastSyncTime = existing?.lastSyncTime ?: 0L
                         )
                         if (existing == null || updatedProfile != existing) {
-                            userProfileDao.insertUserProfile(
+                            awaitUserProfileDao().insertUserProfile(
                                 updatedProfile.copy(lastSyncTime = System.currentTimeMillis()).encrypted(cryptoManager)
                             )
                         }
@@ -1408,7 +1447,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     viewModelScope.launch {
-                        val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                        val existing = awaitUserProfileDao().getUserProfileSync(user.uid)?.decrypted(cryptoManager)
                         if (existing != null) {
                             val updatedProfile = existing.copy(
                                 dob = it.dob,
@@ -1421,7 +1460,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                 expiryDate = if (it.expiryDate.isNotEmpty()) it.expiryDate else existing.expiryDate
                             )
                             if (updatedProfile != existing) {
-                                userProfileDao.insertUserProfile(
+                                awaitUserProfileDao().insertUserProfile(
                                     updatedProfile.copy(lastSyncTime = System.currentTimeMillis()).encrypted(cryptoManager)
                                 )
                             }
@@ -1562,7 +1601,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                     docType = "ID Verification"
                                 ).encrypted(cryptoManager)
                             }
-                            documentDao.insertAll(entities)
+                            awaitDocumentDao().insertAll(entities)
                         }
                     }
                     val now = System.currentTimeMillis()
@@ -1804,7 +1843,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             status = "VERIFIED"
                         ).encrypted(cryptoManager)
                     }
-                    documentDao.insertAll(entities)
+                    awaitDocumentDao().insertAll(entities)
                 }
             }
             .addOnFailureListener { e ->
@@ -1848,7 +1887,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                 status = "VERIFIED"
                             ).encrypted(cryptoManager)
                         }
-                        documentDao.insertAll(entities)
+                        awaitDocumentDao().insertAll(entities)
                     }
                 }
             }
@@ -1864,7 +1903,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         // Cache locally in Room immediately with hardware key encryption
         viewModelScope.launch {
-            documentDao.insertDocument(
+            awaitDocumentDao().insertDocument(
                 com.example.data.DocumentEntity(
                     id = docId,
                     name = docName,
@@ -1938,7 +1977,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteUserDocument(docId: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            documentDao.deleteDocumentById(docId)
+            awaitDocumentDao().deleteDocumentById(docId)
         }
         val user = FirebaseAuth.getInstance().currentUser
         if (user == null) {
@@ -1984,7 +2023,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             status = "PENDING"
         ).encrypted(cryptoManager)
         viewModelScope.launch {
-            documentDao.insertDocument(localDoc)
+            awaitDocumentDao().insertDocument(localDoc)
         }
 
         val user = FirebaseAuth.getInstance().currentUser ?: return
@@ -2238,7 +2277,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSensitiveDataCache(onComplete: () -> Unit = {}) {
         viewModelScope.launch {
-            documentDao.clearAll()
+            awaitDocumentDao().clearAll()
             com.example.network.ApiClient.getSessionManager().addSecurityAuditLog("Purge Sécurisée", "Suppression intégrale du cache local des justificatifs")
             refreshSecurityAuditLogs()
             onComplete()
@@ -2341,7 +2380,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
         viewModelScope.launch {
             try {
-                val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                val existing = awaitUserProfileDao().getUserProfileSync(user.uid)?.decrypted(cryptoManager)
                 val newIdNumber = existing?.idNumber?.takeIf { it.isNotBlank() } ?: "IDM-${user.uid.take(8).uppercase()}"
                 
                 val now = System.currentTimeMillis()
@@ -2397,7 +2436,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     idNumber = newIdNumber,
                     lastSyncTime = System.currentTimeMillis()
                 ).encrypted(cryptoManager)
-                userProfileDao.insertUserProfile(updatedProfile)
+                awaitUserProfileDao().insertUserProfile(updatedProfile)
                 _lastBackgroundSyncTime.value = System.currentTimeMillis()
                 com.example.network.ApiClient.getSessionManager().saveLastSyncTime(System.currentTimeMillis())
             } catch (e: Exception) {
@@ -2549,7 +2588,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Single coordinated Room merge (eliminates race condition & duplicate encryption/writes)
                 if (publicProfile != null || privateIdentity != null) {
-                    val existing = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                    val existing = awaitUserProfileDao().getUserProfileSync(user.uid)?.decrypted(cryptoManager)
                     val resolvedExpiry = when {
                         privateIdentity != null && privateIdentity.expiryDate.isNotEmpty() -> privateIdentity.expiryDate
                         publicProfile != null && publicProfile.expiryDate.isNotEmpty() -> publicProfile.expiryDate
@@ -2583,7 +2622,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         lastSyncTime = existing?.lastSyncTime ?: 0L
                     )
                     if (existing == null || mergedProfile != existing) {
-                        userProfileDao.insertUserProfile(
+                        awaitUserProfileDao().insertUserProfile(
                             mergedProfile.copy(lastSyncTime = System.currentTimeMillis()).encrypted(cryptoManager)
                         )
                     }
@@ -2713,18 +2752,24 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
-    val allEvents: StateFlow<List<EventEntity>> = repository.allEvents.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
-
-    fun getMemberTickets(memberId: String): StateFlow<List<TicketEntity>> {
-        return repository.getTicketsForMember(memberId).stateIn(
+    val allEvents: StateFlow<List<EventEntity>> = databaseReady
+        .filterNotNull()
+        .flatMapLatest { db -> EventRepository(db.eventDao()).allEvents }
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
+
+    fun getMemberTickets(memberId: String): StateFlow<List<TicketEntity>> {
+        return databaseReady
+            .filterNotNull()
+            .flatMapLatest { db -> EventRepository(db.eventDao()).getTicketsForMember(memberId) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
     }
 
     fun createEvent(
@@ -2749,11 +2794,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 maxTickets = maxTickets,
                 availableTickets = maxTickets
             )
-            repository.insertEvent(event)
+            awaitRepository().insertEvent(event)
             val (savedLat, savedLng, _) = com.example.network.ApiClient.getSessionManager().getLastSolarLocation()
             val userLat = if (savedLat != 0.0) savedLat else com.example.data.CommunityMapRepository.DEFAULT_LAT
             val userLng = if (savedLng != 0.0) savedLng else com.example.data.CommunityMapRepository.DEFAULT_LNG
-            communityMapRepository.cacheEventAsPlace(cachedPlaceDao, event, userLat, userLng)
+            communityMapRepository.cacheEventAsPlace(awaitCachedPlaceDao(), event, userLat, userLng)
         }
     }
 
@@ -2805,7 +2850,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 if (places.isNotEmpty()) {
                     try {
                         val entities = places.map { com.example.data.CachedPlaceEntity.fromCommunityPlace(it) }
-                        cachedPlaceDao.insertAll(entities)
+                        awaitCachedPlaceDao().insertAll(entities)
                         _isMapPlacesCached.value = true
                     } catch (e: Throwable) {
                         android.util.Log.w("EventViewModel", "Failed to cache Google Places results: ${e.message}")
@@ -2856,7 +2901,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 if (places.isNotEmpty()) {
                     try {
                         val entities = places.map { com.example.data.CachedPlaceEntity.fromCommunityPlace(it) }
-                        cachedPlaceDao.insertAll(entities)
+                        awaitCachedPlaceDao().insertAll(entities)
                         _isMapPlacesCached.value = true
                     } catch (e: Throwable) {
                         android.util.Log.w("EventViewModel", "Failed to cache Google Places search: ${e.message}")
@@ -2874,8 +2919,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             try {
-                val dbEvents = repository.allEvents.first()
-                communityMapRepository.syncPlacesWithCache(cachedPlaceDao, userLat, userLng, dbEvents)
+                val dbEvents = awaitRepository().allEvents.first()
+                communityMapRepository.syncPlacesWithCache(awaitCachedPlaceDao(), userLat, userLng, dbEvents)
                 _isMapPlacesCached.value = true
             } catch (e: Throwable) {
                 android.util.Log.e("EventViewModel", "Failed to refresh map places cache: ${e.message}")
@@ -2917,7 +2962,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (!registered || status != "CONFIRMED" || scanCode.isBlank()) {
                     if (status == "WAITLISTED") {
-                        repository.joinWaitlist(eventId, memberId)
+                        awaitRepository().joinWaitlist(eventId, memberId)
                     }
                     onResult(false)
                     return@launch
@@ -2929,9 +2974,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     scanCode = scanCode,
                     status = "Valid"
                 )
-                val success = repository.registerForEvent(ticket)
+                val success = awaitRepository().registerForEvent(ticket)
                 if (success) {
-                    val event = repository.getEventById(eventId)
+                    val event = awaitRepository().getEventById(eventId)
                     event?.let {
                         if (memberEmail.isNotBlank()) {
                             EmailService.sendConfirmationEmail(memberEmail, it.title)
@@ -2974,9 +3019,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 onResult(false)
                 return@launch
             }
-            val success = repository.joinWaitlist(eventId, memberId)
+            val success = awaitRepository().joinWaitlist(eventId, memberId)
             if (success) {
-                val event = repository.getEventById(eventId)
+                val event = awaitRepository().getEventById(eventId)
                 event?.let {
                     if (memberEmail.isNotBlank()) {
                         EmailService.sendWaitlistJoinedEmail(memberEmail, it.title)
@@ -3025,7 +3070,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val publicProfile = publicSnap.toObject(com.example.data.PublicProfile::class.java)
                 val privateIdentity = privateSnap.toObject(com.example.data.PrivateIdentity::class.java)?.decrypted(cryptoManager)
 
-                val local = userProfileDao.getUserProfileSync(user.uid)?.decrypted(cryptoManager)
+                val local = awaitUserProfileDao().getUserProfileSync(user.uid)?.decrypted(cryptoManager)
                 val cloudProfile = com.example.data.UserProfileEntity(
                     uid = user.uid,
                     fullName = publicProfile?.fullName ?: "",
@@ -3046,7 +3091,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 )
 
                 if (local == null) {
-                    userProfileDao.insertUserProfile(cloudProfile.encrypted(cryptoManager))
+                    awaitUserProfileDao().insertUserProfile(cloudProfile.encrypted(cryptoManager))
                     _syncStatusMessage.value = "Données Cloud synchronisées dans la base Room locale."
                 } else {
                     val diffs = mutableListOf<String>()
@@ -3133,7 +3178,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             }
 
                         val updatedLocal = local.copy(lastSyncTime = System.currentTimeMillis())
-                        userProfileDao.insertUserProfile(updatedLocal.encrypted(cryptoManager))
+                        awaitUserProfileDao().insertUserProfile(updatedLocal.encrypted(cryptoManager))
 
                         _syncConflict.value = null
                         _syncStatusMessage.value = "Succès : La version locale (Room) a écrasé la version Cloud (Firestore)."
@@ -3157,7 +3202,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     val cloud = type.cloudProfile
                     try {
                         val cloudWithSyncTime = cloud.copy(lastSyncTime = System.currentTimeMillis())
-                        userProfileDao.insertUserProfile(cloudWithSyncTime.encrypted(cryptoManager))
+                        awaitUserProfileDao().insertUserProfile(cloudWithSyncTime.encrypted(cryptoManager))
 
                         updateProfileFullName(cloud.fullName)
                         updateProfileCommunityAffiliation(cloud.community)
@@ -3187,9 +3232,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelTicket(ticket: TicketEntity) {
         viewModelScope.launch {
-            val promotedWaitlistEntry = repository.cancelTicketAndProcessWaitlist(ticket)
+            val promotedWaitlistEntry = awaitRepository().cancelTicketAndProcessWaitlist(ticket)
             if (promotedWaitlistEntry != null) {
-                val event = repository.getEventById(ticket.eventId)
+                val event = awaitRepository().getEventById(ticket.eventId)
                 if (event != null) {
                     logActivity(
                         "WAITLIST_PROMOTED",
@@ -3215,10 +3260,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                val profile = userProfileDao.getUserProfileSync(user.uid)
-                val docs = try { documentDao.getAllDocuments().first() } catch (e: Exception) { emptyList() }
-                val logs = try { activityLogDao.getAllLogs().first() } catch (e: Exception) { emptyList() }
-                val posts = try { communityPostDao.getAllPosts().first() } catch (e: Exception) { emptyList() }
+                val profile = awaitUserProfileDao().getUserProfileSync(user.uid)
+                val docs = try { awaitDocumentDao().getAllDocuments().first() } catch (e: Exception) { emptyList() }
+                val logs = try { awaitActivityLogDao().getAllLogs().first() } catch (e: Exception) { emptyList() }
+                val posts = try { awaitCommunityPostDao().getAllPosts().first() } catch (e: Exception) { emptyList() }
 
                 val backupDump = com.example.data.RoomDatabaseBackup(
                     backupTimestamp = System.currentTimeMillis(),
@@ -3321,15 +3366,15 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         val backup = adapter.fromJson(decryptedJson)
 
                         if (backup != null) {
-                            backup.userProfile?.let { userProfileDao.insertUserProfile(it) }
+                            backup.userProfile?.let { awaitUserProfileDao().insertUserProfile(it) }
                             if (backup.documents.isNotEmpty()) {
-                                documentDao.insertAll(backup.documents)
+                                awaitDocumentDao().insertAll(backup.documents)
                             }
                             for (log in backup.activityLogs) {
-                                activityLogDao.insertLog(log)
+                                awaitActivityLogDao().insertLog(log)
                             }
                             for (post in backup.communityPosts) {
-                                communityPostDao.insertPost(post)
+                                awaitCommunityPostDao().insertPost(post)
                             }
 
                             _backupStatusMessage.value = "✅ Base Room restaurée avec succès depuis la sauvegarde Cloud !"
@@ -3403,8 +3448,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 // 1. Gather all profile and identity records
-                val roomProfile = userProfileDao.getUserProfileSync(uid)
-                val docs = try { documentDao.getAllDocuments().first() } catch (e: Exception) { emptyList() }
+                val roomProfile = awaitUserProfileDao().getUserProfileSync(uid)
+                val docs = try { awaitDocumentDao().getAllDocuments().first() } catch (e: Exception) { emptyList() }
                 val auditLogs = sessionManager.getSecurityAuditLogs()
 
                 val memberId = roomProfile?.idNumber?.ifBlank { "IDM-${(10000..99999).random()}" } ?: "IDM-${(10000..99999).random()}"
@@ -3637,9 +3682,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (payload != null) {
                     val sessionManager = com.example.network.ApiClient.getSessionManager()
-                    payload.userProfile?.let { userProfileDao.insertUserProfile(it) }
+                    payload.userProfile?.let { awaitUserProfileDao().insertUserProfile(it) }
                     if (payload.documents.isNotEmpty()) {
-                        documentDao.insertAll(payload.documents)
+                        awaitDocumentDao().insertAll(payload.documents)
                     }
 
                     sessionManager.saveProfileFullName(payload.fullName)

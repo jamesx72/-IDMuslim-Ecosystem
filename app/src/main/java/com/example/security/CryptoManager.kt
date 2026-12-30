@@ -48,10 +48,18 @@ class CryptoManager {
         }
     }
 
+    @Volatile
     private var keyStore: KeyStore? = null
+    @Volatile
+    private var cachedSecretKey: SecretKey? = null
+    @Volatile
+    private var keyStoreInitAttempted: Boolean = false
     private var testFallbackKey: SecretKey? = null
 
-    init {
+    @Synchronized
+    private fun ensureKeyStore(): KeyStore? {
+        if (keyStoreInitAttempted) return keyStore
+        keyStoreInitAttempted = true
         try {
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
             ks.load(null)
@@ -65,6 +73,7 @@ class CryptoManager {
                 keyStore = null
             }
         }
+        return keyStore
     }
 
     private fun generateEphemeralAesKey(): SecretKey? {
@@ -77,8 +86,15 @@ class CryptoManager {
         }
     }
 
+    private fun invalidateCachedKey() {
+        cachedSecretKey = null
+    }
+
+    @Synchronized
     private fun getSecretKey(): SecretKey? {
-        val ks = keyStore
+        cachedSecretKey?.let { return it }
+
+        val ks = ensureKeyStore()
         if (ks != null) {
             try {
                 if (!ks.containsAlias(KEY_ALIAS)) {
@@ -102,6 +118,7 @@ class CryptoManager {
 
                 val entry = ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
                 if (entry != null) {
+                    cachedSecretKey = entry.secretKey
                     return entry.secretKey
                 }
             } catch (e: Throwable) {
@@ -116,6 +133,7 @@ class CryptoManager {
             if (testFallbackKey == null) {
                 testFallbackKey = generateEphemeralAesKey()
             }
+            cachedSecretKey = testFallbackKey
             return testFallbackKey
         }
         return null
@@ -143,6 +161,9 @@ class CryptoManager {
             val base64 = Base64.encodeToString(combined, Base64.NO_WRAP)
             "$ENCRYPTED_PREFIX$base64"
         } catch (e: Throwable) {
+            if (e is java.security.InvalidKeyException || e is java.security.KeyStoreException) {
+                invalidateCachedKey()
+            }
             Log.e(TAG, "Encryption failed: ${e.javaClass.simpleName}")
             null
         }
@@ -184,6 +205,9 @@ class CryptoManager {
             val decryptedBytes = cipher.doFinal(cipherBytes)
             String(decryptedBytes, Charsets.UTF_8)
         } catch (e: Throwable) {
+            if (e is java.security.InvalidKeyException || e is java.security.KeyStoreException) {
+                invalidateCachedKey()
+            }
             Log.e(TAG, "Decryption failed: ${e.javaClass.simpleName}")
             null
         }
