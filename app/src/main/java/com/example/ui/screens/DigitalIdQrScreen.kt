@@ -95,6 +95,9 @@ fun DigitalIdQrScreen(
     val profileDob by viewModel.profileDob.collectAsStateWithLifecycle()
     val profileResidency by viewModel.profileResidency.collectAsStateWithLifecycle()
     val profileCommunity by viewModel.profileCommunityAffiliation.collectAsStateWithLifecycle()
+    val profilePhotoBase64 by viewModel.profilePhotoBase64.collectAsStateWithLifecycle()
+    val profilePassport by viewModel.profilePassportNumber.collectAsStateWithLifecycle()
+    val profileLicense by viewModel.profileLicenseNumber.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val screenSecurityEnabled by viewModel.screenSecurityEnabled.collectAsStateWithLifecycle()
 
@@ -123,6 +126,7 @@ fun DigitalIdQrScreen(
         ?: "IDMuslim Global Community"
     val resolvedDob = profileDob?.takeIf { it.isNotBlank() } ?: cachedProfile?.dob.orEmpty()
     val resolvedResidency = profileResidency?.takeIf { it.isNotBlank() } ?: cachedProfile?.residency.orEmpty()
+    val resolvedExpiry = cachedProfile?.expiryDate?.takeIf { it.isNotBlank() } ?: "2029-12-31"
 
     DigitalIdQrContent(
         memberId = resolvedMemberId,
@@ -134,6 +138,11 @@ fun DigitalIdQrScreen(
         community = resolvedCommunity,
         dateOfBirth = resolvedDob,
         residency = resolvedResidency,
+        passport = profilePassport.orEmpty(),
+        license = profileLicense.orEmpty(),
+        expiryDate = resolvedExpiry,
+        photoBase64 = profilePhotoBase64,
+        viewModel = viewModel,
         language = language,
         isOnline = isOnline,
         defaultSecureWindow = screenSecurityEnabled,
@@ -154,6 +163,11 @@ fun DigitalIdQrContent(
     community: String = "IDMuslim Global Community",
     dateOfBirth: String = "",
     residency: String = "",
+    passport: String = "",
+    license: String = "",
+    expiryDate: String = "2029-12-31",
+    photoBase64: String? = null,
+    viewModel: EventViewModel? = null,
     language: String = "fr",
     isOnline: Boolean = true,
     defaultSecureWindow: Boolean = true,
@@ -189,6 +203,7 @@ fun DigitalIdQrContent(
 
     var verifierInput by remember { mutableStateOf("") }
     var verificationResult by remember { mutableStateOf<OfflineVerificationResult?>(null) }
+    var showPdfExportDialog by remember { mutableStateOf(false) }
 
     val canIssueVerifiedQr = isVerified &&
         !isAccountSuspended &&
@@ -232,7 +247,7 @@ fun DigitalIdQrContent(
     }
 
     RelockOnBackground(
-        enabled = requireBiometricUnlock && !isAuthenticating,
+        enabled = requireBiometricUnlock && !isAuthenticating && !showPdfExportDialog,
         onRelock = {
             isBiometricUnlocked = false
             signedQr = null
@@ -727,6 +742,41 @@ fun DigitalIdQrContent(
                                         }
                                     }
 
+                                    // Export Signed Digital ID Card & Certificate as Secure PDF
+                                    OutlinedButton(
+                                        onClick = { showPdfExportDialog = true },
+                                        enabled = signedQr != null,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.25.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("export_signed_pdf_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PictureAsPdf,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isFrench) {
+                                                "Exporter Carte & Certificat en PDF (AES-256)"
+                                            } else {
+                                                "Export Card & Certificate as PDF (AES-256)"
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
                                     // Interactive Cryptographic Signature Details & Self-Check
                                     signedQr?.let { qr ->
                                         QrSignatureDetailsCard(
@@ -803,6 +853,28 @@ fun DigitalIdQrContent(
                 Spacer(modifier = Modifier.height(20.dp))
             }
         }
+    }
+
+    if (showPdfExportDialog) {
+        com.example.ui.components.SecurePdfExportDialog(
+            fullName = fullName,
+            dateOfBirth = dateOfBirth,
+            residency = residency,
+            community = community,
+            passport = passport,
+            license = license,
+            memberId = memberId,
+            verificationStatus = verificationStatus,
+            expiryDate = expiryDate,
+            photoBase64 = photoBase64,
+            viewModel = viewModel,
+            signedQr = signedQr,
+            language = language,
+            isVerified = isVerified,
+            isAccountSuspended = isAccountSuspended,
+            disclosure = disclosure,
+            onDismiss = { showPdfExportDialog = false }
+        )
     }
 }
 
