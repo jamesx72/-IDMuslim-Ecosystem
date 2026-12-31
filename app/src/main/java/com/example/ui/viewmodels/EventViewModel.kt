@@ -315,6 +315,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private var lastFirstPageFamilyIds: Set<String> = emptySet()
     private var hasLoadedExtraDocumentsPage: Boolean = false
     private var hasLoadedExtraFamilyPage: Boolean = false
+    private var isLoadingMoreActivityLogs: Boolean = false
+    private var isLoadingMoreUsers: Boolean = false
+    private var isLoadingMoreDocuments: Boolean = false
+    private var isLoadingMoreFamilyMembers: Boolean = false
 
     private val _hasMoreActivityLogs = MutableStateFlow(false)
     val hasMoreActivityLogs: StateFlow<Boolean> = _hasMoreActivityLogs.asStateFlow()
@@ -772,7 +776,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreUserActivityLogs() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         val cursor = lastActivityLogDoc ?: return
-        if (!_hasMoreActivityLogs.value) return
+        if (!_hasMoreActivityLogs.value || isLoadingMoreActivityLogs) return
+        isLoadingMoreActivityLogs = true
+        val logsPath = "users/${user.uid}/activity_logs"
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("activity_logs")
             .orderBy("timestamp", com.google.firebase.firestore.Query.Direction.DESCENDING)
@@ -780,6 +786,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .limit(activityLogsPageSize)
             .get()
             .addOnSuccessListener { snapshot ->
+                isLoadingMoreActivityLogs = false
                 val nextLogs = snapshot.documents.mapNotNull { doc ->
                     val id = doc.id
                     val timestamp = (doc.get("timestamp") as? Number)?.toLong() ?: 0L
@@ -795,7 +802,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to paginate activity logs: ${e.message}")
+                isLoadingMoreActivityLogs = false
+                com.example.utils.handleFirestoreError(e, com.example.utils.FirestoreOperationType.LIST, logsPath)
             }
     }
 
@@ -869,9 +877,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMoreUsers() {
         val cursor = lastUserDoc ?: return
-        if (!_hasMoreUsers.value) return
+        if (!_hasMoreUsers.value || isLoadingMoreUsers) return
+        isLoadingMoreUsers = true
         verifyAdminClaim { isAdmin ->
             if (!isAdmin) {
+                isLoadingMoreUsers = false
                 _hasMoreUsers.value = false
                 return@verifyAdminClaim
             }
@@ -884,6 +894,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 .limit(usersPageSize)
                 .get()
                 .addOnSuccessListener { snapshot ->
+                    isLoadingMoreUsers = false
                     val nextUsers = snapshot.documents.map(::mapUserDoc)
                     lastUserDoc = snapshot.documents.lastOrNull() ?: lastUserDoc
                     _hasMoreUsers.value = snapshot.size() >= usersPageSize.toInt()
@@ -892,7 +903,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .addOnFailureListener { e ->
-                    android.util.Log.w("EventViewModel", "Failed to paginate users: ${e.message}")
+                    isLoadingMoreUsers = false
+                    com.example.utils.handleFirestoreError(e, com.example.utils.FirestoreOperationType.LIST, "users")
                 }
         }
     }
@@ -1215,6 +1227,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         lastFirstPageFamilyIds = emptySet()
         hasLoadedExtraDocumentsPage = false
         hasLoadedExtraFamilyPage = false
+        isLoadingMoreActivityLogs = false
+        isLoadingMoreUsers = false
+        isLoadingMoreDocuments = false
+        isLoadingMoreFamilyMembers = false
         _hasMoreActivityLogs.value = false
         _hasMoreUsers.value = false
         _hasMoreDocuments.value = false
@@ -1261,6 +1277,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         userDocListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.GET, "users/${user.uid}")
                     com.example.ads.AdsManager.updateSubscriptionSnapshot(
                         com.example.ads.SubscriptionSnapshot(
                             verificationState = com.example.ads.SubscriptionVerificationState.ERROR,
@@ -1310,7 +1327,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     com.example.network.ApiClient.getSessionManager().saveVerificationStatus("SUSPENDED")
                 }
 
-                val publicProfile = snapshot.toObject(com.example.data.PublicProfile::class.java)
+                val publicProfile = snapshot.toObject(com.example.data.PublicProfile::class.java)?.let {
+                    if (it.uid.isBlank()) it.copy(uid = snapshot.id) else it
+                }
                 publicProfile?.let {
                     if (it.fullName.isNotEmpty() && it.fullName != _profileFullName.value) {
                         _profileFullName.value = it.fullName
@@ -1462,7 +1481,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         privateIdentityListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("private_profile").document("identity")
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                if (error != null) {
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.GET, "users/${user.uid}/private_profile/identity")
+                    return@addSnapshotListener
+                }
+                if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
                 triggerCardSyncPulse()
                 val privateIdentity = snapshot.toObject(com.example.data.PrivateIdentity::class.java)?.decrypted(cryptoManager)
                 privateIdentity?.let {
@@ -1531,7 +1554,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         privacySettingsListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("settings").document("privacy")
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                if (error != null) {
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.GET, "users/${user.uid}/settings/privacy")
+                    return@addSnapshotListener
+                }
+                if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
                 triggerCardSyncPulse()
                 snapshot.getString("profileVisibility")?.let {
                     _profileVisibility.value = it
@@ -1588,7 +1615,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         notificationSettingsListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("settings").document("notifications")
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                if (error != null) {
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.GET, "users/${user.uid}/settings/notifications")
+                    return@addSnapshotListener
+                }
+                if (snapshot == null || !snapshot.exists()) return@addSnapshotListener
                 val session = com.example.network.ApiClient.getSessionManager()
                 snapshot.getBoolean("prayerPushEnabled")?.let {
                     _prayerPushEnabled.value = it
@@ -1617,7 +1648,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .orderBy("uploadedAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
             .limit(documentsPageSize)
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null) return@addSnapshotListener
+                if (error != null) {
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.LIST, "users/${user.uid}/documents")
+                    return@addSnapshotListener
+                }
+                if (snapshot == null) return@addSnapshotListener
                 triggerCardSyncPulse()
                 val docs = snapshot.documents.mapNotNull { doc ->
                     val id = doc.id
@@ -1670,7 +1705,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
             .limit(familyMembersPageSize)
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null) return@addSnapshotListener
+                if (error != null) {
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.LIST, "users/${user.uid}/family_members")
+                    return@addSnapshotListener
+                }
+                if (snapshot == null) return@addSnapshotListener
                 triggerCardSyncPulse()
                 val members = snapshot.documents.mapNotNull { doc ->
                     val obj = doc.toObject(com.example.data.FamilyMember::class.java)
@@ -1907,7 +1946,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreUserDocuments() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         val cursor = lastDocumentDoc ?: return
-        if (!_hasMoreDocuments.value) return
+        if (!_hasMoreDocuments.value || isLoadingMoreDocuments) return
+        isLoadingMoreDocuments = true
+        val docsPath = "users/${user.uid}/documents"
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("documents")
             .orderBy("uploadedAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
@@ -1915,6 +1956,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .limit(documentsPageSize)
             .get()
             .addOnSuccessListener { snapshot ->
+                isLoadingMoreDocuments = false
                 val nextDocs = snapshot.documents.mapNotNull { doc ->
                     val id = doc.id
                     val rawName = doc.getString("name")
@@ -1945,7 +1987,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to paginate user documents: ${e.message}")
+                isLoadingMoreDocuments = false
+                com.example.utils.handleFirestoreError(e, com.example.utils.FirestoreOperationType.LIST, docsPath)
             }
     }
 
@@ -2574,8 +2617,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        setupRealtimeIdentitySync(force = true)
-        loadProfileFromFirestore(force = true)
+        if (_isBackgroundSyncEnabled.value) {
+            // Realtime snapshot listeners immediately deliver the latest profile/privacy/identity docs.
+            setupRealtimeIdentitySync(force = true)
+        } else {
+            loadProfileFromFirestore(force = true)
+        }
     }
 
     fun loadProfileFromFirestore(force: Boolean = false) {
@@ -2794,7 +2841,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreFamilyMembers() {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         val cursor = lastFamilyMemberDoc ?: return
-        if (!_hasMoreFamilyMembers.value) return
+        if (!_hasMoreFamilyMembers.value || isLoadingMoreFamilyMembers) return
+        isLoadingMoreFamilyMembers = true
+        val familyPath = "users/${user.uid}/family_members"
         FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
             .collection("family_members")
             .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
@@ -2802,6 +2851,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .limit(familyMembersPageSize)
             .get()
             .addOnSuccessListener { snapshot ->
+                isLoadingMoreFamilyMembers = false
                 val nextMembers = snapshot.documents.mapNotNull { doc ->
                     val obj = doc.toObject(com.example.data.FamilyMember::class.java)
                     if (obj != null) {
@@ -2820,7 +2870,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to paginate family members: ${e.message}")
+                isLoadingMoreFamilyMembers = false
+                com.example.utils.handleFirestoreError(e, com.example.utils.FirestoreOperationType.LIST, familyPath)
             }
     }
 
@@ -4199,6 +4250,11 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoadingSubscriptionHistory.value = false
             }
             .addOnFailureListener { err ->
+                com.example.utils.handleFirestoreError(
+                    err,
+                    com.example.utils.FirestoreOperationType.LIST,
+                    "users/${user.uid}/subscriptions"
+                )
                 _isLoadingSubscriptionHistory.value = false
                 _subscriptionHistoryError.value = err.localizedMessage
             }

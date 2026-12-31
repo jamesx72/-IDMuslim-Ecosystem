@@ -94,6 +94,18 @@ service cloud.firestore {
         || validOptionalNonNegativeNumber(request.resource.data, field);
     }
 
+    function validOptionalRecentMillis(data, field) {
+      return !(field in data)
+        || (data[field] is number
+            && data[field] >= 0
+            && data[field] <= request.time.toMillis() + 300000);
+    }
+
+    function validChangedOptionalRecentMillis(field) {
+      return !(field in request.resource.data.diff(resource.data).affectedKeys())
+        || validOptionalRecentMillis(request.resource.data, field);
+    }
+
     function validOptionalHttpsUrl(data, field, maxLen) {
       return !(field in data)
         || (data[field] is string
@@ -135,8 +147,8 @@ service cloud.firestore {
                     && validOptionalString(request.resource.data, 'idNumber', 100)
                     && validOptionalString(request.resource.data, 'fcmToken', 512)
                     && validOptionalString(request.resource.data, 'expiryDate', 64)
-                    && validOptionalNonNegativeNumber(request.resource.data, 'createdAt')
-                    && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
+                    && validOptionalRecentMillis(request.resource.data, 'createdAt')
+                    && validOptionalRecentMillis(request.resource.data, 'updatedAt');
 
       allow update: if isAdmin() || (
         isOwner(userId)
@@ -159,7 +171,7 @@ service cloud.firestore {
         && validChangedOptionalString('idNumber', 100)
         && validChangedOptionalString('fcmToken', 512)
         && validChangedOptionalString('expiryDate', 64)
-        && validChangedOptionalNonNegativeNumber('updatedAt')
+        && validChangedOptionalRecentMillis('updatedAt')
       );
 
       // Account deletion runs through deleteMyAccountData Cloud Function for full cascade cleanup & audit trail.
@@ -228,7 +240,7 @@ service cloud.firestore {
                                   || request.resource.data.ssnOrTaxIdHash == null
                                   || (request.resource.data.ssnOrTaxIdHash is string
                                       && request.resource.data.ssnOrTaxIdHash.size() <= 128))
-                              && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
+                              && validOptionalRecentMillis(request.resource.data, 'updatedAt');
       }
 
       // User privacy & notification settings (strictly owner-only, typed schema parity)
@@ -253,7 +265,7 @@ service cloud.firestore {
             && (!('shareLinkStatus' in request.resource.data) || request.resource.data.shareLinkStatus is bool)
             && (!('shareLinkFullName' in request.resource.data) || request.resource.data.shareLinkFullName is bool)
             && (!('shareLinkPhoto' in request.resource.data) || request.resource.data.shareLinkPhoto is bool)
-            && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt'))
+            && validOptionalRecentMillis(request.resource.data, 'updatedAt'))
           ||
           (settingId == 'notifications'
             && request.resource.data.keys().hasOnly([
@@ -281,7 +293,7 @@ service cloud.firestore {
                 || (request.resource.data.prayerLng is number
                     && request.resource.data.prayerLng >= -180
                     && request.resource.data.prayerLng <= 180))
-            && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt'))
+            && validOptionalRecentMillis(request.resource.data, 'updatedAt'))
         );
       }
 
@@ -316,7 +328,7 @@ service cloud.firestore {
                               && (!('instantQrEnabled' in request.resource.data) || request.resource.data.instantQrEnabled is bool)
                               && (!('autoIssueReceipt' in request.resource.data) || request.resource.data.autoIssueReceipt is bool)
                               && (!('isConfigured' in request.resource.data) || request.resource.data.isConfigured is bool)
-                              && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
+                              && validOptionalRecentMillis(request.resource.data, 'updatedAt');
       }
 
       // User-recorded received payment ledger entries (strictly owner-only)
@@ -343,7 +355,7 @@ service cloud.firestore {
                       && validOptionalString(request.resource.data, 'paymentMethod', 64)
                       && validOptionalString(request.resource.data, 'referenceCode', 128)
                       && validOptionalString(request.resource.data, 'status', 40)
-                      && validOptionalNonNegativeNumber(request.resource.data, 'timestamp')
+                      && validOptionalRecentMillis(request.resource.data, 'timestamp')
                       && (!('taxReceiptEligible' in request.resource.data) ||
                           request.resource.data.taxReceiptEligible is bool);
         allow update: if isOwner(userId)
@@ -369,7 +381,7 @@ service cloud.firestore {
                       && validOptionalString(request.resource.data, 'paymentMethod', 64)
                       && validOptionalString(request.resource.data, 'referenceCode', 128)
                       && validOptionalString(request.resource.data, 'status', 40)
-                      && validOptionalNonNegativeNumber(request.resource.data, 'timestamp')
+                      && validOptionalRecentMillis(request.resource.data, 'timestamp')
                       && (!('taxReceiptEligible' in request.resource.data) ||
                           request.resource.data.taxReceiptEligible is bool);
       }
@@ -390,7 +402,8 @@ service cloud.firestore {
                       && validOptionalString(request.resource.data, 'relation', 512)
                       && ('createdAt' in request.resource.data)
                       && request.resource.data.createdAt is number
-                      && request.resource.data.createdAt >= 0;
+                      && request.resource.data.createdAt >= 0
+                      && request.resource.data.createdAt <= request.time.toMillis() + 300000;
         allow update: if isOwner(userId)
                       && request.resource.data.keys().hasOnly([
                         'id', 'fullName', 'dateOfBirth', 'relation', 'createdAt'
@@ -406,7 +419,8 @@ service cloud.firestore {
                       && validOptionalString(request.resource.data, 'relation', 512)
                       && ('createdAt' in request.resource.data)
                       && request.resource.data.createdAt is number
-                      && request.resource.data.createdAt >= 0;
+                      && request.resource.data.createdAt >= 0
+                      && request.resource.data.createdAt <= request.time.toMillis() + 300000;
       }
 
       // Encrypted Room DB backups (strictly owner-only, bounded under Firestore 1 MiB limit)
@@ -421,7 +435,7 @@ service cloud.firestore {
                               && request.resource.data.encryptedJsonBlob is string
                               && request.resource.data.encryptedJsonBlob.size() > 0
                               && request.resource.data.encryptedJsonBlob.size() <= 950000
-                              && validOptionalNonNegativeNumber(request.resource.data, 'backupTimestamp')
+                              && validOptionalRecentMillis(request.resource.data, 'backupTimestamp')
                               && validOptionalString(request.resource.data, 'backupDate', 64)
                               && validOptionalString(request.resource.data, 'encryptedWith', 100)
                               && validOptionalString(request.resource.data, 'appVersion', 32)
@@ -539,14 +553,14 @@ service cloud.firestore {
           && validOptionalString(request.resource.data, 'transactionId', 80)
           && validOptionalString(request.resource.data, 'rewardType', 48)
           && ('rewardAmount' in request.resource.data)
-          && request.resource.data.rewardAmount is number
+          && request.resource.data.rewardAmount is int
           && request.resource.data.rewardAmount >= 0
           && request.resource.data.rewardAmount <= 100
           && ('timestampMs' in request.resource.data)
           && request.resource.data.timestampMs is number
           && request.resource.data.timestampMs >= 0
           && request.resource.data.timestampMs <= request.time.toMillis() + 300000
-          && (!('errorCode' in request.resource.data) || request.resource.data.errorCode is number);
+          && (!('errorCode' in request.resource.data) || request.resource.data.errorCode is int);
         allow update, delete: if false;
       }
     }
@@ -643,8 +657,8 @@ service cloud.firestore {
                             && request.resource.data.accuracyMeters <= 100000))
                     && (!('includeMedicalInfo' in request.resource.data)
                         || request.resource.data.includeMedicalInfo is bool)
-                    && validOptionalNonNegativeNumber(request.resource.data, 'createdAt')
-                    && validOptionalNonNegativeNumber(request.resource.data, 'updatedAt');
+                    && validOptionalRecentMillis(request.resource.data, 'createdAt')
+                    && validOptionalRecentMillis(request.resource.data, 'updatedAt');
       allow update: if isModerator() || (
         isAuthenticated()
         && resource.data.userId == request.auth.uid
@@ -657,7 +671,7 @@ service cloud.firestore {
             || (resource.data.status == 'ACTIVE' && request.resource.data.status in ['ACTIVE', 'RESOLVED', 'CANCELED']))
         && validChangedOptionalString('message', 1000)
         && validChangedOptionalString('location', 300)
-        && validChangedOptionalNonNegativeNumber('updatedAt')
+        && validChangedOptionalRecentMillis('updatedAt')
       );
       allow delete: if isAdmin() || (
         isAuthenticated() && resource.data.userId == request.auth.uid
@@ -672,8 +686,7 @@ service cloud.firestore {
                     && request.resource.data.keys().hasOnly(['userId', 'status', 'documentUrl', 'createdAt'])
                     && request.resource.data.status == 'PENDING'
                     && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'documentUrl', 4096)
-                    && (!('createdAt' in request.resource.data)
-                        || (request.resource.data.createdAt is number && request.resource.data.createdAt >= 0));
+                    && validOptionalRecentMillis(request.resource.data, 'createdAt');
       allow update, delete: if isAdmin();
     }
 
@@ -690,7 +703,7 @@ service cloud.firestore {
                     && validOptionalString(request.resource.data, 'targetType', 64)
                     && validOptionalString(request.resource.data, 'reason', 1000)
                     && validOptionalString(request.resource.data, 'details', 1000)
-                    && validOptionalNonNegativeNumber(request.resource.data, 'createdAt');
+                    && validOptionalRecentMillis(request.resource.data, 'createdAt');
       allow update, delete: if isModerator();
     }
 

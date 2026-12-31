@@ -3,6 +3,8 @@ package com.example.data.analytics
 import android.content.Context
 import android.util.Log
 import com.example.utils.FirebaseHelper
+import com.example.utils.FirestoreOperationType
+import com.example.utils.handleFirestoreError
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -109,7 +111,8 @@ class RealtimeAnalyticsRepository(
             )
         }
 
-        fun reportError(section: String, error: FirebaseFirestoreException) {
+        fun reportError(section: String, path: String, op: FirestoreOperationType, error: FirebaseFirestoreException) {
+            handleFirestoreError(error, op, path)
             Log.w(TAG, "Personal analytics listener warning [$section]: ${error.code}")
             when (error.code) {
                 FirebaseFirestoreException.Code.PERMISSION_DENIED,
@@ -123,7 +126,7 @@ class RealtimeAnalyticsRepository(
 
         registrations += userRef.addSnapshotListener { snap, err ->
             if (err != null) {
-                reportError("profile", err)
+                reportError("profile", "users/$uid", FirestoreOperationType.GET, err)
                 return@addSnapshotListener
             }
             if (snap != null && snap.exists()) {
@@ -150,7 +153,7 @@ class RealtimeAnalyticsRepository(
             .limit(activityLimitFor(window))
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    reportError("activity_logs", err)
+                    reportError("activity_logs", "users/$uid/activity_logs", FirestoreOperationType.LIST, err)
                     return@addSnapshotListener
                 }
                 activities = snap?.documents.orEmpty().map { doc ->
@@ -177,7 +180,7 @@ class RealtimeAnalyticsRepository(
             .limit(verificationLimitFor(window))
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    reportError("verification_history", err)
+                    reportError("verification_history", "verification_history", FirestoreOperationType.LIST, err)
                     return@addSnapshotListener
                 }
                 verifications = snap?.documents.orEmpty().map { doc ->
@@ -200,7 +203,7 @@ class RealtimeAnalyticsRepository(
             .limit(MAX_USER_SUBSCRIPTIONS_LIMIT)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    reportError("subscriptions", err)
+                    reportError("subscriptions", "users/$uid/subscriptions", FirestoreOperationType.LIST, err)
                     return@addSnapshotListener
                 }
                 subscriptions = snap?.documents.orEmpty().map { doc ->
@@ -217,7 +220,7 @@ class RealtimeAnalyticsRepository(
             .limit(donationLimitFor(window))
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    reportError("waqf_donations", err)
+                    reportError("waqf_donations", "users/$uid/waqf_donations", FirestoreOperationType.LIST, err)
                     return@addSnapshotListener
                 }
                 donations = snap?.documents.orEmpty().map { doc ->
@@ -279,7 +282,7 @@ class RealtimeAnalyticsRepository(
             .limit(limit)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    Log.w(TAG, "Admin verification_history listener error: ${err.code}")
+                    handleFirestoreError(err, FirestoreOperationType.LIST, "verification_history")
                     trySend(Result.failure(err))
                     return@addSnapshotListener
                 }
@@ -304,7 +307,7 @@ class RealtimeAnalyticsRepository(
             .limit(limit)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    Log.w(TAG, "Admin paypal_subscriptions listener error: ${err.code}")
+                    handleFirestoreError(err, FirestoreOperationType.LIST, "paypal_subscriptions")
                     trySend(Result.failure(err))
                     return@addSnapshotListener
                 }

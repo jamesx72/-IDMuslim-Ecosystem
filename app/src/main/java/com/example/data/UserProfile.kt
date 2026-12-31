@@ -35,11 +35,13 @@ import com.google.firebase.firestore.PropertyName
 @Keep
 @IgnoreExtraProperties
 data class PublicProfile(
-    @DocumentId var uid: String = "",
+    var uid: String = "",
     var fullName: String = "",
     var avatarUrl: String? = null,
     var country: String = "",
     var membershipStatus: String = "PENDING", // PENDING, ACTIVE, INACTIVE, SUSPENDED
+    @get:PropertyName("isVerified")
+    @set:PropertyName("isVerified")
     var isVerified: Boolean = false,
     var community: String = "",
     var expiryDate: String = "", // Profile or membership expiry
@@ -69,6 +71,8 @@ data class CommunityMetadata(
     var verificationLevel: Int = 1, // 0 = unverified, 1 = intermediate, 2 = high-tier eID verified
     var communityPoints: Int = 0,
     var badgeIds: List<String> = emptyList(),
+    @get:PropertyName("isActive")
+    @set:PropertyName("isActive")
     var isActive: Boolean = true,
     var department: String = "General"
 )

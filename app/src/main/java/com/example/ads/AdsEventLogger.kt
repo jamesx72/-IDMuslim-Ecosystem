@@ -3,6 +3,8 @@ package com.example.ads
 import android.content.Context
 import android.util.Log
 import com.example.utils.FirebaseHelper
+import com.example.utils.FirestoreOperationType
+import com.example.utils.handleFirestoreError
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,8 +95,10 @@ class AdsEventLogger(private val context: Context) {
     }
 
     private fun persistEventToFirestoreIfAuthenticated(event: AdsTelemetryEvent) {
+        if (event.eventType !in FIRESTORE_AUDITED_EVENT_TYPES) return
         if (FirebaseApp.getApps(context).isEmpty()) return
         val uid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull() ?: return
+        val docPath = "users/$uid/ad_events/${event.eventId}"
         runCatching {
             val payload = hashMapOf<String, Any>(
                 "eventType" to event.eventType,
@@ -114,7 +118,7 @@ class AdsEventLogger(private val context: Context) {
                 .document(event.eventId)
                 .set(payload)
                 .addOnFailureListener { e ->
-                    Log.w(TAG, "Ad telemetry write skipped: ${e.message}")
+                    handleFirestoreError(e, FirestoreOperationType.CREATE, docPath)
                 }
         }.onFailure { e ->
             Log.w(TAG, "Unable to log ad telemetry to Firestore: ${e.message}")
@@ -145,5 +149,14 @@ class AdsEventLogger(private val context: Context) {
         const val EVENT_REWARD_DUPLICATE_BLOCKED = "AD_REWARD_DUPLICATE_BLOCKED"
         const val EVENT_CLOSED_NO_REWARD = "AD_CLOSED_NO_REWARD"
         const val EVENT_ELIGIBILITY_SKIPPED = "AD_ELIGIBILITY_SKIPPED"
+
+        private val FIRESTORE_AUDITED_EVENT_TYPES = setOf(
+            EVENT_INIT_FAILED,
+            EVENT_SHOW_STARTED,
+            EVENT_SHOW_FAILED,
+            EVENT_REWARD_CONFIRMED,
+            EVENT_REWARD_DUPLICATE_BLOCKED,
+            EVENT_CLOSED_NO_REWARD
+        )
     }
 }

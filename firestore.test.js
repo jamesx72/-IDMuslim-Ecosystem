@@ -389,3 +389,233 @@ test("payment_intents: client cannot create; owner may only transition PENDING t
     })
   );
 });
+
+// --- 7. Ad Events (Append-Only Audit, Integer Validation & Cross-User Isolation) ---
+
+test("ad_events: owner create valid payload succeeds; invalid types, future timestamp, update/delete, and cross-user access fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { role: "ADMIN" }).firestore();
+  const now = Date.now();
+  const aliceEvents = aliceDb.collection("users").doc(ALICE_UID).collection("ad_events");
+
+  await assertSucceeds(
+    aliceEvents.doc("evt_1").set({
+      eventType: "AD_REWARD_CONFIRMED",
+      provider: "ADMOB",
+      placementTag: "support_badge",
+      rewardAmount: 1,
+      timestampMs: now - 1000,
+      transactionId: "tx_abc_123",
+      rewardType: "badge_point",
+    })
+  );
+
+  // Unknown provider fails
+  await assertFails(
+    aliceEvents.doc("evt_bad_provider").set({
+      eventType: "AD_REWARD_CONFIRMED",
+      provider: "UNKNOWN_NETWORK",
+      rewardAmount: 1,
+      timestampMs: now - 1000,
+    })
+  );
+
+  // Non-integer rewardAmount fails
+  await assertFails(
+    aliceEvents.doc("evt_float_reward").set({
+      eventType: "AD_REWARD_CONFIRMED",
+      provider: "UNITY",
+      rewardAmount: 1.5,
+      timestampMs: now - 1000,
+    })
+  );
+
+  // Non-integer errorCode fails
+  await assertFails(
+    aliceEvents.doc("evt_float_err").set({
+      eventType: "AD_SHOW_FAILED",
+      provider: "ADMOB",
+      rewardAmount: 0,
+      timestampMs: now - 1000,
+      errorCode: 3.14,
+    })
+  );
+
+  // Future timestampMs (> 5 min ahead) fails
+  await assertFails(
+    aliceEvents.doc("evt_future").set({
+      eventType: "AD_SHOW_STARTED",
+      provider: "ADMOB",
+      rewardAmount: 0,
+      timestampMs: now + 600000,
+    })
+  );
+
+  // Append-only: update and delete denied for owner
+  await assertFails(aliceEvents.doc("evt_1").update({ rewardAmount: 50 }));
+  await assertFails(aliceEvents.doc("evt_1").delete());
+
+  // Cross-user read & write denied; admin read allowed
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("ad_events").doc("evt_1").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("ad_events").doc("evt_bob").set({
+      eventType: "AD_SHOW_STARTED",
+      provider: "UNITY",
+      rewardAmount: 0,
+      timestampMs: now - 1000,
+    })
+  );
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).collection("ad_events").doc("evt_1").get());
+});
+
+// --- 8. Timestamp Upper-Bound Hardening & Subcollection Validation ---
+
+test("Future numeric timestamps (> 5 min ahead) are rejected on user-writable collections", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const futureMs = Date.now() + 600000;
+  const aliceRef = aliceDb.collection("users").doc(ALICE_UID);
+
+  await assertFails(
+    aliceRef.set({ uid: ALICE_UID, fullName: "Alice", createdAt: futureMs })
+  );
+  await assertFails(
+    aliceRef.collection("family_members").doc("fm_future").set({
+      id: "fm_future",
+      fullName: "ENC::abc",
+      dateOfBirth: "ENC::def",
+      relation: "ENC::ghi",
+      createdAt: futureMs,
+    })
+  );
+  await assertFails(
+    aliceRef.collection("received_payments").doc("rp_future").set({
+      id: "rp_future",
+      amount: 25,
+      currency: "EUR",
+      timestamp: futureMs,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("verification_requests").doc("vr_future").set({
+      userId: ALICE_UID,
+      status: "PENDING",
+      createdAt: futureMs,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("emergency_declarations").doc("em_future").set({
+      userId: ALICE_UID,
+      status: "ACTIVE",
+      createdAt: futureMs,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("moderation_reports").doc("mr_future").set({
+      reporterUid: ALICE_UID,
+      status: "OPEN",
+      reason: "Spam",
+      createdAt: futureMs,
+    })
+  );
+
+  // Valid near-now writes succeed
+  const validMs = Date.now() - 1000;
+  await assertSucceeds(
+    aliceRef.collection("family_members").doc("fm_ok").set({
+      id: "fm_ok",
+      fullName: "ENC::abc",
+      dateOfBirth: "ENC::def",
+      relation: "ENC::ghi",
+      createdAt: validMs,
+    })
+  );
+  await assertSucceeds(
+    aliceRef.collection("received_payments").doc("rp_ok").set({
+      id: "rp_ok",
+      amount: 25,
+      currency: "EUR",
+      timestamp: validMs,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("moderation_reports").doc("mr_ok").set({
+      reporterUid: ALICE_UID,
+      status: "OPEN",
+      reason: "Spam",
+      createdAt: validMs,
+    })
+  );
+});
+
+// --- 9. Client Query Alignment Tests ---
+
+test("Client queries succeed for owner and fail for unauthorized/unfiltered access", async () => {
+  const now = Date.now();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const aliceRef = db.collection("users").doc(ALICE_UID);
+    await aliceRef.collection("activity_logs").doc("a1").set({
+      actionType: "LOGIN",
+      timestamp: now - 2000,
+    });
+    await aliceRef.collection("documents").doc("d1").set({
+      name: "ENC::doc",
+      uploadedAt: now - 2000,
+    });
+    await aliceRef.collection("family_members").doc("f1").set({
+      id: "f1",
+      fullName: "ENC::child",
+      createdAt: now - 2000,
+    });
+    await aliceRef.collection("waqf_donations").doc("w1").set({
+      status: "COMPLETED",
+      amount: 10,
+      currency: "EUR",
+      timestamp: now - 2000,
+    });
+    await db.collection("verification_history").doc("vh1").set({
+      subjectUid: ALICE_UID,
+      verifiedAt: new Date(now - 2000),
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceRef = aliceDb.collection("users").doc(ALICE_UID);
+
+  // Mirror EventViewModel & RealtimeAnalyticsRepository paginated queries
+  await assertSucceeds(
+    aliceRef.collection("activity_logs").orderBy("timestamp", "desc").limit(25).get()
+  );
+  await assertSucceeds(
+    aliceRef.collection("documents").orderBy("uploadedAt", "desc").limit(25).get()
+  );
+  await assertSucceeds(
+    aliceRef.collection("family_members").orderBy("createdAt", "desc").limit(25).get()
+  );
+  await assertSucceeds(
+    aliceRef
+      .collection("waqf_donations")
+      .where("status", "in", ["COMPLETED", "SUCCEEDED", "PAID", "ACTIVE"])
+      .where("timestamp", ">=", now - 60000)
+      .orderBy("timestamp", "desc")
+      .limit(30)
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("verification_history")
+      .where("subjectUid", "==", ALICE_UID)
+      .orderBy("verifiedAt", "desc")
+      .limit(30)
+      .get()
+  );
+
+  // Unfiltered global verification_history & cross-user subcollection lists fail
+  await assertFails(aliceDb.collection("verification_history").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("documents").orderBy("uploadedAt", "desc").limit(25).get()
+  );
+});
+

@@ -2127,6 +2127,10 @@ exports.onMembershipDocumentUpdated = functions.firestore
       return prefs;
     };
 
+    const now = Date.now();
+    const logBatch = db.batch();
+    let hasLogWrites = false;
+
     if (statusChanged || tierChanged || expiryChanged) {
       const isUpgrade = afterData.membershipStatus === "ACTIVE" && afterData.membershipTier !== "STANDARD";
       const logAction = isUpgrade
@@ -2134,13 +2138,41 @@ exports.onMembershipDocumentUpdated = functions.firestore
         : (afterData.membershipStatus === "EXPIRED" ? "MEMBERSHIP_EXPIRED_CLOUD" : "MEMBERSHIP_UPDATED_CLOUD");
       const logDetail = `Statut d'adhésion: ${afterData.membershipTier || "STANDARD"} (${afterData.membershipStatus || "INACTIF"}) synchronisé en temps réel.`;
 
-      await change.after.ref.collection("activity_logs").doc(`membership_sync_${safeEventId}`).set({
-        action: logAction,
-        details: logDetail,
-        timestamp: Date.now(),
-        source: "CLOUD_FUNCTION_WEBHOOK_SYNC",
-      }, { merge: true });
+      logBatch.set(
+        change.after.ref.collection("activity_logs").doc(`membership_sync_${safeEventId}`),
+        {
+          action: logAction,
+          details: logDetail,
+          timestamp: now,
+          source: "CLOUD_FUNCTION_WEBHOOK_SYNC",
+        },
+        { merge: true }
+      );
+      hasLogWrites = true;
+    }
 
+    if (securityAlerts.length > 0) {
+      securityAlerts.forEach((alert, idx) => {
+        logBatch.set(
+          change.after.ref.collection("activity_logs").doc(`security_alert_${safeEventId}_${idx}`),
+          {
+            action: alert.logAction,
+            details: alert.body,
+            timestamp: now,
+            source: "CLOUD_FUNCTION_WEBHOOK_SYNC",
+          },
+          { merge: true }
+        );
+      });
+      hasLogWrites = true;
+    }
+
+    if (hasLogWrites) {
+      await logBatch.commit();
+    }
+
+    if (statusChanged || tierChanged || expiryChanged) {
+      const isUpgrade = afterData.membershipStatus === "ACTIVE" && afterData.membershipTier !== "STANDARD";
       if (afterData.fcmToken) {
         const userPrefs = await ensurePrefs();
         if (userPrefs.fcmEnabled) {
@@ -2170,21 +2202,6 @@ exports.onMembershipDocumentUpdated = functions.firestore
 
     // Dispatch dedicated high-priority security alerts for identity transitions
     if (securityAlerts.length > 0) {
-      const batch = db.batch();
-      const now = Date.now();
-      securityAlerts.forEach((alert, idx) => {
-        batch.set(
-          change.after.ref.collection("activity_logs").doc(`security_alert_${safeEventId}_${idx}`),
-          {
-            action: alert.logAction,
-            details: alert.body,
-            timestamp: now,
-            source: "CLOUD_FUNCTION_WEBHOOK_SYNC",
-          },
-          { merge: true }
-        );
-      });
-      await batch.commit();
 
       if (afterData.fcmToken) {
         const userPrefs = await ensurePrefs();
@@ -2895,6 +2912,7 @@ exports.deleteMyAccountData = sensitiveCallable(
     "private_profile",
     "subscriptions",
     "push_state",
+    "ad_events",
   ];
   for (const sub of erasableSubcollections) {
     await deleteCollectionBatch(userRef.collection(sub));
