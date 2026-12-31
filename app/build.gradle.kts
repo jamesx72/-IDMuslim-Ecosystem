@@ -418,15 +418,19 @@ gradle.taskGraph.whenReady {
       resolveSingleKeyAlias(keystorePath, storePassword)
     }
 
+    val effectiveInjectedPath = injectedStorePath.ifBlank { keystorePath }
+    val effectiveInjectedPwd = injectedStorePassword.ifBlank { storePassword }
+    val effectiveInjectedAlias = injectedKeyAlias.ifBlank {
+      resolveSingleKeyAlias(effectiveInjectedPath, effectiveInjectedPwd)
+    }.ifBlank { effectiveManualKeyAlias }
+
     // 1. Patch relative keystore paths, missing injected fields, omitted PKCS12 keyPassword,
     // or a blank KEY_ALIAS when the provided keystore contains exactly one key entry.
     if (hasInjectedSigning) {
-      val effectiveInjectedAlias = injectedKeyAlias.takeIf { it.isNotBlank() }
-        ?: effectiveManualKeyAlias.takeIf { it.isNotBlank() }
       patchSigningTasks(
-        injectedStorePath.takeIf { it.isNotBlank() } ?: keystorePath.takeIf { it.isNotBlank() },
-        injectedStorePassword.takeIf { it.isNotBlank() } ?: storePassword,
-        effectiveInjectedAlias,
+        effectiveInjectedPath.takeIf { it.isNotBlank() },
+        effectiveInjectedPwd,
+        effectiveInjectedAlias.takeIf { it.isNotBlank() },
         injectedKeyPassword.takeIf { it.isNotBlank() } ?: keyPassword,
         injectedStoreType
       )
@@ -469,9 +473,9 @@ gradle.taskGraph.whenReady {
     }
 
     if (hasInjectedSigning) {
-      val effectivePath = injectedStorePath.ifBlank { keystorePath }
-      val effectivePwd = injectedStorePassword.ifBlank { storePassword }
-      val effectiveAlias = injectedKeyAlias.ifBlank { effectiveManualKeyAlias }
+      val effectivePath = effectiveInjectedPath
+      val effectivePwd = effectiveInjectedPwd
+      val effectiveAlias = effectiveInjectedAlias
       val ksFile = if (effectivePath.isNotBlank()) resolveKeystoreFile(effectivePath) else file(".")
       val missing = mutableListOf<String>()
       when {

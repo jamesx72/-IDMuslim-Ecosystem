@@ -54,21 +54,10 @@
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 
-# Google Mobile Ads (AdMob) & UMP Consent SDK
--keep public class com.google.android.gms.ads.** { public *; }
--keep public class com.google.ads.** { public *; }
+# Google Mobile Ads (AdMob), UMP Consent & Unity Ads
+# (AdMob and Unity Ads bundle their own official consumer ProGuard rules.)
 -keep class com.google.android.ump.** { *; }
 -dontwarn com.google.android.gms.ads.**
 -dontwarn com.google.android.ump.**
-
-# Unity Ads SDK
--keepattributes SourceFile,LineNumberTable
--keepattributes JavascriptInterface
--keep class com.unity3d.ads.** { *; }
--keep class com.unity3d.services.** { *; }
 -dontwarn com.unity3d.ads.**
 -dontwarn com.unity3d.services.**
-
-# IDMuslim Ads Layer
--keep class com.example.ads.** { *; }
-
