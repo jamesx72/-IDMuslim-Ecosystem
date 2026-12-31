@@ -441,11 +441,20 @@ class SessionManager(context: Context) {
         return prefs.getString("KEY_FCM_LAST_PRAYER_TOPIC", null)
     }
 
+    fun saveFcmRegistrationBackoffUntil(timestampMillis: Long) {
+        prefs.edit().putLong("KEY_FCM_REGISTRATION_BACKOFF_UNTIL", timestampMillis).apply()
+    }
+
+    fun getFcmRegistrationBackoffUntil(): Long {
+        return prefs.getLong("KEY_FCM_REGISTRATION_BACKOFF_UNTIL", 0L)
+    }
+
     fun clearFcmState() {
         prefs.edit()
             .remove("KEY_FCM_TOKEN_PREVIEW")
             .remove("KEY_FCM_TOKEN_LAST_SYNCED_AT")
             .remove("KEY_FCM_LAST_PRAYER_TOPIC")
+            .remove("KEY_FCM_REGISTRATION_BACKOFF_UNTIL")
             .apply()
     }
 

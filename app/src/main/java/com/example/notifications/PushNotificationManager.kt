@@ -18,6 +18,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -64,6 +65,39 @@ object PushNotificationManager {
     private val TOPIC_INVALID_CHARS = Regex("[^a-zA-Z0-9\\-_.~%]")
     private const val MAX_PRE_PRAYER_MINUTES = 120
     private const val MAX_FCM_TOKEN_LENGTH = 512
+    private const val REGISTRATION_LIMIT_BACKOFF_MS = 6L * 60 * 60 * 1000 // 6h cooldown after TOO_MANY_REGISTRATIONS
+    private const val TOKEN_SYNC_FRESHNESS_MS = 24L * 60 * 60 * 1000 // Skip redundant token/topic syncs within 24h
+    private val syncInFlight = AtomicBoolean(false)
+
+    internal fun isTooManyRegistrationsError(error: Throwable?): Boolean {
+        var current = error
+        var depth = 0
+        while (current != null && depth < 5) {
+            if (current.message?.contains("TOO_MANY_REGISTRATIONS", ignoreCase = true) == true) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun handleRegistrationLimitReached(
+        messaging: FirebaseMessaging,
+        session: com.example.network.SessionManager,
+        onState: ((FcmSyncState) -> Unit)?
+    ) {
+        val backoffUntil = System.currentTimeMillis() + REGISTRATION_LIMIT_BACKOFF_MS
+        runCatching { messaging.isAutoInitEnabled = false }
+        session.saveFcmRegistrationBackoffUntil(backoffUntil)
+        Log.w(TAG, "FCM hard limit TOO_MANY_REGISTRATIONS reached; disabling auto-init for 6h.")
+        onState?.invoke(
+            FcmSyncState.Error(
+                "Limite d'enregistrements push atteinte sur cet appareil (TOO_MANY_REGISTRATIONS). " +
+                    "Les notifications push sont temporairement suspendues ; les rappels locaux restent actifs."
+            )
+        )
+    }
 
     sealed class FcmSyncState {
         data object Idle : FcmSyncState()
@@ -382,8 +416,43 @@ object PushNotificationManager {
             return
         }
 
+        val nowMs = System.currentTimeMillis()
+        if (!forceRefreshToken) {
+            if (session.getFcmRegistrationBackoffUntil() > nowMs) {
+                runCatching { messaging.isAutoInitEnabled = false }
+                onState?.invoke(
+                    FcmSyncState.Error(
+                        "Limite d'enregistrements push atteinte sur cet appareil (TOO_MANY_REGISTRATIONS). " +
+                            "Les notifications push sont temporairement suspendues ; les rappels locaux restent actifs."
+                    )
+                )
+                return
+            }
+            val lastSynced = session.getFcmTokenLastSyncedAt()
+            val preview = session.getFcmTokenPreview()
+            val targetTopic = if (prayerPush) {
+                resolvePrayerTimezoneOffsetTopic(TimeZone.getDefault().rawOffset / 60000)
+            } else {
+                null
+            }
+            val topicMatches = session.getLastPrayerTopic() == targetTopic
+            if (!preview.isNullOrBlank() && lastSynced > 0L && (nowMs - lastSynced) < TOKEN_SYNC_FRESHNESS_MS) {
+                if (!topicMatches) {
+                    updatePrayerTopicSubscription(messaging, session, prayerPush)
+                }
+                onState?.invoke(FcmSyncState.Active(preview, lastSynced))
+                return
+            }
+        } else {
+            session.saveFcmRegistrationBackoffUntil(0L)
+        }
+
+        if (!syncInFlight.compareAndSet(false, true)) {
+            return
+        }
+
         onState?.invoke(FcmSyncState.Syncing)
-        // Enable FCM only after explicit sign-in + opt-in + runtime permission
+        // Enable FCM only after explicit sign-in + opt-in + runtime permission + backoff check
         messaging.isAutoInitEnabled = true
 
         val fetchTask = if (forceRefreshToken) {
@@ -395,9 +464,11 @@ object PushNotificationManager {
         fetchTask
             .addOnSuccessListener { token ->
                 if (!isValidFcmToken(token)) {
+                    syncInFlight.set(false)
                     onState?.invoke(FcmSyncState.Error("Jeton FCM invalide reçu."))
                     return@addOnSuccessListener
                 }
+                session.saveFcmRegistrationBackoffUntil(0L)
                 val now = System.currentTimeMillis()
                 val preview = maskTokenPreview(token)
                 val (lat, lng, _) = session.getLastSolarLocation()
@@ -427,22 +498,29 @@ object PushNotificationManager {
                 )
                 batch.commit()
                     .addOnSuccessListener {
+                        syncInFlight.set(false)
                         session.saveFcmTokenSynced(preview, now)
                         updatePrayerTopicSubscription(messaging, session, prayerPush)
                         onState?.invoke(FcmSyncState.Active(preview, now))
                     }
                     .addOnFailureListener { e ->
+                        syncInFlight.set(false)
                         Log.w(TAG, "FCM batch write failed: ${e.javaClass.simpleName}")
                         onState?.invoke(FcmSyncState.Error("Échec d'enregistrement Firestore : ${e.localizedMessage ?: e.javaClass.simpleName}"))
                     }
             }
             .addOnFailureListener { e ->
-                Log.w(TAG, "FCM token retrieval failed: ${e.javaClass.simpleName}")
-                onState?.invoke(
-                    FcmSyncState.Error(
-                        "Impossible d'obtenir le jeton Firebase Cloud Messaging (${e.localizedMessage ?: e.javaClass.simpleName})."
+                syncInFlight.set(false)
+                if (isTooManyRegistrationsError(e)) {
+                    handleRegistrationLimitReached(messaging, session, onState)
+                } else {
+                    Log.w(TAG, "FCM token retrieval failed: ${e.javaClass.simpleName}")
+                    onState?.invoke(
+                        FcmSyncState.Error(
+                            "Impossible d'obtenir le jeton Firebase Cloud Messaging (${e.localizedMessage ?: e.javaClass.simpleName})."
+                        )
                     )
-                )
+                }
             }
     }
 
@@ -458,13 +536,20 @@ object PushNotificationManager {
         }
         val tzOffsetMinutes = TimeZone.getDefault().rawOffset / 60000
         val targetTopic = resolvePrayerTimezoneOffsetTopic(tzOffsetMinutes)
-        if (!prevTopic.isNullOrBlank() && prevTopic != targetTopic) {
+        if (prevTopic == targetTopic) {
+            return
+        }
+        if (!prevTopic.isNullOrBlank()) {
             messaging.unsubscribeFromTopic(prevTopic)
         }
         messaging.subscribeToTopic(targetTopic)
             .addOnSuccessListener { session.saveLastPrayerTopic(targetTopic) }
             .addOnFailureListener { e ->
-                Log.w(TAG, "Prayer topic subscribe failed: ${e.javaClass.simpleName}")
+                if (isTooManyRegistrationsError(e)) {
+                    handleRegistrationLimitReached(messaging, session, null)
+                } else {
+                    Log.w(TAG, "Prayer topic subscribe failed: ${e.javaClass.simpleName}")
+                }
             }
     }
 
