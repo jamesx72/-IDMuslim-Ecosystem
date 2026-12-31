@@ -195,34 +195,35 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private val _isProfileLoading = MutableStateFlow(false)
     val isProfileLoading: StateFlow<Boolean> = _isProfileLoading.asStateFlow()
 
-    private val _profileFullName = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getProfileFullName())
+    // Loaded asynchronously on Dispatchers.IO in init to avoid AndroidKeyStore IPC stalls on frame 1
+    private val _profileFullName = MutableStateFlow<String?>(null)
     val profileFullName: StateFlow<String?> = _profileFullName.asStateFlow()
 
-    private val _profileDob = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getProfileDob())
+    private val _profileDob = MutableStateFlow<String?>(null)
     val profileDob: StateFlow<String?> = _profileDob.asStateFlow()
 
-    private val _profileResidency = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getProfileResidency())
+    private val _profileResidency = MutableStateFlow<String?>(null)
     val profileResidency: StateFlow<String?> = _profileResidency.asStateFlow()
 
-    private val _profileCommunityAffiliation = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getProfileCommunityAffiliation())
+    private val _profileCommunityAffiliation = MutableStateFlow<String?>(null)
     val profileCommunityAffiliation: StateFlow<String?> = _profileCommunityAffiliation.asStateFlow()
 
-    private val _profilePassportNumber = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getPassportNumber())
+    private val _profilePassportNumber = MutableStateFlow<String?>(null)
     val profilePassportNumber: StateFlow<String?> = _profilePassportNumber.asStateFlow()
 
-    private val _profileLicenseNumber = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getLicenseNumber())
+    private val _profileLicenseNumber = MutableStateFlow<String?>(null)
     val profileLicenseNumber: StateFlow<String?> = _profileLicenseNumber.asStateFlow()
 
-    private val _profileDocType = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getDocType())
+    private val _profileDocType = MutableStateFlow<String?>(null)
     val profileDocType: StateFlow<String?> = _profileDocType.asStateFlow()
 
-    private val _profileDocNumber = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getDocNumber())
+    private val _profileDocNumber = MutableStateFlow<String?>(null)
     val profileDocNumber: StateFlow<String?> = _profileDocNumber.asStateFlow()
 
-    private val _profileIssuingCountry = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getIssuingCountry())
+    private val _profileIssuingCountry = MutableStateFlow<String?>(null)
     val profileIssuingCountry: StateFlow<String?> = _profileIssuingCountry.asStateFlow()
 
-    private val _profileExpiryDate = MutableStateFlow(com.example.network.ApiClient.getSessionManager().getExpiryDate())
+    private val _profileExpiryDate = MutableStateFlow<String?>(null)
     val profileExpiryDate: StateFlow<String?> = _profileExpiryDate.asStateFlow()
 
     private val _hasPaidForPdf = MutableStateFlow(com.example.network.ApiClient.getSessionManager().hasPaidForPdf())
@@ -559,9 +560,20 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch(Dispatchers.IO) {
+            val sessionManager = com.example.network.ApiClient.getSessionManager()
             _isDeviceCompromised.value = com.example.security.DeviceIntegrityChecker.isCompromised(application)
+            if (_profileFullName.value == null) _profileFullName.value = sessionManager.getProfileFullName()
+            if (_profileDob.value == null) _profileDob.value = sessionManager.getProfileDob()
+            if (_profileResidency.value == null) _profileResidency.value = sessionManager.getProfileResidency()
+            if (_profileCommunityAffiliation.value == null) _profileCommunityAffiliation.value = sessionManager.getProfileCommunityAffiliation()
+            if (_profilePassportNumber.value == null) _profilePassportNumber.value = sessionManager.getPassportNumber()
+            if (_profileLicenseNumber.value == null) _profileLicenseNumber.value = sessionManager.getLicenseNumber()
+            if (_profileDocType.value == null) _profileDocType.value = sessionManager.getDocType()
+            if (_profileDocNumber.value == null) _profileDocNumber.value = sessionManager.getDocNumber()
+            if (_profileIssuingCountry.value == null) _profileIssuingCountry.value = sessionManager.getIssuingCountry()
+            if (_profileExpiryDate.value == null) _profileExpiryDate.value = sessionManager.getExpiryDate()
             if (_profilePhotoBase64.value == null) {
-                _profilePhotoBase64.value = com.example.network.ApiClient.getSessionManager().getProfilePhotoBase64()
+                _profilePhotoBase64.value = sessionManager.getProfilePhotoBase64()
             }
             if (!_payoutConfig.value.isConfigured) {
                 _payoutConfig.value = loadInitialPayoutConfig()

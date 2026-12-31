@@ -97,6 +97,15 @@ class SessionManager(context: Context) {
         return token
     }
 
+    /**
+     * Checks whether a non-simulated auth token entry exists in SharedPreferences
+     * without triggering AndroidKeyStore decryption on the main thread.
+     */
+    fun hasStoredAuthToken(): Boolean {
+        val raw = prefs.getString(KEY_AUTH_TOKEN, null) ?: return false
+        return raw.isNotBlank() && !isRejectedSimulatedToken(raw)
+    }
+
     fun setVerifiedStatus(isVerified: Boolean) {
         prefs.edit().putBoolean(KEY_IS_VERIFIED, isVerified).apply()
         if (isVerified) {

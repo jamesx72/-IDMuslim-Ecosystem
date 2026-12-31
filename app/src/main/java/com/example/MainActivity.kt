@@ -47,6 +47,7 @@ class MainActivity : FragmentActivity() {
   private var isSessionLocked by mutableStateOf(false)
   private var sessionLockError by mutableStateOf<String?>(null)
   private var hasAutoPromptedForLock = false
+  private var hasFirstFrameRendered = false
   private var pendingNotificationRoute by mutableStateOf<String?>(null)
 
   @kotlin.OptIn(com.google.accompanist.permissions.ExperimentalPermissionsApi::class)
@@ -59,14 +60,30 @@ class MainActivity : FragmentActivity() {
     com.example.utils.FirebaseHelper.initialize(this)
     ApiClient.initialize(this)
     EmailService.initialize(ApiClient.getSessionManager())
-    com.example.ads.AdsManager.setup(applicationContext)
     applyScreenSecurityFlag()
 
-    // Lock immediately on cold start when biometric lock is enabled for an active session
+    // Lock immediately on cold start when biometric lock is enabled for an active session.
+    // Avoid synchronous AndroidKeyStore decryption on the main thread during frame 1.
     val sessionManager = ApiClient.getSessionManager()
-    if (savedInstanceState == null && isUserAuthenticated() && sessionManager.isBiometricLockEnabled()) {
+    val hasFirebaseUser = hasActiveFirebaseUser()
+    if (savedInstanceState == null && sessionManager.isBiometricLockEnabled() &&
+      (hasFirebaseUser || sessionManager.hasStoredAuthToken())
+    ) {
       isSessionLocked = true
       ProfileApduService.clearActivePayload()
+      if (!hasFirebaseUser) {
+        lifecycleScope.launch(Dispatchers.IO) {
+          val decryptedTokenValid = !sessionManager.getAuthToken().isNullOrBlank()
+          if (!decryptedTokenValid && !hasActiveFirebaseUser()) {
+            lifecycleScope.launch(Dispatchers.Main.immediate) {
+              if (isSessionLocked && !isBiometricPromptShowing) {
+                isSessionLocked = false
+                hasAutoPromptedForLock = false
+              }
+            }
+          }
+        }
+      }
     } else if (savedInstanceState != null) {
       isSessionLocked = savedInstanceState.getBoolean(STATE_SESSION_LOCKED, false)
     }
@@ -77,6 +94,12 @@ class MainActivity : FragmentActivity() {
     handlePayPalReturnIntent(intent)
     handleNotificationIntent(intent)
     setContent {
+      LaunchedEffect(Unit) {
+        // Wait for initial frame transactions to commit before initializing ads/consent/biometric overlays
+        withFrameNanos { }
+        withFrameNanos { }
+        onFirstFrameCommitted()
+      }
       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
         val permissionState = rememberPermissionState(
           android.Manifest.permission.POST_NOTIFICATIONS
@@ -196,10 +219,12 @@ class MainActivity : FragmentActivity() {
   override fun onResume() {
     super.onResume()
     applyScreenSecurityFlag()
-    com.example.ads.AdsManager.onActivityResumed(this)
-    com.example.ads.AdsManager.gatherConsentIfEligible(this)
+    if (hasFirstFrameRendered) {
+      com.example.ads.AdsManager.onActivityResumed(this)
+      com.example.ads.AdsManager.gatherConsentIfEligible(this)
+    }
     checkTimeoutAndLock(returningFromBackground = leftForegroundAt > 0L)
-    if (isSessionLocked && !isBiometricPromptShowing && !hasAutoPromptedForLock) {
+    if (hasFirstFrameRendered && isSessionLocked && !isBiometricPromptShowing && !hasAutoPromptedForLock) {
       hasAutoPromptedForLock = true
       triggerBiometricReAuth()
     }
@@ -253,19 +278,36 @@ class MainActivity : FragmentActivity() {
     super.onDestroy()
   }
 
+  private fun onFirstFrameCommitted() {
+    if (hasFirstFrameRendered) return
+    hasFirstFrameRendered = true
+    if (isFinishing || isDestroyed) return
+    com.example.ads.AdsManager.setup(applicationContext)
+    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+      com.example.ads.AdsManager.onActivityResumed(this)
+      com.example.ads.AdsManager.gatherConsentIfEligible(this)
+      if (isSessionLocked && !isBiometricPromptShowing && !hasAutoPromptedForLock) {
+        hasAutoPromptedForLock = true
+        triggerBiometricReAuth()
+      }
+    }
+  }
+
+  private fun hasActiveFirebaseUser(): Boolean = runCatching {
+    FirebaseApp.getApps(this).isNotEmpty() && FirebaseAuth.getInstance().currentUser != null
+  }.getOrDefault(false)
+
   private fun isUserAuthenticated(): Boolean {
     val sessionManager = ApiClient.getSessionManager()
-    val hasToken = !sessionManager.getAuthToken().isNullOrBlank()
-    val hasFirebaseUser = runCatching {
-      FirebaseApp.getApps(this).isNotEmpty() && FirebaseAuth.getInstance().currentUser != null
-    }.getOrDefault(false)
-    return hasToken || hasFirebaseUser
+    return hasActiveFirebaseUser() || sessionManager.hasStoredAuthToken()
   }
 
   private fun applyScreenSecurityFlag() {
-    if (ApiClient.getSessionManager().isScreenSecurityEnabled()) {
+    val shouldSecure = ApiClient.getSessionManager().isScreenSecurityEnabled()
+    val isCurrentlySecure = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+    if (shouldSecure && !isCurrentlySecure) {
       window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    } else {
+    } else if (!shouldSecure && isCurrentlySecure) {
       window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
   }
