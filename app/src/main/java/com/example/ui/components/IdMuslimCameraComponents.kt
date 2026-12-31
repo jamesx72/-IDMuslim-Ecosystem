@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.util.Size as AndroidSize
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import androidx.camera.core.Camera
@@ -9,8 +11,11 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -105,14 +110,23 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
+enum class ReticleFeedbackState {
+    SCANNING,
+    PAUSED,
+    SUCCESS,
+    ERROR
+}
+
 /**
- * Reusable, lifecycle-safe CameraX preview with tap-to-focus ring, pinch-to-zoom,
- * torch control, dynamic front/back lens switching, and optional ImageAnalysis / ImageCapture.
+ * Reusable, lifecycle-safe CameraX preview with 720p analysis resolution, initial center AF,
+ * tap-to-focus ring, pinch-to-zoom, double-tap 1x/2x zoom, live zoom badge, torch control,
+ * dynamic lens switching, graceful bind-error retry UI, and optional ImageAnalysis / ImageCapture.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun IdMuslimCameraPreview(
     modifier: Modifier = Modifier,
+    isFrench: Boolean = true,
     lensFacing: Int = CameraSelector.LENS_FACING_BACK,
     isTorchEnabled: Boolean = false,
     zoomRatio: Float = 1f,
@@ -132,6 +146,13 @@ fun IdMuslimCameraPreview(
     var focusTapNonce by remember { mutableStateOf(0) }
     var maxZoomRatio by remember { mutableFloatStateOf(4f) }
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
+    var isBinding by remember { mutableStateOf(true) }
+    var bindErrorMessage by remember { mutableStateOf<String?>(null) }
+    var retryNonce by remember { mutableStateOf(0) }
+    var lastPinchZoomRatio by remember { mutableFloatStateOf(-1f) }
+    var displayZoomPill by remember { mutableFloatStateOf(1f) }
+    var showZoomPill by remember { mutableStateOf(false) }
+    var zoomPillNonce by remember { mutableStateOf(0) }
 
     val currentZoomChanged by rememberUpdatedState(onZoomRatioChanged)
     val currentCameraBound by rememberUpdatedState(onCameraBound)
@@ -145,7 +166,15 @@ fun IdMuslimCameraPreview(
         }
     }
 
-    // Pinch-to-zoom + tap-to-focus attached directly to PreviewView
+    LaunchedEffect(zoomPillNonce) {
+        if (zoomPillNonce > 0) {
+            showZoomPill = true
+            delay(950)
+            showZoomPill = false
+        }
+    }
+
+    // Pinch-to-zoom + double-tap 1x/2x + tap-to-focus attached directly to PreviewView
     DisposableEffect(previewView) {
         val scaleDetector = ScaleGestureDetector(
             context,
@@ -154,6 +183,9 @@ fun IdMuslimCameraPreview(
                     val cam = cameraRef ?: return false
                     val current = cam.cameraInfo.zoomState.value?.zoomRatio ?: 1f
                     val next = (current * detector.scaleFactor).coerceIn(minZoomRatio, maxZoomRatio)
+                    lastPinchZoomRatio = next
+                    displayZoomPill = next
+                    zoomPillNonce++
                     cam.cameraControl.setZoomRatio(next)
                     currentZoomChanged?.invoke(next)
                     return true
@@ -161,13 +193,25 @@ fun IdMuslimCameraPreview(
             }
         )
 
-        previewView.setOnTouchListener { view, event ->
-            scaleDetector.onTouchEvent(event)
-            if (event.action == MotionEvent.ACTION_UP && !scaleDetector.isInProgress) {
-                val cam = cameraRef
-                if (cam != null) {
+        val gestureDetector = GestureDetector(
+            context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val cam = cameraRef ?: return false
+                    val current = cam.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                    val next = if (current >= 1.5f) minZoomRatio else 2f.coerceAtMost(maxZoomRatio)
+                    lastPinchZoomRatio = next
+                    displayZoomPill = next
+                    zoomPillNonce++
+                    cam.cameraControl.setZoomRatio(next)
+                    currentZoomChanged?.invoke(next)
+                    return true
+                }
+
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    val cam = cameraRef ?: return false
                     val factory = previewView.meteringPointFactory
-                    val point = factory.createPoint(event.x, event.y)
+                    val point = factory.createPoint(e.x, e.y)
                     val action = FocusMeteringAction.Builder(
                         point,
                         FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
@@ -175,12 +219,18 @@ fun IdMuslimCameraPreview(
                         .setAutoCancelDuration(3, TimeUnit.SECONDS)
                         .build()
                     cam.cameraControl.startFocusAndMetering(action)
-                    focusTapOffset = Offset(event.x, event.y)
+                    focusTapOffset = Offset(e.x, e.y)
                     focusTapNonce++
+                    previewView.performClick()
+                    return true
                 }
-                view.performClick()
             }
-            true
+        )
+
+        previewView.setOnTouchListener { _, event ->
+            val handledScale = scaleDetector.onTouchEvent(event)
+            val handledTap = if (!scaleDetector.isInProgress) gestureDetector.onTouchEvent(event) else false
+            handledScale || handledTap || true
         }
 
         onDispose {
@@ -188,8 +238,10 @@ fun IdMuslimCameraPreview(
         }
     }
 
-    // Bind camera whenever lifecycleOwner, lens, analyzer, or imageCapture changes
-    DisposableEffect(lifecycleOwner, lensFacing, imageCapture, analyzer) {
+    // Bind camera whenever lifecycleOwner, lens, analyzer, imageCapture, or retry changes
+    DisposableEffect(lifecycleOwner, lensFacing, imageCapture, analyzer, retryNonce) {
+        isBinding = true
+        bindErrorMessage = null
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
         var isDisposed = false
@@ -207,39 +259,80 @@ fun IdMuslimCameraPreview(
                     .requireLensFacing(lensFacing)
                     .build()
 
-                val safeSelector = if (provider.hasCamera(selector)) {
-                    selector
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
+                val safeSelector = when {
+                    provider.hasCamera(selector) -> selector
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> throw IllegalStateException("No camera available on this device")
                 }
 
-                val useCases = buildList {
-                    add(preview)
-                    if (imageCapture != null) add(imageCapture)
-                    if (analyzer != null) {
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                            .build()
-                            .also { it.setAnalyzer(cameraExecutor, analyzer) }
-                        add(analysis)
-                    }
+                val analysisUseCase = analyzer?.let { activeAnalyzer ->
+                    val resolutionSelector = ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                AndroidSize(1280, 720),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                        .build()
+                    ImageAnalysis.Builder()
+                        .setResolutionSelector(resolutionSelector)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                        .build()
+                        .also { it.setAnalyzer(cameraExecutor, activeAnalyzer) }
                 }
 
                 provider.unbindAll()
-                val camera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    safeSelector,
-                    *useCases.toTypedArray()
-                )
+                val fullUseCases = buildList {
+                    add(preview)
+                    if (imageCapture != null) add(imageCapture)
+                    if (analysisUseCase != null) add(analysisUseCase)
+                }
+
+                val camera = try {
+                    provider.bindToLifecycle(lifecycleOwner, safeSelector, *fullUseCases.toTypedArray())
+                } catch (_: IllegalArgumentException) {
+                    // Graceful fallback for constrained devices that reject simultaneous Preview + Capture + Analysis
+                    provider.unbindAll()
+                    val fallbackUseCases = buildList {
+                        add(preview)
+                        if (imageCapture != null) add(imageCapture)
+                    }
+                    provider.bindToLifecycle(lifecycleOwner, safeSelector, *fallbackUseCases.toTypedArray())
+                }
+
                 cameraRef = camera
+                isBinding = false
+                bindErrorMessage = null
                 val zoomState = camera.cameraInfo.zoomState.value
                 minZoomRatio = zoomState?.minZoomRatio ?: 1f
                 maxZoomRatio = (zoomState?.maxZoomRatio ?: 4f).coerceAtMost(6f)
                 currentHasFlash?.invoke(camera.cameraInfo.hasFlashUnit())
                 currentCameraBound?.invoke(camera)
+
+                // Kick off initial center auto-focus so codes and ID text snap sharply on launch
+                previewView.post {
+                    if (!isDisposed && previewView.width > 0 && previewView.height > 0) {
+                        runCatching {
+                            val center = previewView.meteringPointFactory.createPoint(
+                                previewView.width / 2f,
+                                previewView.height / 2f
+                            )
+                            val afAction = FocusMeteringAction.Builder(
+                                center,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                            )
+                                .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                                .build()
+                            camera.cameraControl.startFocusAndMetering(afAction)
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 cameraRef = null
+                isBinding = false
+                bindErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
                 currentHasFlash?.invoke(false)
                 currentCameraBound?.invoke(null)
                 currentBindError?.invoke(e)
@@ -280,12 +373,19 @@ fun IdMuslimCameraPreview(
         }
     }
 
-    // Apply requested zoom ratio smoothly when changed externally (e.g., 1x / 2x toggle chip)
+    // Apply requested zoom ratio smoothly only when changed externally (avoids jitter during pinch)
     LaunchedEffect(cameraRef, zoomRatio) {
         val cam = cameraRef ?: return@LaunchedEffect
+        if (kotlin.math.abs(zoomRatio - lastPinchZoomRatio) < 0.01f) {
+            return@LaunchedEffect
+        }
         try {
             val clamped = zoomRatio.coerceIn(minZoomRatio, maxZoomRatio)
             cam.cameraControl.setZoomRatio(clamped)
+            displayZoomPill = clamped
+            if (clamped > minZoomRatio + 0.05f) {
+                zoomPillNonce++
+            }
         } catch (_: Exception) {
         }
     }
@@ -296,6 +396,78 @@ fun IdMuslimCameraPreview(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Subtle initialization spinner while CameraX binds
+        if (isBinding && bindErrorMessage == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BrandObsidian.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = BrandEmeraldGlow,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+
+        // Graceful error + retry card if camera binding fails
+        if (bindErrorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BrandObsidian.copy(alpha = 0.92f))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = if (isFrench) "Caméra indisponible" else "Camera unavailable",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isFrench) {
+                                "Impossible d'ouvrir le capteur vidéo. Réessayez ou importez une image depuis la galerie."
+                            } else {
+                                "Unable to open the camera sensor. Retry or import an image from the gallery."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = { retryNonce++ },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("camera_retry_button")
+                        ) {
+                            Text(if (isFrench) "Réessayer" else "Retry", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // Animated tap-to-focus champagne gold ring
         val tapPos = focusTapOffset
         if (tapPos != null) {
@@ -304,6 +476,30 @@ fun IdMuslimCameraPreview(
                 nonce = focusTapNonce,
                 onFinished = { focusTapOffset = null }
             )
+        }
+
+        // Transient live zoom feedback pill
+        AnimatedVisibility(
+            visible = showZoomPill,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.88f),
+            exit = fadeOut(tween(240)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(y = (-176).dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = BrandObsidian.copy(alpha = 0.84f),
+                border = BorderStroke(1.dp, BrandGoldBright.copy(alpha = 0.65f))
+            ) {
+                Text(
+                    text = String.format(java.util.Locale.US, "%.1f×", displayZoomPill),
+                    color = BrandGoldBright,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
         }
     }
 }
@@ -358,7 +554,8 @@ fun IdMuslimQrReticleOverlay(
     frameSize: Dp = 264.dp,
     cornerRadius: Dp = 24.dp,
     isPaused: Boolean = false,
-    isLocked: Boolean = false
+    isLocked: Boolean = false,
+    feedbackState: ReticleFeedbackState = if (isLocked) ReticleFeedbackState.ERROR else if (isPaused) ReticleFeedbackState.PAUSED else ReticleFeedbackState.SCANNING
 ) {
     val transition = rememberInfiniteTransition(label = "idmuslim_scan_line")
     val lineProgress by transition.animateFloat(
@@ -371,10 +568,11 @@ fun IdMuslimQrReticleOverlay(
         label = "scan_line_progress"
     )
 
-    val cornerColor = when {
-        isLocked -> MaterialTheme.colorScheme.error
-        isPaused -> BrandGoldBright
-        else -> BrandEmeraldGlow
+    val cornerColor = when (feedbackState) {
+        ReticleFeedbackState.ERROR -> MaterialTheme.colorScheme.error
+        ReticleFeedbackState.SUCCESS -> BrandEmeraldGlow
+        ReticleFeedbackState.PAUSED -> BrandGoldBright
+        ReticleFeedbackState.SCANNING -> BrandEmeraldGlow
     }
 
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -398,13 +596,14 @@ fun IdMuslimQrReticleOverlay(
         }
         drawPath(path = scrimPath, color = BrandObsidian.copy(alpha = 0.58f))
 
-        // Subtle inner hairline frame
+        // Subtle inner hairline frame (brighter on success/error feedback)
+        val frameBorderAlpha = if (feedbackState == ReticleFeedbackState.SUCCESS || feedbackState == ReticleFeedbackState.ERROR) 0.72f else 0.28f
         drawRoundRect(
-            color = cornerColor.copy(alpha = 0.28f),
+            color = cornerColor.copy(alpha = frameBorderAlpha),
             topLeft = Offset(left, top),
             size = Size(boxPx, boxPx),
             cornerRadius = CornerRadius(radiusPx, radiusPx),
-            style = Stroke(width = 1.2.dp.toPx())
+            style = Stroke(width = if (feedbackState == ReticleFeedbackState.SUCCESS || feedbackState == ReticleFeedbackState.ERROR) 2.5.dp.toPx() else 1.2.dp.toPx())
         )
 
         // Sculpted corner brackets
@@ -424,7 +623,7 @@ fun IdMuslimQrReticleOverlay(
         drawLine(cornerColor, Offset(right, bottom - arm), Offset(right, bottom - radiusPx * 0.55f), stroke, StrokeCap.Round)
 
         // Sweeping emerald-gold laser line when actively scanning
-        if (!isPaused && !isLocked) {
+        if (feedbackState == ReticleFeedbackState.SCANNING) {
             val y = top + boxPx * lineProgress
             val inset = 14.dp.toPx()
             drawRect(

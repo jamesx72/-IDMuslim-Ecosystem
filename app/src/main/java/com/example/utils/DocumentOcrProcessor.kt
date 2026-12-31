@@ -8,6 +8,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.Calendar
 import java.util.regex.Pattern
 import kotlin.coroutines.resume
 
@@ -27,22 +28,47 @@ object DocumentOcrProcessor {
     private const val TAG = "DocumentOcrProcessor"
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+    private val ISO_COUNTRY_MAP = mapOf(
+        "FRA" to "France",
+        "BEL" to "Belgique",
+        "CAN" to "Canada",
+        "MAR" to "Maroc",
+        "DZA" to "Algérie",
+        "TUN" to "Tunisie",
+        "SEN" to "Sénégal",
+        "CIV" to "Côte d'Ivoire",
+        "GBR" to "United Kingdom",
+        "USA" to "USA",
+        "DEU" to "Allemagne",
+        "ESP" to "Espagne",
+        "ITA" to "Italie",
+        "CHE" to "Suisse",
+        "NLD" to "Pays-Bas",
+        "TUR" to "Turquie",
+        "EGY" to "Égypte"
+    )
+
     suspend fun extractCredentialsFromImageUri(context: Context, imageUri: Uri): ExtractedIdCredentials {
         return suspendCancellableCoroutine { continuation ->
             try {
                 val inputImage = InputImage.fromFilePath(context, imageUri)
                 recognizer.process(inputImage)
                     .addOnSuccessListener { visionText ->
-                        val result = parseVisionText(visionText.text)
-                        continuation.resume(result)
+                        if (continuation.isActive) {
+                            continuation.resume(parseVisionText(visionText.text))
+                        }
                     }
                     .addOnFailureListener { exception ->
                         Log.e(TAG, "OCR recognition failure: ${exception.javaClass.simpleName}")
-                        continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.javaClass.simpleName}"))
+                        if (continuation.isActive) {
+                            continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.javaClass.simpleName}"))
+                        }
                     }
             } catch (e: Exception) {
                 Log.e(TAG, "Error preparing image for OCR: ${e.javaClass.simpleName}")
-                continuation.resume(ExtractedIdCredentials(rawText = "Erreur fichier: ${e.javaClass.simpleName}"))
+                if (continuation.isActive) {
+                    continuation.resume(ExtractedIdCredentials(rawText = "Erreur fichier: ${e.javaClass.simpleName}"))
+                }
             }
         }
     }
@@ -53,18 +79,50 @@ object DocumentOcrProcessor {
                 val inputImage = InputImage.fromBitmap(bitmap, 0)
                 recognizer.process(inputImage)
                     .addOnSuccessListener { visionText ->
-                        val result = parseVisionText(visionText.text)
-                        continuation.resume(result)
+                        if (continuation.isActive) {
+                            continuation.resume(parseVisionText(visionText.text))
+                        }
                     }
                     .addOnFailureListener { exception ->
                         Log.e(TAG, "OCR bitmap failure: ${exception.javaClass.simpleName}")
-                        continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.javaClass.simpleName}"))
+                        if (continuation.isActive) {
+                            continuation.resume(ExtractedIdCredentials(rawText = "Erreur OCR: ${exception.javaClass.simpleName}"))
+                        }
                     }
             } catch (e: Exception) {
                 Log.e(TAG, "Error parsing bitmap for OCR: ${e.javaClass.simpleName}")
-                continuation.resume(ExtractedIdCredentials(rawText = "Erreur: ${e.javaClass.simpleName}"))
+                if (continuation.isActive) {
+                    continuation.resume(ExtractedIdCredentials(rawText = "Erreur: ${e.javaClass.simpleName}"))
+                }
             }
         }
+    }
+
+    private fun resolveCountryName(codeOrName: String): String {
+        val normalized = codeOrName.trim().uppercase()
+        return ISO_COUNTRY_MAP[normalized] ?: codeOrName.trim()
+    }
+
+    private fun parseMrzDate(yymmdd: String, isExpiry: Boolean): String {
+        if (yymmdd.length != 6 || !yymmdd.all { it.isDigit() }) return ""
+        val yy = yymmdd.substring(0, 2).toIntOrNull() ?: return ""
+        val mm = yymmdd.substring(2, 4).toIntOrNull() ?: return ""
+        val dd = yymmdd.substring(4, 6).toIntOrNull() ?: return ""
+        if (mm !in 1..12 || dd !in 1..31) return ""
+        val currentYearTwoDigits = Calendar.getInstance().get(Calendar.YEAR) % 100
+        val yyyy = if (isExpiry) {
+            if (yy <= currentYearTwoDigits + 25) 2000 + yy else 1900 + yy
+        } else {
+            if (yy <= currentYearTwoDigits) 2000 + yy else 1900 + yy
+        }
+        return "%02d/%02d/%04d".format(dd, mm, yyyy)
+    }
+
+    private fun parseMrzNames(nameSection: String): String {
+        val splitNames = nameSection.split("<<")
+        val surname = splitNames.getOrNull(0)?.replace("<", " ")?.trim().orEmpty()
+        val givenNames = splitNames.getOrNull(1)?.replace("<", " ")?.trim().orEmpty()
+        return "$givenNames $surname".trim()
     }
 
     fun parseVisionText(rawText: String): ExtractedIdCredentials {
@@ -78,29 +136,70 @@ object DocumentOcrProcessor {
         var detectedCountry = ""
         var detectedExpiry = ""
 
-        // Check for MRZ (Machine Readable Zone in Passports / IDs)
-        val mrzLines = lines.filter { it.contains("<<") || (it.length > 25 && it.count { c -> c == '<' } >= 2) }
-        if (mrzLines.isNotEmpty()) {
-            detectedDocType = if (mrzLines.any { it.startsWith("P<") || it.startsWith("P") }) "Passport" else "National ID"
+        // Normalize likely MRZ lines (remove stray spaces introduced by OCR)
+        val mrzLines = lines
+            .map { it.replace(" ", "").uppercase() }
+            .filter { it.contains("<<") || (it.length >= 26 && it.count { c -> c == '<' } >= 2) }
 
-            for (mrz in mrzLines) {
-                if (mrz.startsWith("P<")) {
-                    // Standard passport MRZ line 1: P<FRAGUYON<<JEAN<LUC<<<<<<<<<<<<<<<<<<
-                    val countryCode = mrz.substring(2, 5.coerceAtMost(mrz.length)).replace("<", "")
-                    if (countryCode.isNotBlank()) detectedCountry = countryCode
-                    val namePart = mrz.substring(5.coerceAtMost(mrz.length)).trim()
-                    val splitNames = namePart.split("<<")
-                    if (splitNames.isNotEmpty()) {
-                        val surname = splitNames[0].replace("<", " ").trim()
-                        val givenNames = if (splitNames.size > 1) splitNames[1].replace("<", " ").trim() else ""
-                        detectedName = "$givenNames $surname".trim()
+        if (mrzLines.isNotEmpty()) {
+            val td3Line1 = mrzLines.firstOrNull { it.startsWith("P<") && it.length >= 20 }
+            val td1Line1 = mrzLines.firstOrNull { (it.startsWith("I<") || it.startsWith("ID")) && it.length >= 20 }
+
+            if (td3Line1 != null) {
+                detectedDocType = "Passport"
+                val countryCode = td3Line1.substring(2, 5.coerceAtMost(td3Line1.length)).replace("<", "")
+                if (countryCode.isNotBlank()) detectedCountry = resolveCountryName(countryCode)
+                val namePart = td3Line1.substring(5.coerceAtMost(td3Line1.length))
+                detectedName = parseMrzNames(namePart)
+
+                // TD3 Line 2: [0..8] docNum, [9] check, [10..12] nationality, [13..18] DOB, [19] check, [20] sex, [21..26] expiry
+                val td3Line2 = mrzLines.firstOrNull { it !== td3Line1 && it.length >= 28 && !it.startsWith("P<") }
+                if (td3Line2 != null) {
+                    val docNum = td3Line2.substring(0, 9).replace("<", "").trim()
+                    if (docNum.length >= 6) detectedDocNumber = docNum
+                    if (detectedCountry.isBlank()) {
+                        val nat = td3Line2.substring(10, 13).replace("<", "")
+                        if (nat.isNotBlank()) detectedCountry = resolveCountryName(nat)
                     }
+                    val dobParsed = parseMrzDate(td3Line2.substring(13, 19), isExpiry = false)
+                    if (dobParsed.isNotBlank()) detectedDob = dobParsed
+                    val expParsed = parseMrzDate(td3Line2.substring(21, 27), isExpiry = true)
+                    if (expParsed.isNotBlank()) detectedExpiry = expParsed
                 }
-                // Line 2 often contains doc number and DOB (YYMMDD)
-                val mrzClean = mrz.replace("<", " ").trim()
-                val docNumMatch = Pattern.compile("([A-Z0-9]{8,10})").matcher(mrzClean)
-                if (docNumMatch.find() && detectedDocNumber.isEmpty()) {
-                    detectedDocNumber = docNumMatch.group(1) ?: ""
+            } else if (td1Line1 != null) {
+                detectedDocType = "National ID"
+                val countryCode = td1Line1.substring(2, 5.coerceAtMost(td1Line1.length)).replace("<", "")
+                if (countryCode.isNotBlank()) detectedCountry = resolveCountryName(countryCode)
+                val docNum = td1Line1.substring(5, 14.coerceAtMost(td1Line1.length)).replace("<", "").trim()
+                if (docNum.length >= 6) detectedDocNumber = docNum
+
+                // TD1 Line 2: [0..5] DOB, [7] sex, [8..13] expiry
+                val td1Line2 = mrzLines.firstOrNull {
+                    it !== td1Line1 && it.length >= 20 && !it.contains("<<") &&
+                        it.take(6).all { c -> c.isDigit() }
+                }
+                if (td1Line2 != null) {
+                    val dobParsed = parseMrzDate(td1Line2.substring(0, 6), isExpiry = false)
+                    if (dobParsed.isNotBlank()) detectedDob = dobParsed
+                    val expParsed = parseMrzDate(td1Line2.substring(8, 14), isExpiry = true)
+                    if (expParsed.isNotBlank()) detectedExpiry = expParsed
+                }
+                // TD1 Line 3: names SURNAME<<GIVEN<NAMES
+                val td1Line3 = mrzLines.firstOrNull { it !== td1Line1 && it !== td1Line2 && it.contains("<<") }
+                if (td1Line3 != null) {
+                    detectedName = parseMrzNames(td1Line3)
+                }
+            }
+
+            // Fallback doc number scan across MRZ if still blank
+            if (detectedDocNumber.isEmpty()) {
+                for (mrz in mrzLines) {
+                    val mrzClean = mrz.replace("<", " ").trim()
+                    val docNumMatch = Pattern.compile("([A-Z0-9]{8,10})").matcher(mrzClean)
+                    if (docNumMatch.find()) {
+                        detectedDocNumber = docNumMatch.group(1) ?: ""
+                        break
+                    }
                 }
             }
         }
@@ -113,7 +212,6 @@ object DocumentOcrProcessor {
         val genericDatePattern = Pattern.compile("\\b([0-3]?[0-9][/.\\-][0-1]?[0-9][/.\\-](?:19|20)[0-9]{2})\\b")
 
         for (line in lines) {
-            // DOB detection
             if (detectedDob.isEmpty()) {
                 val dobMatcher = dobPattern.matcher(line)
                 if (dobMatcher.find()) {
@@ -121,7 +219,6 @@ object DocumentOcrProcessor {
                 }
             }
 
-            // Expiry date detection
             if (detectedExpiry.isEmpty()) {
                 val expMatcher = expiryPattern.matcher(line)
                 if (expMatcher.find()) {
@@ -129,7 +226,6 @@ object DocumentOcrProcessor {
                 }
             }
 
-            // Name detection
             if (detectedName.isEmpty()) {
                 val nameMatcher = namePattern.matcher(line)
                 if (nameMatcher.find()) {
@@ -140,7 +236,6 @@ object DocumentOcrProcessor {
                 }
             }
 
-            // Doc Number detection
             if (detectedDocNumber.isEmpty()) {
                 val numMatcher = docNumPattern.matcher(line)
                 if (numMatcher.find()) {
@@ -148,7 +243,6 @@ object DocumentOcrProcessor {
                 }
             }
 
-            // Country detection
             if (detectedCountry.isEmpty()) {
                 when {
                     line.contains("FRANCAISE", ignoreCase = true) || line.contains("FRANCE", ignoreCase = true) -> detectedCountry = "France"
@@ -164,7 +258,6 @@ object DocumentOcrProcessor {
                 }
             }
 
-            // Document type heuristics
             if (line.contains("PASSEPORT", ignoreCase = true) || line.contains("PASSPORT", ignoreCase = true)) {
                 detectedDocType = "Passport"
             } else if (line.contains("CARTE NATIONALE", ignoreCase = true) || line.contains("IDENTITY CARD", ignoreCase = true) || line.contains("IDENTITE", ignoreCase = true)) {
@@ -174,21 +267,35 @@ object DocumentOcrProcessor {
             }
         }
 
-        // Fallback for DOB / Dates if specific label not found
         if (detectedDob.isEmpty()) {
             val dateMatcher = genericDatePattern.matcher(rawText)
             if (dateMatcher.find()) {
-                detectedDob = dateMatcher.group(1) ?: ""
+                detectedDob = dateMatcher.group(1)?.replace("-", "/")?.replace(".", "/") ?: ""
                 if (dateMatcher.find() && detectedExpiry.isEmpty()) {
-                    detectedExpiry = dateMatcher.group(1) ?: ""
+                    detectedExpiry = dateMatcher.group(1)?.replace("-", "/")?.replace(".", "/") ?: ""
                 }
             }
         }
 
-        // Clean detected name
         detectedName = detectedName.split(" ")
             .filter { it.isNotBlank() && it.length > 1 }
             .joinToString(" ") { it.lowercase().replaceFirstChar { c -> c.uppercase() } }
+
+        val matchedFields = listOf(
+            detectedName.isNotBlank(),
+            detectedDocNumber.isNotBlank(),
+            detectedDob.isNotBlank(),
+            detectedExpiry.isNotBlank(),
+            detectedCountry.isNotBlank()
+        ).count { it }
+
+        val score = when {
+            matchedFields >= 4 -> 0.96f
+            matchedFields == 3 -> 0.85f
+            matchedFields == 2 -> 0.70f
+            matchedFields == 1 -> 0.48f
+            else -> 0.25f
+        }
 
         return ExtractedIdCredentials(
             fullName = detectedName,
@@ -198,7 +305,7 @@ object DocumentOcrProcessor {
             issuingCountry = detectedCountry,
             expiryDate = detectedExpiry,
             rawText = rawText,
-            confidenceConfidenceScore = if (detectedName.isNotBlank() || detectedDocNumber.isNotBlank()) 0.92f else 0.5f
+            confidenceConfidenceScore = score
         )
     }
 }

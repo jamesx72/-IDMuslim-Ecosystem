@@ -46,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,6 +95,7 @@ import com.example.ui.components.IdMuslimCameraPermissionCard
 import com.example.ui.components.IdMuslimCameraPreview
 import com.example.ui.components.IdMuslimLowLightChip
 import com.example.ui.components.IdMuslimQrReticleOverlay
+import com.example.ui.components.ReticleFeedbackState
 import com.example.ui.components.formatUtcDateTime
 import com.example.ui.components.halalStatusStyle
 import com.example.ui.theme.BrandEmeraldDeep
@@ -128,6 +130,8 @@ fun HalalCertificateVerifierScreen(
     var manualInput by remember { mutableStateOf("") }
     var activeResult by remember { mutableStateOf<HalalCertificateResult?>(null) }
     var isScanningPaused by remember { mutableStateOf(false) }
+    var isDecodingGallery by remember { mutableStateOf(false) }
+    var reticleFeedback by remember { mutableStateOf(ReticleFeedbackState.SCANNING) }
     var lastRawScanned by remember { mutableStateOf<String?>(null) }
     val scanHistory = remember { mutableStateListOf<HalalCertificateResult>() }
 
@@ -156,8 +160,10 @@ fun HalalCertificateVerifierScreen(
         val isPositive = result.status == HalalVerificationStatus.CRYPTO_VERIFIED ||
             result.status == HalalVerificationStatus.INTEGRITY_OK_EXTERNAL_KEY
         if (isPositive) {
+            reticleFeedback = ReticleFeedbackState.SUCCESS
             HapticHelper.performScanSuccess(context)
         } else {
+            reticleFeedback = ReticleFeedbackState.ERROR
             HapticHelper.performAuthError(context)
         }
 
@@ -180,7 +186,9 @@ fun HalalCertificateVerifierScreen(
     ) { uri ->
         if (uri != null) {
             coroutineScope.launch {
+                isDecodingGallery = true
                 val decoded = IdMuslimCameraUtils.decodeQrFromUri(context, uri)
+                isDecodingGallery = false
                 if (!decoded.isNullOrBlank()) {
                     handleVerification(decoded, "QR Galerie (Photo Picker)")
                 } else {
@@ -196,16 +204,18 @@ fun HalalCertificateVerifierScreen(
     }
 
     val currentPaused by rememberUpdatedState(isScanningPaused)
+    val currentDecoding by rememberUpdatedState(isDecodingGallery)
     val currentTab by rememberUpdatedState(selectedTab)
     val halalQrAnalyzer = remember {
         QrCodeAnalyzer(
+            isPaused = { currentPaused || currentDecoding || currentTab != 0 },
             onLuminanceUpdated = { avgLuma ->
                 isLowLight = IdMuslimCameraUtils.shouldSuggestTorch(avgLuma, isLowLight)
             },
             onQrCodeScanned = { raw ->
-                if (!currentPaused && currentTab == 0 && raw != lastRawScanned) {
+                if (!currentPaused && !currentDecoding && currentTab == 0 && raw != lastRawScanned) {
                     coroutineScope.launch {
-                        if (!currentPaused && currentTab == 0 && raw != lastRawScanned) {
+                        if (!currentPaused && !currentDecoding && currentTab == 0 && raw != lastRawScanned) {
                             lastRawScanned = raw
                             handleVerification(raw, "QR Caméra (Carte IDMuslim)")
                         }
@@ -282,6 +292,7 @@ fun HalalCertificateVerifierScreen(
                     onClick = {
                         selectedTab = 0
                         isScanningPaused = false
+                        reticleFeedback = ReticleFeedbackState.SCANNING
                         lastRawScanned = null
                     },
                     text = { Text(if (isFrench) "Caméra" else "Camera", fontWeight = FontWeight.SemiBold) },
@@ -322,6 +333,7 @@ fun HalalCertificateVerifierScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .testTag("halal_camera_preview"),
+                                isFrench = isFrench,
                                 lensFacing = lensFacing,
                                 isTorchEnabled = isFlashOn,
                                 zoomRatio = zoomRatio,
@@ -333,9 +345,39 @@ fun HalalCertificateVerifierScreen(
                             IdMuslimQrReticleOverlay(
                                 frameSize = 256.dp,
                                 cornerRadius = 24.dp,
-                                isPaused = isScanningPaused,
+                                feedbackState = when {
+                                    isDecodingGallery -> ReticleFeedbackState.PAUSED
+                                    isScanningPaused -> reticleFeedback
+                                    else -> ReticleFeedbackState.SCANNING
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            if (isDecodingGallery) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = BrandObsidian.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, BrandGoldBright.copy(alpha = 0.5f)),
+                                    modifier = Modifier.align(Alignment.Center)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = BrandEmeraldGlow,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            if (isFrench) "Analyse du certificat..." else "Analyzing certificate...",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
 
                             // Top instruction & low-light suggestion
                             Column(
@@ -397,7 +439,13 @@ fun HalalCertificateVerifierScreen(
                                     onToggleTorch = { isFlashOn = !isFlashOn },
                                     torchTestTag = "halal_dock_torch_button",
                                     zoomRatio = zoomRatio,
-                                    onToggleZoom = { zoomRatio = if (zoomRatio >= 1.5f) 1f else 2f },
+                                    onToggleZoom = {
+                                        zoomRatio = when {
+                                            zoomRatio < 1.3f -> 1.5f
+                                            zoomRatio < 2.2f -> 2.5f
+                                            else -> 1f
+                                        }
+                                    },
                                     onPickFromGallery = {
                                         galleryQrPicker.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -496,6 +544,7 @@ fun HalalCertificateVerifierScreen(
                 activeResult = null
                 lastRawScanned = null
                 isScanningPaused = false
+                reticleFeedback = ReticleFeedbackState.SCANNING
                 selectedTab = 0
             }
         )

@@ -10,6 +10,7 @@ import com.example.ui.components.IdMuslimCameraPermissionCard
 import com.example.ui.components.IdMuslimCameraPreview
 import com.example.ui.components.IdMuslimLowLightChip
 import com.example.ui.components.IdMuslimQrReticleOverlay
+import com.example.ui.components.ReticleFeedbackState
 import com.example.ui.theme.BrandEmeraldGlow
 import com.example.ui.theme.BrandGoldBright
 import com.example.ui.theme.BrandObsidian
@@ -121,6 +122,17 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
     var scanHistory by remember { mutableStateOf(listOf<VerificationResult>()) }
     var activeVerificationResult by remember { mutableStateOf<VerificationResult?>(null) }
     var showResultDialog by remember { mutableStateOf(false) }
+    var reticleFeedback by remember { mutableStateOf(ReticleFeedbackState.SCANNING) }
+    var feedbackNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(feedbackNonce) {
+        if (feedbackNonce > 0) {
+            delay(1100)
+            if (!showResultDialog && !isDecodingGallery) {
+                reticleFeedback = ReticleFeedbackState.SCANNING
+            }
+        }
+    }
 
     // Verification algorithm
     fun parseAndVerifyPayload(rawPayload: String): VerificationResult {
@@ -241,10 +253,13 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
         scanHistory = listOf(res) + scanHistory.take(20)
         showResultDialog = true
         if (res.isValid) {
+            reticleFeedback = ReticleFeedbackState.SUCCESS
             com.example.utils.HapticHelper.performScanSuccess(context)
         } else {
+            reticleFeedback = ReticleFeedbackState.ERROR
             com.example.utils.HapticHelper.performAuthError(context)
         }
+        feedbackNonce++
         viewModel?.logActivity("VERIFICATION_SCAN", "Scanned member ID: ${res.memberId} - Status: ${res.status}")
     }
 
@@ -270,14 +285,20 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
         }
     }
 
+    val currentShowDialog by rememberUpdatedState(showResultDialog)
+    val currentDecoding by rememberUpdatedState(isDecodingGallery)
+    val currentSuspended by rememberUpdatedState(isSuspendedOrRevoked)
+    val currentSelectedTab by rememberUpdatedState(selectedTab)
+
     val qrAnalyzer = remember {
         QrCodeAnalyzer(
+            isPaused = { currentShowDialog || currentDecoding || currentSuspended || currentSelectedTab != 0 },
             onLuminanceUpdated = { avgLuma ->
                 isLowLight = IdMuslimCameraUtils.shouldSuggestTorch(avgLuma, isLowLight)
             },
             onQrCodeScanned = { qrText ->
                 coroutineScope.launch {
-                    if (!showResultDialog && !isSuspendedOrRevoked && selectedTab == 0) {
+                    if (!currentShowDialog && !currentSuspended && currentSelectedTab == 0) {
                         triggerVerification(qrText)
                     }
                 }
@@ -471,7 +492,12 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                                 IdMuslimQrReticleOverlay(
                                     frameSize = 264.dp,
                                     cornerRadius = 26.dp,
-                                    isPaused = showResultDialog || isDecodingGallery,
+                                    feedbackState = when {
+                                        isDecodingGallery -> ReticleFeedbackState.PAUSED
+                                        showResultDialog -> reticleFeedback
+                                        reticleFeedback == ReticleFeedbackState.SUCCESS || reticleFeedback == ReticleFeedbackState.ERROR -> reticleFeedback
+                                        else -> ReticleFeedbackState.SCANNING
+                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -558,7 +584,11 @@ fun ScannerScreen(viewModel: EventViewModel? = null) {
                                         torchTestTag = "scanner_dock_torch_button",
                                         zoomRatio = zoomRatio,
                                         onToggleZoom = {
-                                            zoomRatio = if (zoomRatio >= 1.5f) 1f else 2f
+                                            zoomRatio = when {
+                                                zoomRatio < 1.3f -> 1.5f
+                                                zoomRatio < 2.2f -> 2.5f
+                                                else -> 1f
+                                            }
                                         },
                                         onPickFromGallery = {
                                             galleryQrPickerLauncher.launch(

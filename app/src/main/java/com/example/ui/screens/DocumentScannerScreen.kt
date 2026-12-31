@@ -96,9 +96,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.rememberAsyncImagePainter
+import android.graphics.Matrix
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.ui.components.IdMuslimCameraControlDock
 import com.example.ui.components.IdMuslimCameraPermissionCard
 import com.example.ui.components.IdMuslimCameraPreview
+import com.example.ui.components.IdMuslimLowLightChip
 import com.example.ui.components.IdMuslimShutterFlash
 import com.example.ui.theme.BrandEmeraldGlow
 import com.example.ui.theme.BrandGoldBright
@@ -108,7 +112,10 @@ import com.example.utils.DocumentOcrProcessor
 import com.example.utils.ExtractedIdCredentials
 import com.example.utils.HapticHelper
 import com.example.utils.IdMuslimCameraUtils
+import com.example.utils.LuminanceAnalyzer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -142,13 +149,24 @@ fun DocumentScannerScreen(
     var hasFlashUnit by remember { mutableStateOf(true) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var isGridEnabled by remember { mutableStateOf(true) }
+    var isLowLight by remember { mutableStateOf(false) }
     var shutterFlashCount by remember { mutableIntStateOf(0) }
+    var ocrRefreshNonce by remember { mutableIntStateOf(0) }
 
     var capturedUri by remember { mutableStateOf<Uri?>(null) }
     var rotationAngle by remember { mutableFloatStateOf(0f) }
     var isCropApplied by remember { mutableStateOf(false) }
     var extractedOcrData by remember { mutableStateOf<ExtractedIdCredentials?>(null) }
     var showOcrDetailsDialog by remember { mutableStateOf(false) }
+
+    val luminanceAnalyzer = remember {
+        LuminanceAnalyzer(
+            isPaused = { capturedUri != null || isCapturing || !hasPermission },
+            onLuminanceUpdated = { avgLuma ->
+                isLowLight = IdMuslimCameraUtils.shouldSuggestTorch(avgLuma, isLowLight)
+            }
+        )
+    }
 
     BackHandler {
         if (capturedUri != null) {
@@ -185,13 +203,36 @@ fun DocumentScannerScreen(
         }
     }
 
-    // Single source of truth for OCR whenever capturedUri changes (avoids duplicate OCR runs)
-    LaunchedEffect(capturedUri) {
+    // Rotation-aware OCR: runs on URI change, manual re-scan, or after rotating sideways captures
+    LaunchedEffect(capturedUri, rotationAngle, ocrRefreshNonce) {
         val uri = capturedUri
         if (uri != null) {
             isScanningOcr = true
             try {
-                val result = DocumentOcrProcessor.extractCredentialsFromImageUri(context, uri)
+                val normalized = ((rotationAngle % 360f) + 360f) % 360f
+                val result = if (normalized == 0f) {
+                    DocumentOcrProcessor.extractCredentialsFromImageUri(context, uri)
+                } else {
+                    val rotatedBitmap = withContext(Dispatchers.IO) {
+                        val base = IdMuslimCameraUtils.decodeSampledBitmap(context, uri, maxDimension = 1800)
+                            ?: return@withContext null
+                        val matrix = Matrix().apply { postRotate(normalized) }
+                        val rotated = android.graphics.Bitmap.createBitmap(
+                            base, 0, 0, base.width, base.height, matrix, true
+                        )
+                        if (rotated !== base) base.recycle()
+                        rotated
+                    }
+                    if (rotatedBitmap != null) {
+                        try {
+                            DocumentOcrProcessor.extractCredentialsFromBitmap(rotatedBitmap)
+                        } finally {
+                            if (!rotatedBitmap.isRecycled) rotatedBitmap.recycle()
+                        }
+                    } else {
+                        DocumentOcrProcessor.extractCredentialsFromImageUri(context, uri)
+                    }
+                }
                 extractedOcrData = result
                 if (result.fullName.isNotBlank() || result.docNumber.isNotBlank()) {
                     HapticHelper.performSuccess(context, haptic)
@@ -265,12 +306,13 @@ fun DocumentScannerScreen(
                         contentDescription = "Aperçu de la pièce",
                         modifier = Modifier
                             .fillMaxSize()
+                            .then(if (isCropApplied) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier)
                             .graphicsLayer(
                                 rotationZ = rotationAngle,
-                                scaleX = if (isCropApplied) 1.08f else 1.0f,
-                                scaleY = if (isCropApplied) 1.08f else 1.0f
+                                scaleX = if (isCropApplied) 1.12f else 1.0f,
+                                scaleY = if (isCropApplied) 1.12f else 1.0f
                             ),
-                        contentScale = ContentScale.Fit
+                        contentScale = if (isCropApplied) ContentScale.Crop else ContentScale.Fit
                     )
 
                     Box(
@@ -279,7 +321,7 @@ fun DocumentScannerScreen(
                             .fillMaxHeight(0.75f)
                             .border(
                                 width = 2.dp,
-                                color = if (extractedOcrData?.fullName?.isNotBlank() == true) {
+                                color = if (extractedOcrData?.fullName?.isNotBlank() == true || extractedOcrData?.docNumber?.isNotBlank() == true) {
                                     BrandEmeraldGlow
                                 } else {
                                     Color.White.copy(alpha = 0.5f)
@@ -331,7 +373,9 @@ fun DocumentScannerScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         extractedOcrData?.let { ocr ->
-                            if (ocr.fullName.isNotBlank() || ocr.docNumber.isNotBlank() || ocr.dateOfBirth.isNotBlank()) {
+                            if (ocr.fullName.isNotBlank() || ocr.docNumber.isNotBlank() || ocr.dateOfBirth.isNotBlank() || ocr.expiryDate.isNotBlank() || ocr.issuingCountry.isNotBlank()) {
+                                val pct = (ocr.confidenceConfidenceScore * 100).toInt().coerceIn(0, 100)
+                                val barColor = if (ocr.confidenceConfidenceScore >= 0.75f) BrandEmeraldGlow else BrandGoldBright
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -341,22 +385,44 @@ fun DocumentScannerScreen(
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                Icons.Default.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Default.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    "Données détectées par OCR",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
                                             Text(
-                                                "Données détectées par OCR",
+                                                text = "$pct%",
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                color = barColor
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        LinearProgressIndicator(
+                                            progress = { ocr.confidenceConfidenceScore.coerceIn(0f, 1f) },
+                                            color = barColor,
+                                            trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         if (ocr.fullName.isNotBlank()) {
                                             Text(
                                                 "• Nom : ${ocr.fullName}",
@@ -374,6 +440,20 @@ fun DocumentScannerScreen(
                                         if (ocr.dateOfBirth.isNotBlank()) {
                                             Text(
                                                 "• Date de naissance : ${ocr.dateOfBirth}",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                        if (ocr.expiryDate.isNotBlank()) {
+                                            Text(
+                                                "• Expiration : ${ocr.expiryDate}",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                        if (ocr.issuingCountry.isNotBlank()) {
+                                            Text(
+                                                "• Pays émetteur : ${ocr.issuingCountry}",
                                                 fontSize = 12.sp,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
@@ -415,6 +495,22 @@ fun DocumentScannerScreen(
                                     Icons.AutoMirrored.Filled.RotateRight,
                                     contentDescription = "Pivoter de 90°",
                                     tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { ocrRefreshNonce++ },
+                                enabled = !isScanningOcr,
+                                modifier = Modifier.testTag("doc_scanner_rescan_ocr_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.DocumentScanner,
+                                    contentDescription = "Relancer OCR",
+                                    tint = if (isScanningOcr) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
                                 )
                             }
 
@@ -592,10 +688,12 @@ fun DocumentScannerScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("doc_scanner_camera_preview"),
+                        isFrench = true,
                         lensFacing = CameraSelector.LENS_FACING_BACK,
                         isTorchEnabled = isTorchOn,
                         zoomRatio = zoomRatio,
                         imageCapture = imageCapture,
+                        analyzer = luminanceAnalyzer,
                         onZoomRatioChanged = { zoomRatio = it },
                         onHasFlashChanged = { hasFlashUnit = it }
                     )
@@ -607,22 +705,33 @@ fun DocumentScannerScreen(
 
                     IdMuslimShutterFlash(triggerCount = shutterFlashCount)
 
-                    // Top guidance pill
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = BrandObsidian.copy(alpha = 0.80f),
-                        border = BorderStroke(1.dp, BrandEmeraldGlow.copy(alpha = 0.4f)),
+                    // Top guidance pill + smart low-light flash chip
+                    Column(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = innerPadding.calculateTopPadding() + 14.dp, start = 20.dp, end = 20.dp)
+                            .padding(top = innerPadding.calculateTopPadding() + 14.dp, start = 20.dp, end = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Placez la pièce d'identité ou passeport dans le cadre",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = BrandObsidian.copy(alpha = 0.80f),
+                            border = BorderStroke(1.dp, BrandEmeraldGlow.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "Placez la pièce d'identité ou passeport dans le cadre",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+
+                        IdMuslimLowLightChip(
+                            visible = isLowLight && !isTorchOn && hasFlashUnit,
+                            isFrench = true,
+                            onEnableTorch = { isTorchOn = true }
                         )
                     }
 
@@ -642,7 +751,13 @@ fun DocumentScannerScreen(
                             onToggleTorch = { isTorchOn = !isTorchOn },
                             torchTestTag = "doc_scanner_dock_torch_button",
                             zoomRatio = zoomRatio,
-                            onToggleZoom = { zoomRatio = if (zoomRatio >= 1.5f) 1f else 2f },
+                            onToggleZoom = {
+                                zoomRatio = when {
+                                    zoomRatio < 1.3f -> 1.5f
+                                    zoomRatio < 2.2f -> 2.5f
+                                    else -> 1f
+                                }
+                            },
                             showGridToggle = true,
                             isGridEnabled = isGridEnabled,
                             onToggleGrid = { isGridEnabled = !isGridEnabled },
