@@ -730,7 +730,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadUserActivityLogs(force: Boolean = true) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
-        if (!force && lastLoadedActivityLogsUid == user.uid && _userActivityLogs.value.isNotEmpty()) {
+        if (!force && lastLoadedActivityLogsUid == user.uid) {
             return
         }
         lastActivityLogDoc = null
@@ -754,7 +754,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _userActivityLogs.value = logs
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to load activity logs: ${e.message}")
+                android.util.Log.w("EventViewModel", "Failed to load activity logs (${e.javaClass.simpleName})")
             }
     }
 
@@ -854,7 +854,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     _usersList.value = users
                 }
                 .addOnFailureListener { e ->
-                    android.util.Log.w("EventViewModel", "Failed to load users page: ${e.message}")
+                    android.util.Log.w("EventViewModel", "Failed to load users page (${e.javaClass.simpleName})")
                     _hasMoreUsers.value = false
                 }
         }
@@ -1107,7 +1107,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         _userActivityLogs.value = listOf(newEntry) + _userActivityLogs.value.filterNot { it.id == docRef.id }
                     }
                     .addOnFailureListener { e ->
-                        android.util.Log.w("EventViewModel", "Failed to persist activity log: ${e.message}")
+                        android.util.Log.w("EventViewModel", "Failed to persist activity log (${e.javaClass.simpleName})")
                     }
             }
         }
@@ -1676,7 +1676,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                     name = doc.name,
                                     url = doc.url,
                                     uploadedAt = doc.uploadedAt,
-                                    docType = "ID Verification"
+                                    docType = "Document"
                                 ).encrypted(cryptoManager)
                             }
                             awaitDocumentDao().insertAll(entities)
@@ -1942,7 +1942,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to load user documents: ${e.message}")
+                android.util.Log.w("EventViewModel", "Failed to load user documents (${e.javaClass.simpleName})")
             }
     }
 
@@ -4258,7 +4258,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             lastLoadedSubscriptionsUid = null
             return
         }
-        if (!force && lastLoadedSubscriptionsUid == user.uid && _subscriptionHistory.value.isNotEmpty()) {
+        if (!force && lastLoadedSubscriptionsUid == user.uid) {
             return
         }
         val safeLimit = limitCount.coerceIn(1L, 25L)
@@ -4415,48 +4415,55 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
-                fun enc(value: String): String =
-                    if (value.isBlank()) "" else (cryptoManager.encrypt(value) ?: "")
+                val configMap = try {
+                    fun enc(value: String): String =
+                        if (value.isBlank()) "" else cryptoManager.encryptOrThrow(value)
 
-                val db = FirebaseHelper.getFirestore(getApplication())
-                val configMap = mapOf(
-                    "accountHolderName" to enc(config.accountHolderName),
-                    "iban" to enc(config.iban),
-                    "bicSwift" to enc(config.bicSwift),
-                    "bankName" to enc(config.bankName),
-                    "stripeAccountId" to enc(config.stripeAccountId),
-                    "stripePaymentLink" to enc(config.stripePaymentLink),
-                    "paypalEmail" to enc(config.paypalEmail),
-                    "paypalMeUsername" to enc(config.paypalMeUsername),
-                    "cryptoUsdtAddress" to enc(config.cryptoUsdtAddress),
-                    "cryptoUsdtNetwork" to config.cryptoUsdtNetwork,
-                    "cryptoBtcAddress" to enc(config.cryptoBtcAddress),
-                    "cryptoEthAddress" to enc(config.cryptoEthAddress),
-                    "defaultCurrency" to config.defaultCurrency,
-                    "organizationType" to config.organizationType,
-                    "instantQrEnabled" to config.instantQrEnabled,
-                    "autoIssueReceipt" to config.autoIssueReceipt,
-                    "isConfigured" to true,
-                    "encryptedWith" to "AES-256-GCM",
-                    "updatedAt" to System.currentTimeMillis()
-                )
-                val batch = db.batch()
-                val payoutRef = db.collection("users").document(user.uid)
-                    .collection("payout_settings").document("default")
-                batch.set(payoutRef, configMap, com.google.firebase.firestore.SetOptions.merge())
-                val logEntry = stageBatchedActivityLog(
-                    db = db,
-                    batch = batch,
-                    actionType = "PAYOUT_CONFIG_UPDATED",
-                    description = "Paramètres de réception des paiements actualisés (${config.organizationType})"
-                )
-                batch.commit()
-                    .addOnSuccessListener {
-                        persistLocalActivityLog(logEntry)
-                    }
-                    .addOnFailureListener { e ->
-                        android.util.Log.w("EventViewModel", "Failed to save payout config batch: ${e.message}")
-                    }
+                    mapOf(
+                        "accountHolderName" to enc(config.accountHolderName),
+                        "iban" to enc(config.iban),
+                        "bicSwift" to enc(config.bicSwift),
+                        "bankName" to enc(config.bankName),
+                        "stripeAccountId" to enc(config.stripeAccountId),
+                        "stripePaymentLink" to enc(config.stripePaymentLink),
+                        "paypalEmail" to enc(config.paypalEmail),
+                        "paypalMeUsername" to enc(config.paypalMeUsername),
+                        "cryptoUsdtAddress" to enc(config.cryptoUsdtAddress),
+                        "cryptoUsdtNetwork" to config.cryptoUsdtNetwork,
+                        "cryptoBtcAddress" to enc(config.cryptoBtcAddress),
+                        "cryptoEthAddress" to enc(config.cryptoEthAddress),
+                        "defaultCurrency" to config.defaultCurrency,
+                        "organizationType" to config.organizationType,
+                        "instantQrEnabled" to config.instantQrEnabled,
+                        "autoIssueReceipt" to config.autoIssueReceipt,
+                        "isConfigured" to true,
+                        "encryptedWith" to "AES-256-GCM",
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                } catch (e: SecurityException) {
+                    android.util.Log.e("EventViewModel", "Refusing to sync unencrypted payout config (${e.javaClass.simpleName})")
+                    null
+                }
+                if (configMap != null) {
+                    val db = FirebaseHelper.getFirestore(getApplication())
+                    val batch = db.batch()
+                    val payoutRef = db.collection("users").document(user.uid)
+                        .collection("payout_settings").document("default")
+                    batch.set(payoutRef, configMap, com.google.firebase.firestore.SetOptions.merge())
+                    val logEntry = stageBatchedActivityLog(
+                        db = db,
+                        batch = batch,
+                        actionType = "PAYOUT_CONFIG_UPDATED",
+                        description = "Paramètres de réception des paiements actualisés (${config.organizationType})"
+                    )
+                    batch.commit()
+                        .addOnSuccessListener {
+                            persistLocalActivityLog(logEntry)
+                        }
+                        .addOnFailureListener { e ->
+                            android.util.Log.w("EventViewModel", "Failed to save payout config batch (${e.javaClass.simpleName})")
+                        }
+                }
             } else {
                 logActivity("PAYOUT_CONFIG_UPDATED", "Paramètres de réception des paiements actualisés (${config.organizationType})")
             }

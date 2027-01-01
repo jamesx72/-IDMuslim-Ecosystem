@@ -194,7 +194,7 @@ service cloud.firestore {
           && (!('source' in request.resource.data) ||
               (request.resource.data.source is string
                && request.resource.data.source.size() <= 100
-               && !request.resource.data.source.matches('^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK)_.*')))
+               && !request.resource.data.source.matches('^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK|PAYPAL_WEBHOOK|SYSTEM|SERVER)_.*')))
           && ('timestamp' in request.resource.data)
           && request.resource.data.timestamp is number
           && request.resource.data.timestamp >= 0
@@ -316,7 +316,7 @@ service cloud.firestore {
                               && validOptionalString(request.resource.data, 'bicSwift', 512)
                               && validOptionalString(request.resource.data, 'bankName', 512)
                               && validOptionalString(request.resource.data, 'stripeAccountId', 512)
-                              && validOptionalString(request.resource.data, 'stripePaymentLink', 1024)
+                              && validOptionalHttpsOrEncryptedUrl(request.resource.data, 'stripePaymentLink', 1024)
                               && validOptionalString(request.resource.data, 'paypalEmail', 512)
                               && validOptionalString(request.resource.data, 'paypalMeUsername', 512)
                               && validOptionalString(request.resource.data, 'cryptoUsdtAddress', 512)
@@ -353,7 +353,8 @@ service cloud.firestore {
           && validOptionalString(data, 'motive', 200)
           && validOptionalString(data, 'paymentMethod', 64)
           && validOptionalString(data, 'referenceCode', 128)
-          && validOptionalString(data, 'status', 40)
+          && (!('status' in data)
+              || data.status in ['PENDING', 'CONFIRMED', 'REFUNDED', 'CANCELLED', 'CANCELED', 'FAILED'])
           && validOptionalRecentMillis(data, 'timestamp')
           && (!('taxReceiptEligible' in data) || data.taxReceiptEligible is bool);
       }

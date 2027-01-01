@@ -640,19 +640,44 @@ test("activity_logs blocks ADMIN_* and STRIPE_WEBHOOK_* spoofed sources while al
   await assertSucceeds(logsRef.doc("pp_ok").set({ action: "PAYPAL_SYNC", source: "PAYPAL_CHECKOUT_GATEWAY", timestamp: now }));
   await assertFails(logsRef.doc("admin_spoof").set({ action: "INFO", source: "ADMIN_CONSOLE", timestamp: now }));
   await assertFails(logsRef.doc("stripe_spoof").set({ action: "INFO", source: "STRIPE_WEBHOOK_HANDLER", timestamp: now }));
+  await assertFails(logsRef.doc("paypal_wh_spoof").set({ action: "INFO", source: "PAYPAL_WEBHOOK_SALE", timestamp: now }));
+  await assertFails(logsRef.doc("system_spoof").set({ action: "INFO", source: "SYSTEM_CRON", timestamp: now }));
+  await assertFails(logsRef.doc("server_spoof").set({ action: "INFO", source: "SERVER_TASK", timestamp: now }));
 });
 
-test("received_payments & family_members enforce immutability and ID matching", async () => {
+test("payout_settings restricts stripePaymentLink to empty, HTTPS, or ENC:: values", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const payoutRef = aliceDb.collection("users").doc(ALICE_UID).collection("payout_settings").doc("default");
+  const now = Date.now() - 1000;
+
+  await assertSucceeds(payoutRef.set({ stripePaymentLink: "", updatedAt: now }));
+  await assertSucceeds(payoutRef.set({ stripePaymentLink: "https://buy.stripe.com/test_abc123", updatedAt: now }));
+  await assertSucceeds(payoutRef.set({ stripePaymentLink: "ENC::YWJjZGVmMTIzNDU2", updatedAt: now }));
+  await assertFails(payoutRef.set({ stripePaymentLink: "javascript:alert(1)", updatedAt: now }));
+  await assertFails(payoutRef.set({ stripePaymentLink: "http://insecure.example.com/pay", updatedAt: now }));
+});
+
+test("received_payments & family_members enforce immutability, status enum, and ID matching", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const aliceRef = aliceDb.collection("users").doc(ALICE_UID);
   const initialTs = Date.now() - 10000;
 
+  await assertFails(
+    aliceRef.collection("received_payments").doc("rp_bad_status").set({
+      id: "rp_bad_status",
+      amount: 50,
+      currency: "EUR",
+      status: "FAKE_SETTLED_BY_HACK",
+      timestamp: initialTs,
+    })
+  );
   await assertSucceeds(
     aliceRef.collection("received_payments").doc("rp_1").set({
       id: "rp_1",
       amount: 50,
       currency: "EUR",
+      status: "CONFIRMED",
       timestamp: initialTs,
     })
   );
