@@ -349,6 +349,14 @@ test("emergency_declarations: owner and moderator read; bounded coords enforced"
   await assertSucceeds(aliceDb.collection("emergency_declarations").doc("em_1").get());
   await assertSucceeds(modDb.collection("emergency_declarations").doc("em_1").get());
   await assertFails(bobDb.collection("emergency_declarations").doc("em_1").get());
+  await assertFails(aliceDb.collection("emergency_declarations").doc("em_1").delete());
+  await assertSucceeds(
+    aliceDb.collection("emergency_declarations").doc("em_1").update({
+      status: "RESOLVED",
+      updatedAt: Date.now() - 500,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("emergency_declarations").doc("em_1").delete());
 });
 
 test("payment_intents: client cannot create; owner may only transition PENDING to CANCELED", async () => {

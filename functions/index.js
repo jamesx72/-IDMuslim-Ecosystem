@@ -1555,14 +1555,17 @@ exports.verifyPayPalSubscription = sensitiveCallable(
       .filter((t) => String(t?.status || "").toUpperCase() === "COMPLETED" && !isSyntheticPaymentReference(t?.id))
       .map((t) => String(t.id).trim())
       .slice(0, 5);
-    await Promise.all(
-      completedCandidateIds.map(async (txId) => {
-        const snap = await db.collection("users").doc(uid).collection("payments").doc(txId).get();
+    if (completedCandidateIds.length > 0) {
+      const candidateRefs = completedCandidateIds.map((txId) =>
+        db.collection("users").doc(uid).collection("payments").doc(txId)
+      );
+      const paymentSnaps = await db.getAll(...candidateRefs);
+      paymentSnaps.forEach((snap) => {
         if (snap.exists) {
-          existingPaymentsById[txId] = snap.data() || {};
+          existingPaymentsById[snap.id] = snap.data() || {};
         }
-      })
-    );
+      });
+    }
 
     const evaluation = evaluatePayPalSubscriptionVerification({
       subscription: subData,
@@ -2961,8 +2964,10 @@ exports.triggerSosAlert = sensitiveCallable(
     const now = Date.now();
     const sanitized = sanitizeSosPayload(data || {});
 
-    const userSnap = await db.collection("users").doc(uid).get();
-    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const [userSnap] = await db.getAll(db.collection("users").doc(uid), {
+      fieldMask: ["fullName"],
+    });
+    const userData = userSnap && userSnap.exists ? (userSnap.data() || {}) : {};
     const senderName = String(userData.fullName || context.auth.token?.name || "Membre IDMuslim")
       .replace(/[\r\n]+/g, " ")
       .slice(0, 120);
@@ -3107,8 +3112,10 @@ exports.registerForEvent = sensitiveCallable(
       throw new functions.https.HttpsError("invalid-argument", "eventId invalide.");
     }
     const memberId = sanitizeMemberId(data?.memberId, uid);
-    const userSnap = await db.collection("users").doc(uid).get();
-    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const [userSnap] = await db.getAll(db.collection("users").doc(uid), {
+      fieldMask: ["isRevoked", "isSuspended", "isVerified"],
+    });
+    const userData = userSnap && userSnap.exists ? (userSnap.data() || {}) : {};
     if (userData.isRevoked || userData.isSuspended) {
       throw new functions.https.HttpsError("permission-denied", "Compte suspendu ou révoqué.");
     }

@@ -627,7 +627,9 @@ service cloud.firestore {
         && validChangedOptionalRecentMillis('updatedAt')
       );
       allow delete: if isAdmin() || (
-        isAuthenticated() && resource.data.userId == request.auth.uid
+        isAuthenticated()
+        && resource.data.userId == request.auth.uid
+        && resource.data.status in ['RESOLVED', 'CANCELED']
       );
     }
 
