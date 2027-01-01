@@ -643,6 +643,9 @@ test("activity_logs blocks ADMIN_* and STRIPE_WEBHOOK_* spoofed sources while al
   await assertFails(logsRef.doc("paypal_wh_spoof").set({ action: "INFO", source: "PAYPAL_WEBHOOK_SALE", timestamp: now }));
   await assertFails(logsRef.doc("system_spoof").set({ action: "INFO", source: "SYSTEM_CRON", timestamp: now }));
   await assertFails(logsRef.doc("server_spoof").set({ action: "INFO", source: "SERVER_TASK", timestamp: now }));
+  await assertFails(logsRef.doc("actiontype_wh_spoof").set({ actionType: "STRIPE_WEBHOOK_SYNC", source: "ANDROID_CLIENT", timestamp: now }));
+  await assertFails(logsRef.doc("action_cf_spoof").set({ action: "CLOUD_FUNCTION_EXEC", source: "ANDROID_CLIENT", timestamp: now }));
+  await assertSucceeds(logsRef.doc("stripe_client_ok").set({ actionType: "STRIPE_PAYMENT_SUCCESS", source: "ANDROID_CLIENT", timestamp: now }));
 });
 
 test("payout_settings restricts stripePaymentLink to empty, HTTPS, or ENC:: values", async () => {
@@ -686,6 +689,16 @@ test("received_payments & family_members enforce immutability, status enum, and 
       timestamp: Date.now() - 1000,
     })
   );
+  await assertFails(
+    aliceRef.collection("received_payments").doc("rp_1").update({
+      amount: 999,
+    })
+  );
+  await assertFails(
+    aliceRef.collection("received_payments").doc("rp_1").update({
+      currency: "USD",
+    })
+  );
   await assertSucceeds(
     aliceRef.collection("received_payments").doc("rp_1").update({
       payerName: "Updated Donor",
@@ -712,6 +725,35 @@ test("received_payments & family_members enforce immutability, status enum, and 
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("family_members").doc("fm_1").delete()
   );
+});
+
+test("documents lock cryptographic integrity metadata on update", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const docRef = aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("vault_doc_1");
+  const initialTs = Date.now() - 5000;
+
+  await assertSucceeds(
+    docRef.set({
+      name: "ENC::docname",
+      url: "ENC::httpsurl",
+      storagePath: `encrypted_documents/${ALICE_UID}/vault_doc_1.enc`,
+      docType: "ID",
+      mimeType: "application/pdf",
+      eccAlgorithm: "ECDH-P256",
+      eccFingerprint: "FP123",
+      sha256PlaintextHex: "abcd1234",
+      sha256CiphertextHex: "ef567890",
+      ecdsaSignatureBase64: "c2ln",
+      encryptedSizeBytes: 2048,
+      status: "SYNCED_CLOUD",
+      uploadedAt: initialTs,
+    })
+  );
+  await assertSucceeds(docRef.update({ name: "ENC::renamed" }));
+  await assertFails(docRef.update({ sha256PlaintextHex: "tampered" }));
+  await assertFails(docRef.update({ sha256CiphertextHex: "tampered" }));
+  await assertFails(docRef.update({ ecdsaSignatureBase64: "dGFtcGVyZWQ=" }));
+  await assertFails(docRef.update({ eccFingerprint: "EVIL_FP" }));
 });
 
 

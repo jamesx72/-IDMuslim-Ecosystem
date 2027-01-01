@@ -205,12 +205,12 @@ service cloud.firestore {
           && (!('actionType' in request.resource.data)
               || (request.resource.data.actionType is string
                   && request.resource.data.actionType.size() <= 100
-                  && !request.resource.data.actionType.matches('^ADMIN_.*')))
+                  && !request.resource.data.actionType.matches('^(ADMIN|CLOUD_FUNCTION|STRIPE_WEBHOOK|PAYPAL_WEBHOOK|SYSTEM|SERVER)_.*')))
           && validOptionalString(request.resource.data, 'description', 1000)
           && (!('action' in request.resource.data)
               || (request.resource.data.action is string
                   && request.resource.data.action.size() <= 100
-                  && !request.resource.data.action.matches('^ADMIN_.*')))
+                  && !request.resource.data.action.matches('^(ADMIN|CLOUD_FUNCTION|STRIPE_WEBHOOK|PAYPAL_WEBHOOK|SYSTEM|SERVER)_.*')))
           && validOptionalString(request.resource.data, 'details', 1000)
           && validOptionalString(request.resource.data, 'location', 200)
           && validOptionalString(request.resource.data, 'status', 64)
@@ -368,7 +368,9 @@ service cloud.firestore {
                       && isValidReceivedPayment(paymentId, request.resource.data)
                       && (!('id' in resource.data) || request.resource.data.id == resource.data.id)
                       && (!('timestamp' in resource.data)
-                          || request.resource.data.timestamp == resource.data.timestamp);
+                          || request.resource.data.timestamp == resource.data.timestamp)
+                      && (!('amount' in resource.data) || request.resource.data.amount == resource.data.amount)
+                      && (!('currency' in resource.data) || request.resource.data.currency == resource.data.currency);
       }
 
       function isValidFamilyMember(memberId, data) {
@@ -466,7 +468,12 @@ service cloud.firestore {
           && isValidDocumentData(userId, request.resource.data)
           && (!('storagePath' in resource.data) || request.resource.data.storagePath == resource.data.storagePath)
           && (!('uploadedAt' in resource.data) || request.resource.data.uploadedAt == resource.data.uploadedAt)
-          && (!('serverUploadedAt' in resource.data) || request.resource.data.serverUploadedAt == resource.data.serverUploadedAt);
+          && (!('serverUploadedAt' in resource.data) || request.resource.data.serverUploadedAt == resource.data.serverUploadedAt)
+          && (!('eccAlgorithm' in resource.data) || request.resource.data.eccAlgorithm == resource.data.eccAlgorithm)
+          && (!('eccFingerprint' in resource.data) || request.resource.data.eccFingerprint == resource.data.eccFingerprint)
+          && (!('sha256PlaintextHex' in resource.data) || request.resource.data.sha256PlaintextHex == resource.data.sha256PlaintextHex)
+          && (!('sha256CiphertextHex' in resource.data) || request.resource.data.sha256CiphertextHex == resource.data.sha256CiphertextHex)
+          && (!('ecdsaSignatureBase64' in resource.data) || request.resource.data.ecdsaSignatureBase64 == resource.data.ecdsaSignatureBase64);
       }
 
       // User's PayPal Subscriptions (strictly server-written)

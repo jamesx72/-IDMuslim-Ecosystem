@@ -3359,10 +3359,10 @@ exports.sendScheduledPrayerRemindersCron = functions.pubsub
 
           const pushStateRef = userRef.collection("push_state").doc("prayer");
           const [userSnap, stateSnap] = await Promise.all([
-            userRef.get(),
+            db.getAll(userRef, { fieldMask: ["fcmToken"] }).then((snaps) => snaps[0]),
             pushStateRef.get(),
           ]);
-          if (!userSnap.exists) continue;
+          if (!userSnap || !userSnap.exists) continue;
           const fcmToken = String(userSnap.data()?.fcmToken || "").trim();
           if (fcmToken.length < 20) continue;
 

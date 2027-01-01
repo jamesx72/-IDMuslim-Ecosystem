@@ -654,7 +654,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Throwable) {
-                android.util.Log.w("EventViewModel", "Firebase auth listener registration skipped: ${e.message}")
+                android.util.Log.w("EventViewModel", "Firebase auth listener registration skipped (${e.javaClass.simpleName})")
             }
         }
 
@@ -929,7 +929,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     persistLocalActivityLog(logEntry)
                 }
                 .addOnFailureListener { e ->
-                    android.util.Log.w("EventViewModel", "Admin verification update rejected: ${e.message}")
+                    android.util.Log.w("EventViewModel", "Admin verification update rejected (${e.javaClass.simpleName})")
                 }
         }
     }
@@ -989,7 +989,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     persistLocalActivityLog(logEntry)
                 }
                 .addOnFailureListener { e ->
-                    android.util.Log.w("EventViewModel", "Admin suspension update rejected: ${e.message}")
+                    android.util.Log.w("EventViewModel", "Admin suspension update rejected (${e.javaClass.simpleName})")
                 }
         }
     }
@@ -1024,7 +1024,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     persistLocalActivityLog(logEntry)
                 }
                 .addOnFailureListener { e ->
-                    android.util.Log.w("EventViewModel", "Admin ID number update rejected: ${e.message}")
+                    android.util.Log.w("EventViewModel", "Admin ID number update rejected (${e.javaClass.simpleName})")
                 }
         }
     }
@@ -1644,15 +1644,18 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (snapshot == null) return@addSnapshotListener
                 triggerCardSyncPulse()
-                val docs = snapshot.documents.mapNotNull { doc ->
+                val docMeta = snapshot.documents.map { doc ->
                     val id = doc.id
                     val rawName = doc.getString("name")
                     val rawUrl = doc.getString("url")
                     val name = if (rawName != null) cryptoManager.decrypt(rawName) ?: rawName else "Document"
                     val url = if (rawUrl != null) cryptoManager.decrypt(rawUrl) ?: rawUrl else ""
                     val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
-                    UserDocument(id, name, url, uploadedAt)
+                    val docType = doc.getString("docType")?.takeIf { it.isNotBlank() } ?: "Document"
+                    val status = doc.getString("status")?.takeIf { it.isNotBlank() } ?: "SYNCED_CLOUD"
+                    Triple(UserDocument(id, name, url, uploadedAt), docType, status)
                 }
+                val docs = docMeta.map { it.first }
                 val newFirstPageIds = docs.map { it.id }.toSet()
                 val previousFirstPageIds = lastFirstPageDocumentIds
                 val previousDocs = _userDocuments.value
@@ -1668,15 +1671,16 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val docsChanged = mergedDocs != previousDocs
                 if (docsChanged) {
                     _userDocuments.value = mergedDocs
-                    if (docs.isNotEmpty()) {
+                    if (docMeta.isNotEmpty()) {
                         viewModelScope.launch {
-                            val entities = docs.map { doc ->
+                            val entities = docMeta.map { (doc, docType, status) ->
                                 com.example.data.DocumentEntity(
                                     id = doc.id,
                                     name = doc.name,
                                     url = doc.url,
                                     uploadedAt = doc.uploadedAt,
-                                    docType = "Document"
+                                    docType = docType,
+                                    status = status
                                 ).encrypted(cryptoManager)
                             }
                             awaitDocumentDao().insertAll(entities)
@@ -1847,7 +1851,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .collection("settings").document("privacy")
                     .set(privacySettings, com.google.firebase.firestore.SetOptions.merge())
                     .addOnFailureListener { e ->
-                        android.util.Log.w("EventViewModel", "Failed to save privacy settings: ${e.message}")
+                        android.util.Log.w("EventViewModel", "Failed to save privacy settings (${e.javaClass.simpleName})")
                     }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1911,15 +1915,18 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .limit(documentsPageSize)
             .get()
             .addOnSuccessListener { snapshot ->
-                val docs = snapshot.documents.mapNotNull { doc ->
+                val docMeta = snapshot.documents.map { doc ->
                     val id = doc.id
                     val rawName = doc.getString("name")
                     val rawUrl = doc.getString("url")
                     val name = if (rawName != null) cryptoManager.decrypt(rawName) ?: rawName else "Document"
                     val url = if (rawUrl != null) cryptoManager.decrypt(rawUrl) ?: rawUrl else ""
                     val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
-                    UserDocument(id, name, url, uploadedAt)
+                    val docType = doc.getString("docType")?.takeIf { it.isNotBlank() } ?: "Document"
+                    val status = doc.getString("status")?.takeIf { it.isNotBlank() } ?: "SYNCED_CLOUD"
+                    Triple(UserDocument(id, name, url, uploadedAt), docType, status)
                 }
+                val docs = docMeta.map { it.first }
                 lastDocumentDoc = snapshot.documents.lastOrNull()
                 lastFirstPageDocumentIds = docs.map { it.id }.toSet()
                 hasLoadedExtraDocumentsPage = false
@@ -1928,14 +1935,14 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Persist/Cache in Room Database for offline availability
                 viewModelScope.launch {
-                    val entities = docs.map { doc ->
+                    val entities = docMeta.map { (doc, docType, status) ->
                         com.example.data.DocumentEntity(
                             id = doc.id,
                             name = doc.name,
                             url = doc.url,
                             uploadedAt = doc.uploadedAt,
-                            docType = "Document",
-                            status = "VERIFIED"
+                            docType = docType,
+                            status = status
                         ).encrypted(cryptoManager)
                     }
                     awaitDocumentDao().insertAll(entities)
@@ -1960,29 +1967,32 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .get()
             .addOnSuccessListener { snapshot ->
                 isLoadingMoreDocuments = false
-                val nextDocs = snapshot.documents.mapNotNull { doc ->
+                val docMeta = snapshot.documents.map { doc ->
                     val id = doc.id
                     val rawName = doc.getString("name")
                     val rawUrl = doc.getString("url")
                     val name = if (rawName != null) cryptoManager.decrypt(rawName) ?: rawName else "Document"
                     val url = if (rawUrl != null) cryptoManager.decrypt(rawUrl) ?: rawUrl else ""
                     val uploadedAt = (doc.get("uploadedAt") as? Number)?.toLong() ?: 0L
-                    UserDocument(id, name, url, uploadedAt)
+                    val docType = doc.getString("docType")?.takeIf { it.isNotBlank() } ?: "Document"
+                    val status = doc.getString("status")?.takeIf { it.isNotBlank() } ?: "SYNCED_CLOUD"
+                    Triple(UserDocument(id, name, url, uploadedAt), docType, status)
                 }
+                val nextDocs = docMeta.map { it.first }
                 lastDocumentDoc = snapshot.documents.lastOrNull() ?: lastDocumentDoc
                 _hasMoreDocuments.value = snapshot.size() >= documentsPageSize.toInt()
                 if (nextDocs.isNotEmpty()) {
                     hasLoadedExtraDocumentsPage = true
                     _userDocuments.value = (_userDocuments.value + nextDocs).distinctBy { it.id }
                     viewModelScope.launch {
-                        val entities = nextDocs.map { doc ->
+                        val entities = docMeta.map { (doc, docType, status) ->
                             com.example.data.DocumentEntity(
                                 id = doc.id,
                                 name = doc.name,
                                 url = doc.url,
                                 uploadedAt = doc.uploadedAt,
-                                docType = "Document",
-                                status = "VERIFIED"
+                                docType = docType,
+                                status = status
                             ).encrypted(cryptoManager)
                         }
                         awaitDocumentDao().insertAll(entities)
@@ -2035,14 +2045,20 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .build()
                 storageRef.putFile(uri, metadata).addOnSuccessListener {
                     storageRef.downloadUrl.addOnSuccessListener { downloadUri ->
-                        val data = hashMapOf<String, Any>(
-                            "name" to (cryptoManager.encrypt(docName) ?: docName),
-                            "url" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
-                            "storagePath" to storagePath,
-                            "mimeType" to resolvedMime,
-                            "uploadedAt" to timestamp,
-                            "serverUploadedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
-                        )
+                        val data = try {
+                            hashMapOf<String, Any>(
+                                "name" to cryptoManager.encryptOrThrow(docName),
+                                "url" to cryptoManager.encryptOrThrow(downloadUri.toString()),
+                                "storagePath" to storagePath,
+                                "mimeType" to resolvedMime,
+                                "uploadedAt" to timestamp,
+                                "serverUploadedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                            )
+                        } catch (e: SecurityException) {
+                            android.util.Log.e("EventViewModel", "Refusing to upload unencrypted document metadata (${e.javaClass.simpleName})")
+                            onResult(true)
+                            return@addOnSuccessListener
+                        }
                         val db = FirebaseHelper.getFirestore(getApplication())
                         val docRef = db.collection("users").document(user.uid)
                             .collection("documents").document(docId)
@@ -2063,7 +2079,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                 onResult(true)
                             }
                             .addOnFailureListener { e ->
-                                android.util.Log.w("EventViewModel", "Failed to save document metadata batch: ${e.message}")
+                                android.util.Log.w("EventViewModel", "Failed to save document metadata batch (${e.javaClass.simpleName})")
                                 onResult(true) // Saved locally in Room
                             }
                     }.addOnFailureListener { onResult(true) }
@@ -2103,7 +2119,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 onResult(true)
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to delete document metadata batch: ${e.message}")
+                android.util.Log.w("EventViewModel", "Failed to delete document metadata batch (${e.javaClass.simpleName})")
                 onResult(true)
             }
     }
@@ -2142,10 +2158,18 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 uploadTask.addOnSuccessListener {
                     storageRef.downloadUrl.addOnSuccessListener { downloadUri ->
                         // Submit a PENDING request to verification_requests (clients cannot modify protected users.verificationStatus directly).
+                        val encryptedDocUrl = try {
+                            cryptoManager.encryptOrThrow(downloadUri.toString())
+                        } catch (e: SecurityException) {
+                            android.util.Log.e("EventViewModel", "Refusing to submit unencrypted verification URL (${e.javaClass.simpleName})")
+                            setVerificationStatus("UNVERIFIED")
+                            _verificationStep.value = "Échec du chiffrement sécurisé du document."
+                            return@addOnSuccessListener
+                        }
                         val requestData = hashMapOf(
                             "userId" to user.uid,
                             "status" to "PENDING",
-                            "documentUrl" to (cryptoManager.encrypt(downloadUri.toString()) ?: downloadUri.toString()),
+                            "documentUrl" to encryptedDocUrl,
                             "createdAt" to timestamp
                         )
                         val db = FirebaseHelper.getFirestore(getApplication())
@@ -2164,7 +2188,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                 _verificationStep.value = "Document envoyé. En attente de validation..."
                             }
                             .addOnFailureListener { e ->
-                                android.util.Log.w("EventViewModel", "Failed to submit verification request batch: ${e.message}")
+                                android.util.Log.w("EventViewModel", "Failed to submit verification request batch (${e.javaClass.simpleName})")
                                 _verificationStep.value = "Échec d'enregistrement de la demande. Veuillez réessayer."
                             }
                     }
@@ -2513,7 +2537,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .set(privateRef, privateIdentity, com.google.firebase.firestore.SetOptions.merge())
                     .commit()
                     .addOnFailureListener { e ->
-                        android.util.Log.w("EventViewModel", "Failed to save profile batch: ${e.message}")
+                        android.util.Log.w("EventViewModel", "Failed to save profile batch (${e.javaClass.simpleName})")
                     }
 
                 // Local Room cache with Hardware key encryption
@@ -2654,7 +2678,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             userRef.collection("settings").document("privacy").get().await()
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            android.util.Log.w("EventViewModel", "Failed to fetch privacy settings (${e.javaClass.simpleName})")
                             null
                         }
                     }
@@ -2663,7 +2688,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             userRef.get().await()
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            android.util.Log.w("EventViewModel", "Failed to fetch public profile (${e.javaClass.simpleName})")
                             null
                         }
                     }
@@ -2672,7 +2698,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             userRef.collection("private_profile").document("identity").get().await()
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            android.util.Log.w("EventViewModel", "Failed to fetch private identity (${e.javaClass.simpleName})")
                             null
                         }
                     }
@@ -2849,7 +2876,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _familyMembers.value = members
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to load family members: ${e.message}")
+                android.util.Log.w("EventViewModel", "Failed to load family members (${e.javaClass.simpleName})")
             }
     }
 
@@ -2894,12 +2921,17 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         val db = FirebaseHelper.getFirestore(getApplication())
         val ref = db.collection("users").document(user.uid).collection("family_members").document()
-        val member = com.example.data.FamilyMember(
-            id = ref.id,
-            fullName = cryptoManager.encrypt(fullName) ?: fullName,
-            dateOfBirth = cryptoManager.encrypt(dateOfBirth) ?: dateOfBirth,
-            relation = cryptoManager.encrypt(relation) ?: relation
-        )
+        val member = try {
+            com.example.data.FamilyMember(
+                id = ref.id,
+                fullName = cryptoManager.encryptOrThrow(fullName),
+                dateOfBirth = cryptoManager.encryptOrThrow(dateOfBirth),
+                relation = cryptoManager.encryptOrThrow(relation)
+            )
+        } catch (e: SecurityException) {
+            android.util.Log.e("EventViewModel", "Refusing to store unencrypted family member (${e.javaClass.simpleName})")
+            return
+        }
         val batch = db.batch()
         batch.set(ref, member)
         val logEntry = stageBatchedActivityLog(
@@ -2913,7 +2945,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 persistLocalActivityLog(logEntry)
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to add family member: ${e.message}")
+                android.util.Log.w("EventViewModel", "Failed to add family member (${e.javaClass.simpleName})")
             }
     }
 
@@ -2935,7 +2967,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 persistLocalActivityLog(logEntry)
             }
             .addOnFailureListener { e ->
-                android.util.Log.w("EventViewModel", "Failed to remove family member: ${e.message}")
+                android.util.Log.w("EventViewModel", "Failed to remove family member (${e.javaClass.simpleName})")
             }
     }
 
@@ -3328,12 +3360,16 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         val userRef = db.collection("users").document(user.uid)
                         val privateRef = userRef.collection("private_profile").document("identity")
                         // Write only non-protected user-editable profile fields atomically via WriteBatch.
+                        val now = System.currentTimeMillis()
+                        val safeAvatarUrl = local.avatarUrl
+                            ?.takeIf { it.isEmpty() || (it.startsWith("https://") && it.length <= 2048) }
+                            ?: ""
                         val publicMap = mapOf(
                             "fullName" to local.fullName,
                             "community" to local.community,
-                            "avatarUrl" to (local.avatarUrl ?: ""),
+                            "avatarUrl" to safeAvatarUrl,
                             "expiryDate" to local.expiryDate,
-                            "updatedAt" to System.currentTimeMillis()
+                            "updatedAt" to now
                         )
 
                         val privateIdentityObj = com.example.data.PrivateIdentity(
@@ -3344,7 +3380,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                             docType = local.docType,
                             docNumber = local.docNumber,
                             issuingCountry = local.issuingCountry,
-                            expiryDate = local.expiryDate
+                            expiryDate = local.expiryDate,
+                            updatedAt = now
                         ).encrypted(cryptoManager)
 
                         val batch = db.batch()
@@ -3361,7 +3398,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                                 persistLocalActivityLog(logEntry)
                             }
                             .addOnFailureListener { e ->
-                                android.util.Log.w("EventViewModel", "Failed to commit conflict resolution batch: ${e.message}")
+                                android.util.Log.w("EventViewModel", "Failed to commit conflict resolution batch (${e.javaClass.simpleName})")
                             }
 
                         val updatedLocal = local.copy(lastSyncTime = System.currentTimeMillis())
