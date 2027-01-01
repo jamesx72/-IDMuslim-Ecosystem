@@ -619,3 +619,74 @@ test("Client queries succeed for owner and fail for unauthorized/unfiltered acce
   );
 });
 
+// --- 10. Hardened Enum, Anti-Spoofing & Immutability Checks ---
+
+test("settings/privacy restricts profileVisibility to valid enum values", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const privacyRef = aliceDb.collection("users").doc(ALICE_UID).collection("settings").doc("privacy");
+  const now = Date.now() - 1000;
+
+  await assertSucceeds(privacyRef.set({ profileVisibility: "Public", showEmail: false, updatedAt: now }));
+  await assertSucceeds(privacyRef.set({ profileVisibility: "Contacts", showEmail: false, updatedAt: now }));
+  await assertSucceeds(privacyRef.set({ profileVisibility: "Private", showEmail: false, updatedAt: now }));
+  await assertFails(privacyRef.set({ profileVisibility: "EVERYONE_CUSTOM", showEmail: false, updatedAt: now }));
+});
+
+test("activity_logs blocks ADMIN_* and STRIPE_WEBHOOK_* spoofed sources while allowing PayPal client log", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const logsRef = aliceDb.collection("users").doc(ALICE_UID).collection("activity_logs");
+  const now = Date.now() - 1000;
+
+  await assertSucceeds(logsRef.doc("pp_ok").set({ action: "PAYPAL_SYNC", source: "PAYPAL_CHECKOUT_GATEWAY", timestamp: now }));
+  await assertFails(logsRef.doc("admin_spoof").set({ action: "INFO", source: "ADMIN_CONSOLE", timestamp: now }));
+  await assertFails(logsRef.doc("stripe_spoof").set({ action: "INFO", source: "STRIPE_WEBHOOK_HANDLER", timestamp: now }));
+});
+
+test("received_payments & family_members enforce immutability and ID matching", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceRef = aliceDb.collection("users").doc(ALICE_UID);
+  const initialTs = Date.now() - 10000;
+
+  await assertSucceeds(
+    aliceRef.collection("received_payments").doc("rp_1").set({
+      id: "rp_1",
+      amount: 50,
+      currency: "EUR",
+      timestamp: initialTs,
+    })
+  );
+  await assertFails(
+    aliceRef.collection("received_payments").doc("rp_1").update({
+      timestamp: Date.now() - 1000,
+    })
+  );
+  await assertSucceeds(
+    aliceRef.collection("received_payments").doc("rp_1").update({
+      payerName: "Updated Donor",
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("received_payments").doc("rp_1").get()
+  );
+
+  await assertFails(
+    aliceRef.collection("family_members").doc("fm_1").set({
+      id: "fm_wrong_id",
+      fullName: "ENC::child",
+      createdAt: initialTs,
+    })
+  );
+  await assertSucceeds(
+    aliceRef.collection("family_members").doc("fm_1").set({
+      id: "fm_1",
+      fullName: "ENC::child",
+      createdAt: initialTs,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("family_members").doc("fm_1").delete()
+  );
+});
+
+

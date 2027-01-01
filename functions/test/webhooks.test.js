@@ -1012,9 +1012,11 @@ test("V4 Audit: strict release signing, no BAA prefix heuristic, out-of-order we
   assert.ok(indexJs.includes('(status === "active" || status === "trialing")'));
 
   const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
-  assert.ok(rules.includes("!request.resource.data.source.matches('^CLOUD_FUNCTION_.*')"));
-  assert.ok(/^CLOUD_FUNCTION_.*/.test("CLOUD_FUNCTION_SUBSCRIPTION_SYNC"));
-  assert.ok(/^CLOUD_FUNCTION_.*/.test("CLOUD_FUNCTION_SOS"));
+  assert.ok(rules.includes("!request.resource.data.source.matches('^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK)_.*')"));
+  assert.ok(/^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK)_.*/.test("CLOUD_FUNCTION_SUBSCRIPTION_SYNC"));
+  assert.ok(/^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK)_.*/.test("CLOUD_FUNCTION_SOS"));
+  assert.ok(/^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK)_.*/.test("ADMIN_AUDIT"));
+  assert.ok(/^(CLOUD_FUNCTION|ADMIN|STRIPE_WEBHOOK)_.*/.test("STRIPE_WEBHOOK_SYNC"));
 });
 
 

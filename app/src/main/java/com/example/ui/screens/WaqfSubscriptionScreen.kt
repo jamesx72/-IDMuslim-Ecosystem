@@ -93,6 +93,7 @@ fun WaqfSubscriptionScreen(
     val subscriptionHistory by viewModel.subscriptionHistory.collectAsState()
     val isLoadingHistory by viewModel.isLoadingSubscriptionHistory.collectAsState()
     val historyError by viewModel.subscriptionHistoryError.collectAsState()
+    val hasMoreSubscriptions by viewModel.hasMoreSubscriptions.collectAsState()
 
     var selectedCycle by remember { mutableStateOf("ANNUAL") }
     var selectedTier by remember { mutableStateOf("WAQF_PATRON") }
@@ -108,7 +109,7 @@ fun WaqfSubscriptionScreen(
     var isCanceling by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        viewModel.loadSubscriptionHistory()
+        viewModel.loadSubscriptionHistory(force = false)
     }
 
     // Clear stale checkout status message when user switches plan or cycle.
@@ -441,7 +442,9 @@ fun WaqfSubscriptionScreen(
                         isLoading = isLoadingHistory,
                         errorMessage = historyError,
                         isFrench = isFrench,
-                        onRefresh = { viewModel.loadSubscriptionHistory() }
+                        hasMore = hasMoreSubscriptions,
+                        onRefresh = { viewModel.loadSubscriptionHistory(force = true) },
+                        onLoadMore = { viewModel.loadMoreSubscriptionHistory() }
                     )
                 }
 

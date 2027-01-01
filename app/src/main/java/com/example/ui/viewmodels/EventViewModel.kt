@@ -11,6 +11,8 @@ import com.example.network.EmailService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -301,17 +303,22 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private var familyMembersListenerRegistration: com.google.firebase.firestore.ListenerRegistration? = null
     private var activeSyncUid: String? = null
 
+    private var privacySaveJob: Job? = null
+
     // Pagination state & cursors (avoids unbounded collection reads)
     private val activityLogsPageSize = 25L
     private val usersPageSize = 25L
     private val documentsPageSize = 25L
     private val familyMembersPageSize = 25L
+    private val subscriptionsPageSize = 10L
     private var lastActivityLogDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastLoadedActivityLogsUid: String? = null
     private var lastUserDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastUserDocFilterVerified: Boolean? = null
     private var lastDocumentDoc: com.google.firebase.firestore.DocumentSnapshot? = null
     private var lastFamilyMemberDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+    private var lastSubscriptionDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+    private var lastLoadedSubscriptionsUid: String? = null
     private var lastFirstPageDocumentIds: Set<String> = emptySet()
     private var lastFirstPageFamilyIds: Set<String> = emptySet()
     private var hasLoadedExtraDocumentsPage: Boolean = false
@@ -320,6 +327,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     private var isLoadingMoreUsers: Boolean = false
     private var isLoadingMoreDocuments: Boolean = false
     private var isLoadingMoreFamilyMembers: Boolean = false
+    private var isLoadingMoreSubscriptions: Boolean = false
 
     private val _hasMoreActivityLogs = MutableStateFlow(false)
     val hasMoreActivityLogs: StateFlow<Boolean> = _hasMoreActivityLogs.asStateFlow()
@@ -332,6 +340,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hasMoreFamilyMembers = MutableStateFlow(false)
     val hasMoreFamilyMembers: StateFlow<Boolean> = _hasMoreFamilyMembers.asStateFlow()
+
+    private val _hasMoreSubscriptions = MutableStateFlow(false)
+    val hasMoreSubscriptions: StateFlow<Boolean> = _hasMoreSubscriptions.asStateFlow()
 
     private val _lastBackgroundSyncTime = MutableStateFlow<Long>(com.example.network.ApiClient.getSessionManager().getLastSyncTime())
     val lastBackgroundSyncTime: StateFlow<Long> = _lastBackgroundSyncTime.asStateFlow()
@@ -1228,6 +1239,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         userDocsListenerRegistration = null
         familyMembersListenerRegistration?.remove()
         familyMembersListenerRegistration = null
+        privacySaveJob?.cancel()
+        privacySaveJob = null
         activeSyncUid = null
         lastActivityLogDoc = null
         lastLoadedActivityLogsUid = null
@@ -1235,6 +1248,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         lastUserDocFilterVerified = null
         lastDocumentDoc = null
         lastFamilyMemberDoc = null
+        lastSubscriptionDoc = null
+        lastLoadedSubscriptionsUid = null
         lastFirstPageDocumentIds = emptySet()
         lastFirstPageFamilyIds = emptySet()
         hasLoadedExtraDocumentsPage = false
@@ -1243,10 +1258,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         isLoadingMoreUsers = false
         isLoadingMoreDocuments = false
         isLoadingMoreFamilyMembers = false
+        isLoadingMoreSubscriptions = false
         _hasMoreActivityLogs.value = false
         _hasMoreUsers.value = false
         _hasMoreDocuments.value = false
         _hasMoreFamilyMembers.value = false
+        _hasMoreSubscriptions.value = false
         _isRealtimeSyncActive.value = false
     }
 
@@ -1262,14 +1279,13 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        val allListenersActive = activeSyncUid == user.uid &&
+        val coreListenersActive = activeSyncUid == user.uid &&
             userDocListenerRegistration != null &&
             privateIdentityListenerRegistration != null &&
             privacySettingsListenerRegistration != null &&
             notificationSettingsListenerRegistration != null &&
-            userDocsListenerRegistration != null &&
-            familyMembersListenerRegistration != null
-        if (!force && allListenersActive) {
+            userDocsListenerRegistration != null
+        if (!force && coreListenersActive) {
             return
         }
         // Consolidate onto one users/{uid} listener when full sync is active
@@ -1710,15 +1726,24 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-        // 5. Listen to Family Members (canonical snake_case path: users/{uid}/family_members) — bounded and paginated
+        // 5. Family Members listener is attached lazily via ensureFamilyMembersListener()
+        //    when the user opens ProfileScreen, avoiding an idle listener & initial read.
+        if (force && familyMembersListenerRegistration != null) {
+            familyMembersListenerRegistration?.remove()
+            familyMembersListenerRegistration = null
+            attachFamilyMembersListener(user.uid)
+        }
+    }
+
+    private fun attachFamilyMembersListener(uid: String) {
         familyMembersListenerRegistration?.remove()
-        familyMembersListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(user.uid)
+        familyMembersListenerRegistration = FirebaseHelper.getFirestore(getApplication()).collection("users").document(uid)
             .collection("family_members")
             .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
             .limit(familyMembersPageSize)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.LIST, "users/${user.uid}/family_members")
+                    com.example.utils.handleFirestoreError(error, com.example.utils.FirestoreOperationType.LIST, "users/$uid/family_members")
                     return@addSnapshotListener
                 }
                 if (snapshot == null) return@addSnapshotListener
@@ -1838,7 +1863,9 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun savePrivacySettingsToFirestore() {
         val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
-        viewModelScope.launch {
+        privacySaveJob?.cancel()
+        privacySaveJob = viewModelScope.launch {
+            delay(350L)
             try {
                 val privacySettings = mapOf(
                     "profileVisibility" to _profileVisibility.value,
@@ -1860,8 +1887,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     .addOnFailureListener { e ->
                         android.util.Log.w("EventViewModel", "Failed to save privacy settings: ${e.message}")
                     }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("EventViewModel", "Error preparing privacy settings save: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -2558,8 +2587,14 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             val db = AppDatabase.getDatabase(getApplication())
             db.clearAllTables()
             launch(kotlinx.coroutines.Dispatchers.Main) {
-                loadProfileFromFirestore(force = true)
-                syncVerificationStatusFromFirestore()
+                if (_isBackgroundSyncEnabled.value) {
+                    // Restart real-time listeners once instead of issuing duplicate .get() reads alongside them.
+                    stopRealtimeIdentitySync()
+                    setupRealtimeIdentitySync(force = true)
+                } else {
+                    loadProfileFromFirestore(force = true)
+                    syncVerificationStatusFromFirestore()
+                }
                 onComplete()
             }
         }
@@ -2820,6 +2855,12 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
     fun loadFamilyMembers(force: Boolean = false) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         if (!force && familyMembersListenerRegistration != null && activeSyncUid == user.uid) {
+            return
+        }
+        if (!force && _isBackgroundSyncEnabled.value && com.google.firebase.FirebaseApp.getApps(getApplication()).isNotEmpty()) {
+            // Attach lazy real-time listener directly instead of issuing an extra initial .get() read.
+            activeSyncUid = user.uid
+            attachFamilyMembersListener(user.uid)
             return
         }
         lastFamilyMemberDoc = null
@@ -3582,6 +3623,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        privacySaveJob?.cancel()
+        privacySaveJob = null
         stopRealtimeIdentitySync()
         stopRealtimeSecurityStatusListener()
     }
@@ -4212,18 +4255,52 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadSubscriptionHistory(limitCount: Long = 10L) {
+    private fun mapSubscriptionDoc(doc: com.google.firebase.firestore.DocumentSnapshot): com.example.payment.FirestoreSubscriptionRecord {
+        return com.example.payment.FirestoreSubscriptionRecord(
+            id = doc.id,
+            subscriptionId = doc.getString("subscriptionId")?.takeIf { it.isNotBlank() } ?: doc.id,
+            planId = doc.getString("planId"),
+            type = doc.getString("type"),
+            tier = doc.getString("tier"),
+            billingCycle = doc.getString("billingCycle"),
+            status = doc.getString("status")?.takeIf { it.isNotBlank() } ?: "UNKNOWN",
+            paypalStatus = doc.getString("paypalStatus"),
+            paymentConfirmed = doc.getBoolean("paymentConfirmed") ?: false,
+            autoRenew = doc.getBoolean("autoRenew") ?: false,
+            refunded = doc.getBoolean("refunded") ?: false,
+            priceMismatch = doc.getBoolean("priceMismatch") ?: false,
+            currency = doc.getString("currency"),
+            amount = (doc.get("amount") as? Number)?.toDouble(),
+            lastPaymentAmount = (doc.get("lastPaymentAmount") as? Number)?.toDouble(),
+            lastPaymentCurrency = doc.getString("lastPaymentCurrency"),
+            lastTransactionId = doc.getString("lastTransactionId"),
+            nextRenewalTimestamp = (doc.get("nextRenewalTimestamp") as? Number)?.toLong(),
+            lastVerifiedAt = (doc.get("lastVerifiedAt") as? Number)?.toLong(),
+            updatedAt = (doc.get("updatedAt") as? Number)?.toLong()
+        )
+    }
+
+    fun loadSubscriptionHistory(limitCount: Long = subscriptionsPageSize, force: Boolean = true) {
         if (com.google.firebase.FirebaseApp.getApps(getApplication()).isEmpty()) {
             _subscriptionHistory.value = emptyList()
             _subscriptionHistoryError.value = null
+            _hasMoreSubscriptions.value = false
             return
         }
         val user = FirebaseAuth.getInstance().currentUser
         if (user == null) {
             _subscriptionHistory.value = emptyList()
             _subscriptionHistoryError.value = null
+            _hasMoreSubscriptions.value = false
+            lastSubscriptionDoc = null
+            lastLoadedSubscriptionsUid = null
             return
         }
+        if (!force && lastLoadedSubscriptionsUid == user.uid && _subscriptionHistory.value.isNotEmpty()) {
+            return
+        }
+        val safeLimit = limitCount.coerceIn(1L, 25L)
+        lastSubscriptionDoc = null
         _isLoadingSubscriptionHistory.value = true
         _subscriptionHistoryError.value = null
         FirebaseHelper.getFirestore(getApplication())
@@ -4231,33 +4308,13 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             .document(user.uid)
             .collection("subscriptions")
             .orderBy("updatedAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .limit(limitCount.coerceIn(1L, 25L))
+            .limit(safeLimit)
             .get()
             .addOnSuccessListener { snapshot ->
-                val records = snapshot.documents.map { doc ->
-                    com.example.payment.FirestoreSubscriptionRecord(
-                        id = doc.id,
-                        subscriptionId = doc.getString("subscriptionId")?.takeIf { it.isNotBlank() } ?: doc.id,
-                        planId = doc.getString("planId"),
-                        type = doc.getString("type"),
-                        tier = doc.getString("tier"),
-                        billingCycle = doc.getString("billingCycle"),
-                        status = doc.getString("status")?.takeIf { it.isNotBlank() } ?: "UNKNOWN",
-                        paypalStatus = doc.getString("paypalStatus"),
-                        paymentConfirmed = doc.getBoolean("paymentConfirmed") ?: false,
-                        autoRenew = doc.getBoolean("autoRenew") ?: false,
-                        refunded = doc.getBoolean("refunded") ?: false,
-                        priceMismatch = doc.getBoolean("priceMismatch") ?: false,
-                        currency = doc.getString("currency"),
-                        amount = (doc.get("amount") as? Number)?.toDouble(),
-                        lastPaymentAmount = (doc.get("lastPaymentAmount") as? Number)?.toDouble(),
-                        lastPaymentCurrency = doc.getString("lastPaymentCurrency"),
-                        lastTransactionId = doc.getString("lastTransactionId"),
-                        nextRenewalTimestamp = (doc.get("nextRenewalTimestamp") as? Number)?.toLong(),
-                        lastVerifiedAt = (doc.get("lastVerifiedAt") as? Number)?.toLong(),
-                        updatedAt = (doc.get("updatedAt") as? Number)?.toLong()
-                    )
-                }
+                val records = snapshot.documents.map(::mapSubscriptionDoc)
+                lastSubscriptionDoc = snapshot.documents.lastOrNull()
+                lastLoadedSubscriptionsUid = user.uid
+                _hasMoreSubscriptions.value = snapshot.size() >= safeLimit.toInt()
                 _subscriptionHistory.value = records
                 _isLoadingSubscriptionHistory.value = false
             }
@@ -4269,6 +4326,40 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _isLoadingSubscriptionHistory.value = false
                 _subscriptionHistoryError.value = err.localizedMessage
+            }
+    }
+
+    fun loadMoreSubscriptionHistory(limitCount: Long = subscriptionsPageSize) {
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val cursor = lastSubscriptionDoc ?: return
+        if (!_hasMoreSubscriptions.value || isLoadingMoreSubscriptions) return
+        val safeLimit = limitCount.coerceIn(1L, 25L)
+        isLoadingMoreSubscriptions = true
+        val subsPath = "users/${user.uid}/subscriptions"
+        FirebaseHelper.getFirestore(getApplication())
+            .collection("users")
+            .document(user.uid)
+            .collection("subscriptions")
+            .orderBy("updatedAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+            .startAfter(cursor)
+            .limit(safeLimit)
+            .get()
+            .addOnSuccessListener { snapshot ->
+                isLoadingMoreSubscriptions = false
+                val nextRecords = snapshot.documents.map(::mapSubscriptionDoc)
+                lastSubscriptionDoc = snapshot.documents.lastOrNull() ?: lastSubscriptionDoc
+                _hasMoreSubscriptions.value = snapshot.size() >= safeLimit.toInt()
+                if (nextRecords.isNotEmpty()) {
+                    _subscriptionHistory.value = (_subscriptionHistory.value + nextRecords).distinctBy { it.id }
+                }
+            }
+            .addOnFailureListener { err ->
+                isLoadingMoreSubscriptions = false
+                com.example.utils.handleFirestoreError(
+                    err,
+                    com.example.utils.FirestoreOperationType.LIST,
+                    subsPath
+                )
             }
     }
 

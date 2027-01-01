@@ -675,7 +675,9 @@ fun FirestoreSubscriptionHistorySection(
     isLoading: Boolean,
     errorMessage: String?,
     isFrench: Boolean,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {}
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -778,6 +780,21 @@ fun FirestoreSubscriptionHistorySection(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         }
                         SubscriptionHistoryRow(record = record, isFrench = isFrench)
+                    }
+                    if (hasMore) {
+                        OutlinedButton(
+                            onClick = onLoadMore,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("load_more_subscriptions_button")
+                        ) {
+                            Text(
+                                text = if (isFrench) "Charger plus d'abonnements" else "Load more subscriptions"
+                            )
+                        }
                     }
                 }
             }
