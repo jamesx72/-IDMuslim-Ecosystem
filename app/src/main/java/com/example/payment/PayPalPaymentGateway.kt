@@ -474,7 +474,7 @@ class PayPalPaymentGateway private constructor(private val context: Context) {
                     }
                     null
                 }.addOnFailureListener { e ->
-                    android.util.Log.w("PayPalPaymentGateway", "Failed to write PayPal audit log: ${e.message}")
+                    android.util.Log.w("PayPalPaymentGateway", "Failed to write PayPal audit log (${e.javaClass.simpleName})")
                 }
             }
         }

@@ -464,48 +464,10 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val list = adapter.fromJson(json)
                 if (!list.isNullOrEmpty()) return list
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("EventViewModel", "Failed to parse received payments cache (${e.javaClass.simpleName})")
             }
         }
-        // Initial sample transactions if empty
-        return listOf(
-            com.example.data.ReceivedPaymentRecord(
-                id = "REC-782194",
-                amount = 50.0,
-                currency = "EUR",
-                payerName = "Dr. Tariq Al-Mansoor",
-                motive = "Cotisation Adhésion Émeraude",
-                paymentMethod = "SEPA_VIREMENT",
-                timestamp = System.currentTimeMillis() - 86400000L * 2,
-                status = "CONFIRMED",
-                referenceCode = "VIR-SEPA-88291",
-                taxReceiptEligible = true
-            ),
-            com.example.data.ReceivedPaymentRecord(
-                id = "REC-649102",
-                amount = 120.0,
-                currency = "EUR",
-                payerName = "Fatima Zahra B.",
-                motive = "Don Waqf Mécénat Solidaire",
-                paymentMethod = "STRIPE_CARD",
-                timestamp = System.currentTimeMillis() - 86400000L * 5,
-                status = "CONFIRMED",
-                referenceCode = "ch_3N82b9LkAq1",
-                taxReceiptEligible = true
-            ),
-            com.example.data.ReceivedPaymentRecord(
-                id = "REC-339180",
-                amount = 250.0,
-                currency = "EUR",
-                payerName = "Ibrahim K.",
-                motive = "Zakat Al-Maal (Aumône Légale)",
-                paymentMethod = "CRYPTO_USDT",
-                timestamp = System.currentTimeMillis() - 86400000L * 9,
-                status = "CONFIRMED",
-                referenceCode = "0x89f2a93c...4e1",
-                taxReceiptEligible = true
-            )
-        )
+        return emptyList()
     }
 
     init {
@@ -1909,7 +1871,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     val fullName = com.example.network.ApiClient.getSessionManager().getProfileFullName() ?: ""
                     EmailService.sendIdentityVerifiedEmail(userEmail, fullName)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    android.util.Log.w("EventViewModel", "Failed to dispatch verification email (${e.javaClass.simpleName})")
                 }
             }
         }
@@ -2577,7 +2539,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 _lastBackgroundSyncTime.value = System.currentTimeMillis()
                 com.example.network.ApiClient.getSessionManager().saveLastSyncTime(System.currentTimeMillis())
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("EventViewModel", "Failed to persist local profile cache (${e.javaClass.simpleName})")
             }
         }
     }
@@ -2845,7 +2807,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("EventViewModel", "Failed to refresh profile from Firestore (${e.javaClass.simpleName})")
             } finally {
                 _isProfileLoading.value = false
             }
@@ -4519,7 +4481,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val json = adapter.toJson(currentList)
                 com.example.network.ApiClient.getSessionManager().saveReceivedPaymentsJson(json)
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("EventViewModel", "Failed to serialize received payments (${e.javaClass.simpleName})")
             }
 
             val user = FirebaseAuth.getInstance().currentUser
@@ -4552,7 +4514,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         persistLocalActivityLog(logEntry)
                     }
                     .addOnFailureListener { e ->
-                        android.util.Log.w("EventViewModel", "Failed to persist received payment batch: ${e.message}")
+                        android.util.Log.w("EventViewModel", "Failed to persist received payment batch (${e.javaClass.simpleName})")
                     }
             } else {
                 logActivity("PAYMENT_RECEIVED", "Paiement reçu de ${payment.amount} ${payment.currency} (${payment.motive})")
@@ -4575,7 +4537,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 val json = adapter.toJson(currentList)
                 com.example.network.ApiClient.getSessionManager().saveReceivedPaymentsJson(json)
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("EventViewModel", "Failed to update received payments cache (${e.javaClass.simpleName})")
             }
             val user = FirebaseAuth.getInstance().currentUser
             if (user != null) {
@@ -4595,7 +4557,7 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                         persistLocalActivityLog(logEntry)
                     }
                     .addOnFailureListener { e ->
-                        android.util.Log.w("EventViewModel", "Failed to delete received payment batch: ${e.message}")
+                        android.util.Log.w("EventViewModel", "Failed to delete received payment batch (${e.javaClass.simpleName})")
                     }
             }
         }

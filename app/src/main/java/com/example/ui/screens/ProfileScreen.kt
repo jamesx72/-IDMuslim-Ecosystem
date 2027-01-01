@@ -446,7 +446,7 @@ fun ProfileScreen(
             val base64 = android.util.Base64.encodeToString(outputStream.toByteArray(), android.util.Base64.DEFAULT)
             viewModel.updateProfilePhoto(base64)
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ProfileScreen", "Profile image processing failed (${e.javaClass.simpleName})")
         }
     }
 
@@ -485,35 +485,17 @@ fun ProfileScreen(
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("ProfileScreen", "FileProvider lookup fallback (${e.javaClass.simpleName})")
             }
             
             val uri = androidx.core.content.FileProvider.getUriForFile(context, authority, file)
             photoUriString = uri.toString()
-            
-            // 2. Grant temporary URI permission to any app that can handle the camera capture intent
-            try {
-                val intent = android.content.Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
-                val resolvedActivities = context.packageManager.queryIntentActivities(
-                    intent,
-                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
-                )
-                for (resolvedActivity in resolvedActivities) {
-                    val packageName = resolvedActivity.activityInfo.packageName
-                    context.grantUriPermission(
-                        packageName,                     
-                        uri, 
-                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-            
+
+            // ActivityResultContracts.TakePicture grants scoped temporary permission to the selected camera app only.
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
-            e.printStackTrace()
-            android.widget.Toast.makeText(context, "Erreur lors du lancement de l'appareil photo: ${e.localizedMessage}", android.widget.Toast.LENGTH_LONG).show()
+            android.util.Log.w("ProfileScreen", "Unable to launch camera (${e.javaClass.simpleName})")
+            android.widget.Toast.makeText(context, "Impossible de lancer l'appareil photo.", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -3043,7 +3025,7 @@ fun TicketHistoryCard(ticket: TicketEntity, event: EventEntity, language: String
                     }
                     qrBitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    android.util.Log.w("ProfileScreen", "Ticket QR generation failed (${e.javaClass.simpleName})")
                 }
             }
         }
@@ -3292,7 +3274,7 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
             isDocScanning = true
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ProfileScreen", "Document camera launch failed (${e.javaClass.simpleName})")
             isDocScanning = false
         }
     }
@@ -3336,7 +3318,7 @@ fun VerificationWorkflowDialog(language: String, viewModel: EventViewModel, onDi
             isSelfieScanning = true
             selfieCameraLauncher.launch(uri)
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("ProfileScreen", "Selfie camera launch failed (${e.javaClass.simpleName})")
             isSelfieScanning = false
         }
     }

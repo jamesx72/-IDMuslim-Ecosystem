@@ -152,11 +152,20 @@ fun EventDetailScreen(
                             val mapIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
                             try {
                                 context.startActivity(mapIntent)
-                            } catch (e: Exception) {
+                            } catch (_: Exception) {
                                 val webUri = android.net.Uri.parse("https://www.google.com/maps/search/?api=1&query=${android.net.Uri.encode(event.location)}")
-                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, webUri))
+                                try {
+                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, webUri))
+                                } catch (_: Exception) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Impossible d'ouvrir l'application de cartes",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {

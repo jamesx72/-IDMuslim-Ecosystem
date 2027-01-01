@@ -787,8 +787,12 @@ fun MosquesSection(
                                             intent.setPackage("com.google.android.apps.maps")
                                             try {
                                                 context.startActivity(intent)
-                                            } catch (e: Exception) {
-                                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, it))
+                                            } catch (_: Exception) {
+                                                try {
+                                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, it))
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(context, "Impossible d'ouvrir l'application de cartes", Toast.LENGTH_SHORT).show()
+                                                }
                                             }
                                         }
                                     }

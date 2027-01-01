@@ -59,14 +59,18 @@ object AdsManager {
     )
     val eligibility: StateFlow<AdEligibilityResult> = _eligibility.asStateFlow()
 
+    private val defaultRewardedState = MutableStateFlow(RewardedAdState.IDLE)
+    private val defaultPrivacyOptionsRequired = MutableStateFlow(false)
+    private val defaultCanRequestAds = MutableStateFlow(false)
+
     val rewardedState: StateFlow<RewardedAdState>
-        get() = controller?.state ?: MutableStateFlow(RewardedAdState.IDLE)
+        get() = controller?.state ?: defaultRewardedState
 
     val isPrivacyOptionsRequired: StateFlow<Boolean>
-        get() = consentManager?.isPrivacyOptionsRequired ?: MutableStateFlow(false)
+        get() = consentManager?.isPrivacyOptionsRequired ?: defaultPrivacyOptionsRequired
 
     val canRequestAds: StateFlow<Boolean>
-        get() = consentManager?.canRequestAds ?: MutableStateFlow(false)
+        get() = consentManager?.canRequestAds ?: defaultCanRequestAds
 
     fun setup(context: Context) {
         if (!setupDone.compareAndSet(false, true)) return

@@ -2,11 +2,13 @@ package com.example.utils
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.util.Log
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
 import com.google.zxing.qrcode.QRCodeWriter
 
 object QRCodeGenerator {
+    private const val TAG = "QRCodeGenerator"
     fun generateQRCode(content: String, size: Int = 512): Bitmap? {
         if (content.isEmpty()) return null
         return try {
@@ -24,7 +26,7 @@ object QRCodeGenerator {
             bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
             bitmap
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "QR code generation failed (${e.javaClass.simpleName})")
             null
         }
     }
@@ -46,7 +48,7 @@ object QRCodeGenerator {
             bitmap.setPixels(pixels, 0, matrixWidth, 0, 0, matrixWidth, matrixHeight)
             bitmap
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "Barcode generation failed (${e.javaClass.simpleName})")
             null
         }
     }
