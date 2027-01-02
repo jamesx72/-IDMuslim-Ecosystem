@@ -184,7 +184,9 @@ fun DigitalIdQrContent(
     BackHandler(onBack = onNavigateBack)
 
     var selectedTab by remember { mutableStateOf(DigitalIdQrTab.MY_CARD) }
-    var selectedValidity by remember { mutableStateOf(OfflineQrValidity.LIVE_30S) }
+    var selectedValidity by remember(isOnline) {
+        mutableStateOf(if (isOnline) OfflineQrValidity.LIVE_30S else OfflineQrValidity.OFFLINE_24H)
+    }
     var disclosure by remember { mutableStateOf(OfflineQrDisclosure()) }
     var brightnessBoost by remember { mutableStateOf(false) }
 

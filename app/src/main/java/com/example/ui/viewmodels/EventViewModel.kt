@@ -1368,10 +1368,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val hasPaid = snapshot.getBoolean("hasPaidForPdf") ?: false
-                if (hasPaid) {
-                    com.example.network.ApiClient.getSessionManager().saveHasPaidForPdf(true)
-                    _hasPaidForPdf.value = true
-                }
+                com.example.network.ApiClient.getSessionManager().saveHasPaidForPdf(hasPaid)
+                _hasPaidForPdf.value = hasPaid
 
                 // Real-time Cloud Function / Webhook Subscription Synchronization
                 val tierFromDoc = snapshot.getString("membershipTier")
@@ -2765,10 +2763,8 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val hasPaid = publicDoc.getBoolean("hasPaidForPdf") ?: false
-                    if (hasPaid) {
-                        com.example.network.ApiClient.getSessionManager().saveHasPaidForPdf(true)
-                        _hasPaidForPdf.value = true
-                    }
+                    com.example.network.ApiClient.getSessionManager().saveHasPaidForPdf(hasPaid)
+                    _hasPaidForPdf.value = hasPaid
 
                     publicDoc.toObject(com.example.data.PublicProfile::class.java)?.also {
                         updateProfileFullName(it.fullName)
@@ -3967,46 +3963,13 @@ class EventViewModel(application: Application) : AndroidViewModel(application) {
         transactionRef: String = "",
         onSuccess: () -> Unit = {}
     ) {
-        viewModelScope.launch {
-            val sessionManager = com.example.network.ApiClient.getSessionManager()
-            sessionManager.saveMembershipTier(tier)
-            sessionManager.saveMembershipBillingCycle(billingCycle)
-            sessionManager.saveLastPaymentMethod(paymentMethod)
-            if (transactionRef.isNotEmpty()) {
-                sessionManager.saveLastTransactionRef(transactionRef)
-            }
-
-            val durationMillis = if (billingCycle.equals("ANNUAL", ignoreCase = true)) {
-                365L * 24 * 60 * 60 * 1000
-            } else {
-                30L * 24 * 60 * 60 * 1000
-            }
-            val expiry = System.currentTimeMillis() + durationMillis
-            sessionManager.saveMembershipExpiryTimestamp(expiry)
-
-            _membershipTier.value = tier
-            _membershipBillingCycle.value = billingCycle
-            _membershipExpiryTimestamp.value = expiry
-
-            // Automatically grant PDF & security privileges if upgraded to Emerald or Waqf
-            if (tier != "STANDARD") {
-                sessionManager.saveHasPaidForPdf(true)
-                _hasPaidForPdf.value = true
-                val methodLabel = when (paymentMethod.uppercase()) {
-                    "PAYPAL" -> "PayPal"
-                    "CRYPTO" -> "Crypto (USDT/BTC)"
-                    "GOOGLE_PAY" -> "Google Pay"
-                    else -> "Carte Bancaire"
-                }
-                logActivity("MEMBERSHIP_UPGRADE", "Adhésion mise à niveau vers $tier ($billingCycle) via $methodLabel")
-            }
-
-            // Membership tier/status/expiry are server-authoritative fields written exclusively by verified payment Cloud Functions.
-
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                onSuccess()
-            }
-        }
+        // Security invariant: membership tier, expiry, and PDF unlock entitlements are
+        // strictly server-authoritative (written only by verified Stripe/PayPal Cloud Functions
+        // and webhooks). Refuse client-only entitlement mutation.
+        android.util.Log.w(
+            "EventViewModel",
+            "Blocked unverified client-side membership update request ($tier / $billingCycle / $paymentMethod)."
+        )
     }
 
     /**

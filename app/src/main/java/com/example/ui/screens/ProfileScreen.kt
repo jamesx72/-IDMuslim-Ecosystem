@@ -5240,7 +5240,7 @@ fun PaymentDialog(
                 expMonth = expMonth,
                 expYear = expYear,
                 cvc = cardCvv.trim(),
-                tier = "EMERALD",
+                tier = "PDF_UNLOCK",
                 billingCycle = "MONTHLY",
                 amountEur = 4.99
             )
@@ -5269,7 +5269,7 @@ fun PaymentDialog(
                     val res = gateway.finalizeAndPersistPayPalPayment(
                         orderOrSubId = approvedOrderId,
                         payerEmail = payerEmail,
-                        tier = "EMERALD",
+                        tier = "PDF_UNLOCK",
                         billingCycle = "MONTHLY",
                         amountEur = 4.99,
                         isRenewal = false,
